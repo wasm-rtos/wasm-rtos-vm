@@ -5,7 +5,8 @@
 # a clock that moves 5 s a call), and the AVR test program's flash.
 #   tools/perf.sh base-tree [program.wasm]
 # Both trees are built here by the same compiler, the engine's sources of
-# each with this tree's wm-bench. Fails when this tree is worse than the base
+# each with its own wm-bench (the same run on each one's API; this tree's
+# for a base that has none). Fails when this tree is worse than the base
 # by more than PERF_LIMIT percent (default 2); a Markdown table goes to
 # $GITHUB_STEP_SUMMARY when it is set.
 set -euo pipefail
@@ -22,7 +23,9 @@ rows=""
 per_instruction() {
     local bin="$out/bench-$(echo "$1 $2" | cksum | cut -d' ' -f1)"
     # shellcheck disable=SC2086
-    cc -std=gnu99 -O2 $2 "$1"/source/*.c tools/wm-bench.c -lm -o "$bin"
+    local bench=tools/wm-bench.c
+    [ -f "$1/tools/wm-bench.c" ] && bench="$1/tools/wm-bench.c"
+    cc -std=gnu99 -O2 $2 "$1"/source/*.c "$bench" -lm -o "$bin"
     WM_BENCH_CLOCK_STEP=5000 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null \
         "$bin" "$wasm" 10000 > "$out/run.txt" 2> "$out/grind.txt"
     local machine wasm_count

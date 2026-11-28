@@ -193,10 +193,14 @@ static inline WmResult fuzz_instantiate(const uint8_t* data, size_t size, int in
     *out = NULL;
     if (size > 0xFFFFFFFFu)
         return "fuzz: too large";
-    if (!(imports->store = wm_store_new(NULL)))
-        return "fuzz: no store";
     if ((r = wm_module_load(&imports->module, NULL, data, (uint32_t)size)))
         return r;
+    if (!(imports->store = wm_store_new(NULL)))
+    {
+        wm_module_free(imports->module);
+        imports->module = NULL;
+        return "fuzz: no store";
+    }
     /* The module runs in place: it is never predecoded. */
     if (in_place)
     {
