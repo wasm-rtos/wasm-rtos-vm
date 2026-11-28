@@ -1675,7 +1675,7 @@ WmResult wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, ui
     wm_charge = charged;
 #endif
     if (!result)
-        wm_store_link_modules(store, *out);
+        wm_store_link(store, WM_LIST(modules), &(*out)->owned);
     return result;
 }
 
@@ -1697,7 +1697,7 @@ void wm_module_free(WmModule* m)
 {
     if (!m)
         return;
-    wm_store_unlink_modules(m);
+    wm_store_unlink(&m->owned, WM_LIST(modules));
 #if WM_PREDECODE
     if (WM_RUNS_FAST(m))
         wm_code_remove_module(m);

@@ -289,7 +289,7 @@ static WmResult make_own_funcs(WmInstance* inst)
     uint32_t count = own;
     for (uint32_t i = 0; i < m->func_imports; ++i)
         count += inst->funcs[i] == NULL;
-    inst->own_funcs = (WmFunc*)wm_store_calloc(inst->store, count + 1u, sizeof(WmFunc));
+    inst->own_funcs = (WmFunc*)wm_store_calloc(inst->owned.store, count + 1u, sizeof(WmFunc));
     if (!inst->own_funcs)
         return E_MEMORY;
     inst->own_func_count = count;
@@ -321,14 +321,12 @@ static WmResult instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRun
     uint32_t own_globals = m->global_count - m->global_imports;
 
     *out = NULL;
-    if (!store)
-        return WM_ERR_INVALID("invalid: an instance is made in a store");
     inst = (WmInstance*)wm_store_calloc(store, 1, sizeof(WmInstance));
     if (!inst)
         return E_MEMORY;
     inst->module = m;
     ++m->instance_count;
-    wm_store_link_instances(store, inst);
+    wm_store_link(store, WM_LIST(instances), &inst->owned);
     inst->funcs = (WmFunc**)wm_store_calloc(store, m->func_count + 1u, sizeof(WmFunc*));
     inst->globals = (WmGlobal**)wm_store_calloc(store, m->global_count + 1u, sizeof(WmGlobal*));
     inst->own_globals = (WmGlobal*)wm_store_calloc(store, own_globals + 1u, sizeof(WmGlobal));
@@ -441,7 +439,7 @@ static WmResult instantiate_with_memory(WmInstance** out, WmStore* store, WmModu
     WmResult result;
     *out = NULL;
     /* A store builds only on a memory of its own. */
-    if (!memory || memory->store != store)
+    if (!memory || memory->owned.store != store)
         return E_INCOMPATIBLE;
     result = instantiate(out, store, m, NULL, resolver, context, memory);
     /* Not taken: it stays the caller's (the store's). */
@@ -471,7 +469,7 @@ void wm_instance_free(WmInstance* inst)
     if (!inst)
         return;
     module = inst->module;
-    wm_store_unlink_instances(inst);
+    wm_store_unlink(&inst->owned, WM_LIST(instances));
     if (inst->own_tables)
         for (uint32_t i = 0; i < inst->module->table_count - inst->module->table_imports; ++i)
             wm_free(inst->own_tables[i].elems);
@@ -556,9 +554,9 @@ void wm_func_type(const WmFunc* f, const uint8_t** params, uint32_t* param_count
 WmGlobal* wm_global_new(WmStore* store, uint8_t type, uint8_t mutable_, uint64_t value)
 {
     WmStoreGlobal* node;
-    if (!store || !(node = (WmStoreGlobal*)wm_store_calloc(store, 1, sizeof(WmStoreGlobal))))
+    if (!(node = (WmStoreGlobal*)wm_store_calloc(store, 1, sizeof(WmStoreGlobal))))
         return NULL;
-    wm_store_link_globals(store, node);
+    wm_store_link(store, WM_LIST(globals), &node->owned);
     node->global.type = type;
     node->global.mutable_ = mutable_;
     node->global.in_store = 1;
@@ -573,7 +571,7 @@ void wm_global_free(WmGlobal* g)
     if (!g || !g->in_store)
         return;
     node = (WmStoreGlobal*)((uint8_t*)g - offsetof(WmStoreGlobal, global));
-    wm_store_unlink_globals(node);
+    wm_store_unlink(&node->owned, WM_LIST(globals));
     wm_free(node);
 }
 uint8_t wm_global_type(const WmGlobal* g) { return g->type; }
@@ -594,7 +592,7 @@ int wm_func_equal(const WmFunc* a, const WmFunc* b)
 WmTable* wm_table_new(WmStore* store, uint8_t type, uint32_t size, uint32_t max)
 {
     WmStoreTable* node;
-    if (!store || !wm_store_may_grow(store, WM_EXTERN_TABLE, (size_t)size * sizeof(uintptr_t)) ||
+    if (!wm_store_may_grow(store, WM_EXTERN_TABLE, (size_t)size * sizeof(uintptr_t)) ||
         !(node = (WmStoreTable*)wm_store_calloc(store, 1, sizeof(WmStoreTable))))
         return NULL;
     node->table.type = type;
@@ -607,7 +605,7 @@ WmTable* wm_table_new(WmStore* store, uint8_t type, uint32_t size, uint32_t max)
         wm_free(node);
         return NULL;
     }
-    wm_store_link_tables(store, node);
+    wm_store_link(store, WM_LIST(tables), &node->owned);
     return &node->table;
 }
 
@@ -619,7 +617,7 @@ void wm_table_free(WmTable* t)
         return;
     wm_free(t->elems);
     node = (WmStoreTable*)((uint8_t*)t - offsetof(WmStoreTable, table));
-    wm_store_unlink_tables(node);
+    wm_store_unlink(&node->owned, WM_LIST(tables));
     wm_free(node);
 }
 
@@ -825,7 +823,7 @@ void wm_set_makes_code(WmRuntime* runtime, int makes)
 
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames)
 {
-    WmRuntime* rt = store ? (WmRuntime*)wm_store_calloc(store, 1, sizeof(WmRuntime)) : NULL;
+    WmRuntime* rt = (WmRuntime*)wm_store_calloc(store, 1, sizeof(WmRuntime));
     uint32_t slots = stack_bytes / 4u;
     if (!rt)
         return NULL;
@@ -852,7 +850,7 @@ WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_fra
     rt->next = g_runtimes;
     g_runtimes = rt;
 #endif
-    wm_store_link_runtimes(store, rt);
+    wm_store_link(store, WM_LIST(runtimes), &rt->owned);
     return rt;
 }
 
@@ -860,7 +858,7 @@ void wm_runtime_free(WmRuntime* rt)
 {
     if (!rt)
         return;
-    wm_store_unlink_runtimes(rt);
+    wm_store_unlink(&rt->owned, WM_LIST(runtimes));
 #if WM_TRACKS_CALLERS
     for (WmRuntime** at = &g_runtimes; *at; at = &(*at)->next)
         if (*at == rt)

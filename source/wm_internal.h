@@ -163,9 +163,7 @@ extern struct WmStore* wm_charge;
  * then hold. Yes for an object of no store, or with no host function set:
  * the check is linked only into a build that sets one.
  */
-extern int (*wm_store_check)(struct WmStore* store, uint8_t kind, size_t more);
-#define wm_store_may_grow(store, kind, more) \
-    (!(store) || !wm_store_check || wm_store_check((store), (kind), (more)))
+int wm_store_may_grow(struct WmStore* store, uint8_t kind, size_t more);
 
 #ifndef WM_HAS_I64
 #define WM_HAS_I64 1
@@ -586,17 +584,23 @@ typedef struct WmDataSegment
  * nodes around the object (WmStoreTable, WmStoreGlobal), so the ones an
  * instance embeds grow by nothing.
  */
-struct WmStoreTable;
-struct WmStoreGlobal;
+/* First in every object a store can own: the store, and the next of its kind in the store's list. */
+typedef struct WmOwned
+{
+    struct WmStore* store;
+    struct WmOwned* next;
+} WmOwned;
+
 struct WmStore
 {
     void* host;
-    struct WmInstance* instances;
-    struct WmMemory* memories;
-    struct WmRuntime* runtimes;
-    struct WmModule* modules;
-    struct WmStoreTable* tables;
-    struct WmStoreGlobal* globals;
+    /* Each a list of WmOwned, first in WmInstance, WmMemory, WmRuntime, WmModule, WmStoreTable, WmStoreGlobal. */
+    WmOwned* instances;
+    WmOwned* memories;
+    WmOwned* runtimes;
+    WmOwned* modules;
+    WmOwned* tables;
+    WmOwned* globals;
 #if WM_STORE_BYTES
     size_t bytes;
     size_t peak;
@@ -607,11 +611,10 @@ struct WmStore
 
 struct WmModule
 {
+    /* The store it was loaded for (its own), or NULL: the engine's, shared by any. */
+    WmOwned owned;
     const uint8_t* bytes;
     uint32_t size;
-    /* The store it was loaded for (its own), or NULL: the engine's, shared by any. */
-    struct WmStore* store;
-    struct WmModule* store_next;
     /* Its instances, in any store; told to unused when the last goes. */
     uint32_t instance_count;
     void (*unused)(void* context, struct WmModule* module);
@@ -694,8 +697,7 @@ struct WmGlobal
 
 typedef struct WmStoreGlobal
 {
-    struct WmStore* store;
-    struct WmStoreGlobal* store_next;
+    WmOwned owned;
     struct WmGlobal global;
 } WmStoreGlobal;
 
@@ -714,18 +716,16 @@ struct WmTable
 
 typedef struct WmStoreTable
 {
-    struct WmStore* store;
-    struct WmStoreTable* store_next;
+    WmOwned owned;
     struct WmTable table;
 } WmStoreTable;
 
 struct WmMemory
 {
+    /* Its store. */
+    WmOwned owned;
     /* The memory in one block; NULL when it is paged. */
     uint8_t* data;
-    /* Its store. */
-    struct WmStore* store;
-    struct WmMemory* store_next;
     uint32_t pages;
     uint32_t max_pages;
     uint8_t page_log2;
@@ -841,10 +841,9 @@ WmResult wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t l
 
 struct WmInstance
 {
-    WmModule* module;
     /* Its store: its memory, made or kept, is the store's. */
-    struct WmStore* store;
-    struct WmInstance* store_next;
+    WmOwned owned;
+    WmModule* module;
     WmFunc** funcs;
     /* The module's own functions, then a stub for each function import nothing was linked to. */
     WmFunc* own_funcs;
@@ -895,10 +894,9 @@ typedef struct WmSuspended
 
 struct WmRuntime
 {
+    /* Its store. */
+    WmOwned owned;
     uint32_t* stack;
-    /* Its store, or NULL. */
-    struct WmStore* store;
-    struct WmRuntime* store_next;
 #if WM_HAS_MMU
     struct WmTlb* tlb;
     /* A TLB miss the fast loop stopped for: the access of the record it stopped at. */
@@ -1062,36 +1060,14 @@ WmRuntime* wm_runtimes(void);
 #endif
 
 
-/* A store's lists (decision 25): an object joins its store's list, newest first, and leaves it when freed alone. */
-#define WM_STORE_LIST(Type, list)                                                                                   \
-    static inline void wm_store_link_##list(WmStore* store, Type* object)                                          \
-    {                                                                                                               \
-        object->store = store;                                                                                      \
-        if (store)                                                                                                  \
-        {                                                                                                           \
-            object->store_next = store->list;                                                                       \
-            store->list = object;                                                                                   \
-        }                                                                                                           \
-    }                                                                                                               \
-    static inline void wm_store_unlink_##list(Type* object)                                                        \
-    {                                                                                                               \
-        Type** at;                                                                                                  \
-        if (!object->store)                                                                                         \
-            return;                                                                                                 \
-        for (at = &object->store->list; *at; at = &(*at)->store_next)                                              \
-            if (*at == object)                                                                                      \
-            {                                                                                                       \
-                *at = object->store_next;                                                                           \
-                break;                                                                                              \
-            }                                                                                                       \
-        object->store = NULL;                                                                                       \
-    }
-WM_STORE_LIST(struct WmInstance, instances)
-WM_STORE_LIST(struct WmMemory, memories)
-WM_STORE_LIST(struct WmRuntime, runtimes)
-WM_STORE_LIST(struct WmModule, modules)
-WM_STORE_LIST(WmStoreTable, tables)
-WM_STORE_LIST(WmStoreGlobal, globals)
+/*
+ * A store's lists (decision 25): an object joins the list of its kind in its
+ * store, newest first, and leaves it when freed alone. list is the list's
+ * place in WmStore (WM_LIST(instances)).
+ */
+#define WM_LIST(kind) offsetof(struct WmStore, kind)
+void wm_store_link(struct WmStore* store, size_t list, WmOwned* object);
+void wm_store_unlink(WmOwned* object, size_t list);
 
 /* The module's last instance went: its owner is told (it may free it). */
 void wm_module_instance_gone(WmModule* module);
