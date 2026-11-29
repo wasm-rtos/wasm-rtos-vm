@@ -678,6 +678,20 @@ uint32_t wm_memory_resident(const WmMemory* mem)
     return bytes;
 }
 
+#if WM_HAS_MMU
+/* Frames up to count reserved with the pager and in the memory's table: both, or neither. */
+static int reserve_frames(WmMemory* mem, uint32_t count)
+{
+    int32_t more = (int32_t)(count - mem->frame_count);
+    if (!mem->pager->reserve(mem->pager->context, more))
+        return 0;
+    if (grow_frames(mem, count))
+        return 1;
+    mem->pager->reserve(mem->pager->context, -more);
+    return 0;
+}
+#endif
+
 uint32_t wm_memory_grow(WmMemory* mem, uint32_t delta)
 {
     uint32_t old = mem->pages;
@@ -704,13 +718,8 @@ uint32_t wm_memory_grow(WmMemory* mem, uint32_t delta)
             room = !g_pool_owner[first + i].memory;
         if (room)
         {
-            if (!mem->pager->reserve(mem->pager->context, (int32_t)more))
+            if (!reserve_frames(mem, have + more))
                 return WM_NONE;
-            if (!grow_frames(mem, have + more))
-            {
-                mem->pager->reserve(mem->pager->context, -(int32_t)more);
-                return WM_NONE;
-            }
             for (uint32_t i = 0; i < more; ++i)
             {
                 g_pool_owner[first + i].memory = mem;
@@ -744,13 +753,8 @@ uint32_t wm_memory_grow(WmMemory* mem, uint32_t delta)
 #if WM_HAS_MMU
             if (more)
             {
-                if (!mem->pager->reserve(mem->pager->context, (int32_t)more))
+                if (!reserve_frames(mem, mem->frame_count + more))
                     return WM_NONE;
-                if (!grow_frames(mem, mem->frame_count + more))
-                {
-                    mem->pager->reserve(mem->pager->context, -(int32_t)more);
-                    return WM_NONE;
-                }
                 g_resident += more;
             }
 #endif
@@ -775,19 +779,8 @@ uint32_t wm_memory_grow(WmMemory* mem, uint32_t delta)
     {
         uint32_t first = frames_for((wm_size)old << mem->page_log2);
         uint32_t count = frames_for(size);
-        if (mem->pager)
-        {
-            /* Reserved now, made when touched. */
-            if (!mem->pager->reserve(mem->pager->context, (int32_t)(count - mem->frame_count)))
-                return WM_NONE;
-            if (!grow_frames(mem, count))
-            {
-                mem->pager->reserve(mem->pager->context, -(int32_t)(count - mem->frame_count));
-                return WM_NONE;
-            }
-        }
-        /* The frames past the old end are all new: make them now, or memory.grow fails. */
-        else if (!grow_frames(mem, count) || !make_frames(mem, first, count))
+        /* With a pager reserved now, made when touched; without, the new frames made now, or memory.grow fails. */
+        if (mem->pager ? !reserve_frames(mem, count) : !grow_frames(mem, count) || !make_frames(mem, first, count))
             return WM_NONE;
     }
     mem->pages = pages;
