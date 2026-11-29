@@ -222,7 +222,7 @@ static WmResult group_make(Group* g, WmInstance* inst)
     if (!ok || !g->bases)
     {
         group_free(g);
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     }
     return NULL;
 }
@@ -311,27 +311,6 @@ static void put_place(Stream* s, const Group* g, const Place* p)
     put32(s, p->fp);
 }
 
-static uint32_t leb_at(const uint8_t* p)
-{
-    uint32_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        byte = WM_RD8(p++);
-        if (shift < 32u)
-            value |= (uint32_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    return value;
-}
-
-static int same_type(const WmType* a, const WmType* b)
-{
-    return wm_types_equal(a->params, a->param_count, b->params, b->param_count) &&
-           wm_types_equal(a->results, a->result_count, b->results, b->result_count);
-}
-
 /* Marks the function references among count values of types from slot on; 0, or WM_NONE past the end. */
 static uint32_t mark_refs(const uint8_t* types, uint32_t count, uint32_t slot, uint32_t end, uint8_t* refs)
 {
@@ -403,15 +382,17 @@ static WmResult walk(const Place* places, uint32_t count, uint32_t base, uint32_
         {
             /* A caller: what it held before its call, the call's arguments (and call_indirect's index) aside. */
             const Place* next = &places[k + 1u];
-            const uint8_t* call = m->bytes + at.prev;
-            uint8_t op = WM_RD8(call);
+            const uint8_t* call = m->bytes + at.prev + 1;
+            uint8_t op = WM_RD8(call - 1);
+            /* call's function index, or call_indirect's type index. */
+            uint32_t index = op == WM_OP_CALL || op == WM_OP_CALL_INDIRECT ? wm_leb_u32(&call) : 0;
             uint32_t args = next->func->type->param_count + (op == WM_OP_CALL_INDIRECT);
             uint32_t arg_slots = next->func->param_slots + (op == WM_OP_CALL_INDIRECT);
             if (op != WM_OP_CALL && op != WM_OP_CALL_INDIRECT)
                 result = wm_snapshot_invalid;
-            else if (check && op == WM_OP_CALL && leb_at(call + 1) != func_index(f->instance, next->func))
+            else if (check && op == WM_OP_CALL && index != func_index(f->instance, next->func))
                 result = wm_snapshot_invalid;
-            else if (check && op == WM_OP_CALL_INDIRECT && !same_type(&m->types[leb_at(call + 1)], next->func->type))
+            else if (check && op == WM_OP_CALL_INDIRECT && !wm_func_has_type(next->func, &m->types[index]))
                 result = wm_snapshot_invalid;
             else if (before.count < args || before.slots < arg_slots)
                 result = wm_snapshot_invalid;
@@ -576,7 +557,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
 #endif
     places = (Place*)wm_malloc(((size_t)rt->depth + 1u) * sizeof(Place));
     if (!places)
-        result = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        result = E_MEMORY;
     for (uint32_t i = 0; !result && i <= rt->depth; ++i)
     {
         const WmFrame* f = &rt->frames[i];
@@ -592,7 +573,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
     if (!result && g.stack_refs)
     {
         if (!(refs = (uint8_t*)wm_calloc(stack_slots + 1u, 1)))
-            result = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            result = E_MEMORY;
         else
             result = walk(places, rt->depth + 1u, (uint32_t)(saved->base - rt->stack), stack_slots, 0, refs);
     }
@@ -774,7 +755,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     if (get32(s) != g->memory_count)
         return s->error ? s->error : wm_snapshot_invalid;
     if (!(pages = (uint32_t*)wm_malloc(((size_t)g->memory_count + 1u) * sizeof(uint32_t))))
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     for (uint32_t i = 0; !result && i < g->memory_count; ++i)
     {
         const WmMemory* memory = g->memories[i];
@@ -803,7 +784,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     if (!places)
     {
         wm_free(pages);
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     }
     result = get_place(s, g, &places[depth], stack_slots);
     for (uint32_t i = 0; !result && i < depth; ++i)
@@ -815,7 +796,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     if (!result && WM_HAS_VALIDATION && places[0].func != group_code_at(g, entry))
         result = wm_snapshot_invalid;
     if (!result && g->stack_refs && !(refs = (uint8_t*)wm_calloc(stack_slots + 1u, 1)))
-        result = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        result = E_MEMORY;
     if (!result && (WM_HAS_VALIDATION || refs))
         result = walk(places, depth + 1u, base, stack_slots, WM_HAS_VALIDATION, refs);
     /* Function references back from their numbers. */
@@ -849,7 +830,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     {
         WmMemory* memory = g->memories[i];
         if (pages[i] != memory->pages && wm_memory_grow(memory, pages[i] - memory->pages) == WM_NONE)
-            result = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            result = E_MEMORY;
     }
     wm_free(pages);
     if (result)
@@ -897,7 +878,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                     uint32_t n = length - k < sizeof(chunk) ? length - k : (uint32_t)sizeof(chunk);
                     get(s, chunk, n);
                     if (wm_memory_write(memory, (uint32_t)at + k, chunk, n))
-                        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+                        return E_MEMORY;
                     k += n;
                 }
             }
@@ -936,7 +917,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                 return wm_snapshot_invalid;
             elems = (uintptr_t*)wm_realloc(t->elems, ((size_t)size + 1u) * sizeof(uintptr_t));
             if (!elems)
-                return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+                return E_MEMORY;
             t->elems = elems;
             t->size = size;
         }

@@ -287,6 +287,8 @@ WmMemory* wm_instance_memory(const WmInstance* instance);
 /*
  * Host functions get the arguments in slots and leave the results there,
  * from slots[0]. memory is the calling instance's (NULL without one).
+ * wm_host_function_new gives NULL without memory, or for more than 32767
+ * parameters or results.
  */
 typedef WmResult (*WmHostFunction)(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory);
 

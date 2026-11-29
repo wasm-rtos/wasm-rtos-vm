@@ -12,37 +12,6 @@ const char wm_error_exhaustion[] = "exhaustion:";
 const char wm_error_unsupported[] = "unsupported:";
 #endif
 
-#define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
-
-static uint32_t read_u32(const uint8_t** p)
-{
-    uint32_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        byte = WM_RD8((*p)++);
-        value |= (uint32_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    return value;
-}
-
-static int64_t read_signed(const uint8_t** p)
-{
-    uint64_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        byte = WM_RD8((*p)++);
-        value |= (uint64_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    if (shift < 64u && (byte & 0x40u))
-        value |= ~(uint64_t)0 << shift;
-    return (int64_t)value;
-}
 
 /* A constant expression's value; 0 in *out, and an error, for one that is not (a module not validated). */
 static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* out)
@@ -56,8 +25,8 @@ static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_
         switch (op)
         {
             case WM_OP_END: *out = value; return NULL;
-            case WM_OP_I32_CONST: value = (uint32_t)(int32_t)read_signed(&p); break;
-            case WM_OP_I64_CONST: value = (uint64_t)read_signed(&p); break;
+            case WM_OP_I32_CONST: value = (uint32_t)(int32_t)wm_leb_s64(&p); break;
+            case WM_OP_I64_CONST: value = wm_leb_s64(&p); break;
             case WM_OP_F32_CONST:
             {
                 uint32_t bits = 0;
@@ -75,8 +44,8 @@ static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_
                 ++p;
                 value = 0;
                 break;
-            case WM_OP_REF_FUNC: value = (uintptr_t)instance->funcs[read_u32(&p)]; break;
-            case WM_OP_GLOBAL_GET: value = instance->globals[read_u32(&p)]->value; break;
+            case WM_OP_REF_FUNC: value = (uintptr_t)instance->funcs[wm_leb_u32(&p)]; break;
+            case WM_OP_GLOBAL_GET: value = instance->globals[wm_leb_u32(&p)]->value; break;
             default: return WM_ERR_INVALID("invalid: constant expression required");
         }
     }
@@ -203,11 +172,11 @@ static uintptr_t elem_item(WmInstance* inst, const WmElemSegment* s, const uint8
             if (op == WM_OP_REF_NULL)
                 ++*p;
             else
-                read_u32(p);
+                wm_leb_u32(p);
         }
         return (uintptr_t)value;
     }
-    return (uintptr_t)inst->funcs[read_u32(p)];
+    return (uintptr_t)inst->funcs[wm_leb_u32(p)];
 }
 
 /* table.init's work, also for active segments while instantiating. */
@@ -266,7 +235,7 @@ static WmResult initialize(WmInstance* inst, int kept_memory)
             }
 #if WM_HAS_MMU
             if (wm_memory_write(inst->memory, offset, s->data, s->size))
-                return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+                return E_MEMORY;
 #else
             for (uint32_t k = 0; k < s->size; ++k)
                 inst->memory->data[offset + k] = WM_RD8(s->data + k);
@@ -433,8 +402,8 @@ WmResult wm_instance_new(WmInstance** out, WmStore* store, WmModule* m, WmRuntim
     return instantiate(out, store, m, runtime, resolver, context, NULL);
 }
 
-static WmResult instantiate_with_memory(WmInstance** out, WmStore* store, WmModule* m, WmMemory* memory,
-                                        WmResolver resolver, void* context)
+WmResult wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule* m, WmMemory* memory,
+                                     WmResolver resolver, void* context)
 {
     WmResult result;
     *out = NULL;
@@ -446,12 +415,6 @@ static WmResult instantiate_with_memory(WmInstance** out, WmStore* store, WmModu
     if (!*out || (*out)->memory != memory)
         return result ? result : E_INCOMPATIBLE;
     return result;
-}
-
-WmResult wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule* m, WmMemory* memory,
-                                     WmResolver resolver, void* context)
-{
-    return instantiate_with_memory(out, store, m, memory, resolver, context);
 }
 
 
@@ -513,8 +476,10 @@ WmMemory* wm_instance_memory(const WmInstance* inst) { return inst->memory; }
 WmFunc* wm_host_function_new(const uint8_t* params, uint32_t param_count, const uint8_t* results,
                              uint32_t result_count, WmHostFunction function, void* user)
 {
-    /* The function, its type and the type's bytes in one block. */
-    WmFunc* f = (WmFunc*)wm_calloc(1, sizeof(WmFunc) + sizeof(WmType) + param_count + result_count);
+    /* The function, its type and the type's bytes in one block; at most WM_MAX_SLOTS, as a module's types. */
+    WmFunc* f = param_count > WM_MAX_SLOTS / 2u || result_count > WM_MAX_SLOTS / 2u
+                    ? NULL
+                    : (WmFunc*)wm_calloc(1, sizeof(WmFunc) + sizeof(WmType) + param_count + result_count);
     WmType* t;
     uint8_t* types;
     if (!f)

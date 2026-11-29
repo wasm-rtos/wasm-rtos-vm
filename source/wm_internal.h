@@ -8,6 +8,9 @@
 #include <string.h>
 
 #define WM_NONE 0xFFFFFFFFu
+
+/* The most slots a function's parameters, or its results, take (WmFunc keeps them in 16 bits). */
+#define WM_MAX_SLOTS 0xFFFFu
 #define WM_PAGE_SIZE 65536u
 /* An implementation limit: memories bigger than this grow no further (memory.grow returns -1). */
 /*
@@ -276,6 +279,8 @@ extern const char wm_error_unsupported[];
 #define WM_ERR_EXHAUSTION(text) text
 #define WM_ERR_UNSUPPORTED(text) text
 #endif
+/* The heap had no room: the one error every part of the engine gives for it. */
+#define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
 
 /* Read-only tables: in flash on AVR, read with WM_ROM8 and WM_ROM32. */
 #ifdef __AVR__
@@ -296,6 +301,24 @@ extern const char wm_error_unsupported[];
 #else
 #define WM_RD8(p) (*(const uint8_t*)(p))
 #endif
+
+/*
+ * LEB128 numbers of a validated (or trusted) module, read and stepped over:
+ * no bounds or length checks (wm_module.c reads unchecked bytes itself).
+ * Most fit in one byte: that case is in each file (as WM_IMM says), the rest one function.
+ */
+uint32_t wm_leb_u32_long(const uint8_t** p);
+uint64_t wm_leb_s64(const uint8_t** p);
+static WM_IMM __attribute__((unused)) uint32_t wm_leb_u32(const uint8_t** p)
+{
+    uint8_t byte = WM_RD8(*p);
+    if (byte < 0x80u)
+    {
+        ++*p;
+        return byte;
+    }
+    return wm_leb_u32_long(p);
+}
 
 /* Slots of a reference: as wide as a pointer. */
 #ifndef WM_REF_SLOTS
@@ -679,9 +702,9 @@ struct WmFunc
     WmCode* code;
     /* Its module's type (WM_TYPE), or a host function's own, after it in the same block. */
     const WmType* type;
-    /* The type's, here as every call needs them. */
-    wm_count_t param_slots;
-    wm_count_t result_slots;
+    /* The type's, here as every call needs them; a type has at most WM_MAX_SLOTS (wm_module.c). */
+    uint16_t param_slots;
+    uint16_t result_slots;
     WmHostFunction host;
     void* user;
 };

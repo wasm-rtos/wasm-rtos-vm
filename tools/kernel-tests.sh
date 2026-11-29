@@ -15,6 +15,8 @@ KERNEL="${KERNEL:-$HOME/wasm-rtos/wasm-rtos}"
 TESTS_DIR="${TESTS_DIR:-$HOME/wasm-rtos/wasm-rtos-tests/tests}"
 CC_BIN="${CC:-cc}"
 EXTRA_CFLAGS="${CFLAGS:-}"
+# A test's limit, for a run that hangs: far above any test's time, on a runner busy with check.sh's other jobs.
+TIMEOUT="${TIMEOUT:-300}"
 out="$VM/build/kernel-tests${CFLAGS:+-paged}${SANITIZE:+-sanitized}"
 rm -rf "$out"
 mkdir -p "$out/kernel/vm" "$out/tests"
@@ -72,8 +74,10 @@ test_one() {
     objects="$(objects_for ${flags[@]+"${flags[@]}"})"
     if ! "$CC_BIN" "${common[@]}" ${flags[@]+"${flags[@]}"} "$dir/main.c" "$objects"/*.o -lm -o "$dir/runner" >"$dir/build.txt" 2>&1; then
         echo "FAIL $name (does not build: $(grep -m1 -E 'error' "$dir/build.txt"))" >"$dir/result"
-    elif (cd "$dir" && timeout 120 ./runner >"$dir/out.txt" 2>&1); then
+    elif (cd "$dir" && timeout "$TIMEOUT" ./runner >"$dir/out.txt" 2>&1); then
         echo "ok   $name ($(grep -c '^PASS' "$dir/out.txt") checks)" >"$dir/result"
+    elif [ "$?" = 124 ]; then
+        echo "FAIL $name: timed out after $TIMEOUT s ($(grep -c '^PASS' "$dir/out.txt") checks passed)" >"$dir/result"
     else
         echo "FAIL $name: $(grep -m2 '^FAIL' "$dir/out.txt" | tr '\n' ' ')" >"$dir/result"
     fi

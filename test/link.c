@@ -31,6 +31,43 @@ static void add_section(uint8_t* bytes, uint32_t* size, const char* name, const 
     *size += c;
 }
 
+/*
+ * A module of one function type: count parameters of one value type, no results (WM_MAX_SLOTS:
+ * a function type's slots fit 16 bits). The bytes are the caller's to free.
+ */
+static uint8_t* wide_type(uint32_t count, uint8_t type, uint32_t* size)
+{
+    static const uint8_t header[] = {0, 'a', 's', 'm', 1, 0, 0, 0};
+    uint32_t body = 1u + 5u + count + 1u, at = 0;
+    uint8_t* bytes = (uint8_t*)malloc(sizeof(header) + 6u + 1u + body);
+    memcpy(bytes, header, sizeof(header));
+    at = sizeof(header);
+    bytes[at++] = 1;
+    /* The section's size and the type count: fixed-width LEB128, 5 bytes and 1. */
+    for (uint32_t v = 1u + body, k = 0; k < 5; ++k, v >>= 7)
+        bytes[at++] = (uint8_t)((v & 0x7Fu) | (k < 4 ? 0x80u : 0));
+    bytes[at++] = 1;
+    bytes[at++] = 0x60;
+    for (uint32_t v = count, k = 0; k < 5; ++k, v >>= 7)
+        bytes[at++] = (uint8_t)((v & 0x7Fu) | (k < 4 ? 0x80u : 0));
+    memset(bytes + at, type, count);
+    at += count;
+    bytes[at++] = 0;
+    *size = at;
+    return bytes;
+}
+
+static int loads(uint32_t count, uint8_t type)
+{
+    uint32_t size;
+    uint8_t* bytes = wide_type(count, type, &size);
+    WmModule* m = NULL;
+    WmResult result = wm_module_load(&m, NULL, bytes, size);
+    wm_module_free(m);
+    free(bytes);
+    return result == NULL;
+}
+
 static int is(const char* s, uint32_t length, const char* want)
 {
     return s && length == strlen(want) && !memcmp(s, want, length);
@@ -188,6 +225,20 @@ int main(void)
     table = wm_table_new(test_store(), WM_EXTERNREF, 1u, 1u);
     check(wm_table_set(table, 0, twice) != NULL && wm_table_get(table, 0) == NULL, "an externref table: refused");
     wm_table_free(table);
+
+    /* A function's slots fit 16 bits: a type of more is refused, by its slots (i64 takes two), not its count. */
+    check(loads(65535, WM_I32) && !loads(65536, WM_I32), "a function type of 65535 slots loads, of 65536 is refused");
+    check(loads(32767, WM_I64) && !loads(32768, WM_I64), "an i64 takes two of them");
+    {
+        uint8_t* many = (uint8_t*)malloc(32768);
+        WmFunc* most;
+        memset(many, WM_I64, 32768);
+        most = wm_host_function_new(many, 32767, NULL, 0, host_twice, NULL);
+        check(most != NULL && wm_host_function_new(many, 32768, NULL, 0, host_twice, NULL) == NULL,
+              "a host function of 32767 parameters is made, of 32768 refused");
+        wm_host_function_free(most);
+        free(many);
+    }
 
     wm_instance_free(other);
     wm_instance_free(inst);

@@ -16,44 +16,12 @@
 
 #if WM_PREDECODE
 
-static uint32_t leb_u32(const uint8_t** p)
-{
-    uint32_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        byte = WM_RD8((*p)++);
-        if (shift < 32u)
-            value |= (uint32_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    return value;
-}
-
-static uint64_t leb_s64(const uint8_t** p)
-{
-    uint64_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        byte = WM_RD8((*p)++);
-        if (shift < 64u)
-            value |= (uint64_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    if (shift < 64u && (byte & 0x40u))
-        value |= ~(uint64_t)0 << shift;
-    return value;
-}
-
 static void skip_block_type(const uint8_t** p)
 {
     if (WM_RD8(*p) >= 0x40u && WM_RD8(*p) < 0x80u)
         ++*p;
     else
-        leb_s64(p);
+        wm_leb_s64(p);
 }
 
 /* The i32 memory accesses of wm_defs.def: their offset fits a record's operand. */
@@ -103,14 +71,14 @@ static const uint8_t* step(const WmCode* code, const uint8_t* p, uint32_t* cells
         case WM_OP_ELSE: *sides = 1; break;
         case WM_OP_BR:
         case WM_OP_BR_IF:
-            leb_u32(&p);
+            wm_leb_u32(&p);
             *cells = 2, *sides = 1;
             break;
         case WM_OP_BR_TABLE:
         {
-            uint32_t count = leb_u32(&p);
+            uint32_t count = wm_leb_u32(&p);
             for (uint32_t i = 0; i <= count; ++i)
-                leb_u32(&p);
+                wm_leb_u32(&p);
             *cells = 1u + 2u * (count + 1u), *sides = count + 1u;
             break;
         }
@@ -119,33 +87,33 @@ static const uint8_t* step(const WmCode* code, const uint8_t* p, uint32_t* cells
         case WM_OP_GLOBAL_SET:
         case WM_OP_TABLE_GET:
         case WM_OP_TABLE_SET:
-        case WM_OP_REF_FUNC: leb_u32(&p); break;
+        case WM_OP_REF_FUNC: wm_leb_u32(&p); break;
         case WM_OP_CALL_INDIRECT:
-            leb_u32(&p);
-            leb_u32(&p);
+            wm_leb_u32(&p);
+            wm_leb_u32(&p);
             *cells = 2;
             break;
         case WM_OP_DROP:
         case WM_OP_SELECT: *sides = 1; break;
         case WM_OP_SELECT_T:
         {
-            uint32_t count = leb_u32(&p);
+            uint32_t count = wm_leb_u32(&p);
             p += count;
             break;
         }
         case WM_OP_LOCAL_GET:
         case WM_OP_LOCAL_SET:
         case WM_OP_LOCAL_TEE:
-            *cells = local_width(code, leb_u32(&p)) == 1u ? 1u : 2u;
+            *cells = local_width(code, wm_leb_u32(&p)) == 1u ? 1u : 2u;
             break;
         case WM_OP_MEMORY_SIZE:
         case WM_OP_MEMORY_GROW:
         case WM_OP_REF_NULL: ++p; break;
         case WM_OP_I32_CONST:
-            *cells = fits16((int64_t)leb_s64(&p)) ? 1u : 2u;
+            *cells = fits16((int64_t)wm_leb_s64(&p)) ? 1u : 2u;
             break;
         case WM_OP_I64_CONST:
-            leb_s64(&p);
+            wm_leb_s64(&p);
             *cells = 3;
             break;
         case WM_OP_F32_CONST:
@@ -163,19 +131,19 @@ static const uint8_t* step(const WmCode* code, const uint8_t* p, uint32_t* cells
             break;
         case WM_OP_PREFIX_FC:
         {
-            uint32_t sub = leb_u32(&p);
+            uint32_t sub = wm_leb_u32(&p);
             if (sub <= WM_FC_I64_TRUNC_SAT_F64_U)
                 break;
             /* The rest keep their immediates in the module: a record of the opcode and where they are. */
             *cells = 2;
             switch (sub)
             {
-                case WM_FC_MEMORY_INIT: leb_u32(&p); ++p; break;
+                case WM_FC_MEMORY_INIT: wm_leb_u32(&p); ++p; break;
                 case WM_FC_MEMORY_COPY: p += 2; break;
                 case WM_FC_MEMORY_FILL: ++p; break;
                 case WM_FC_TABLE_INIT:
-                case WM_FC_TABLE_COPY: leb_u32(&p); leb_u32(&p); break;
-                default: leb_u32(&p);
+                case WM_FC_TABLE_COPY: wm_leb_u32(&p); wm_leb_u32(&p); break;
+                default: wm_leb_u32(&p);
             }
             break;
         }
@@ -183,8 +151,8 @@ static const uint8_t* step(const WmCode* code, const uint8_t* p, uint32_t* cells
             if (op >= WM_OP_I32_LOAD && op <= WM_OP_I64_STORE32)
             {
                 uint32_t offset;
-                leb_u32(&p);
-                offset = leb_u32(&p);
+                wm_leb_u32(&p);
+                offset = wm_leb_u32(&p);
                 *cells = fast_access(op) && offset <= 0xFFFFu ? 1u : 2u;
             }
     }
@@ -306,7 +274,7 @@ static void reg_put(RegOut* o, uint32_t value)
     {
         if (!o->cells && !(o->cells = (WmCell*)wm_malloc(REG_WINDOW * sizeof(WmCell))))
         {
-            o->error = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            o->error = E_MEMORY;
             return;
         }
         REG_CELL(o, o->count).u32 = value;
@@ -328,7 +296,7 @@ static void reg_put(RegOut* o, uint32_t value)
         grown = o->cells ? wm_area_grow(capacity) : wm_area_begin(capacity);
         if (!grown)
         {
-            o->error = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            o->error = E_MEMORY;
             return;
         }
         o->cells = grown;
@@ -517,7 +485,7 @@ static void reg_entry(WmTail* tail, uint32_t offset, uint32_t cell, uint32_t cha
         WmTailEntry* grown = (WmTailEntry*)wm_realloc(tail->entries, capacity * sizeof(WmTailEntry));
         if (!grown)
         {
-            *error = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            *error = E_MEMORY;
             return;
         }
         tail->entries = grown;
@@ -592,7 +560,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
     int need_seg = 1;
     WmResult error;
     if (!o)
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     o->handlers = wm_fast_handlers();
     o->last = UINT32_MAX;
     o->base = frame_base;
@@ -613,7 +581,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
     heights = (uint16_t*)wm_malloc(((size_t)instructions + 1u) * sizeof(uint16_t));
     labels = (RegLabel*)wm_malloc(((size_t)label_count + 1u) * sizeof(RegLabel));
     if (!o->error && (!heights || !labels))
-        o->error = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        o->error = E_MEMORY;
     label_count = 0;
     for (p = code->body; !o->error && p <= code->end;)
     {
@@ -647,7 +615,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             RegFixup* g_ = (RegFixup*)wm_realloc(fixups, c_ * sizeof(RegFixup));                               \
             if (!g_)                                                                                           \
             {                                                                                                  \
-                o->error = WM_ERR_EXHAUSTION("exhaustion: out of memory");                                      \
+                o->error = E_MEMORY;                                                                           \
                 break;                                                                                         \
             }                                                                                                  \
             fixups = g_, fixup_capacity = c_;                                                                  \
@@ -748,29 +716,6 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             case WM_OP_NOP:
             case WM_OP_BLOCK:
             case WM_OP_LOOP: break;
-            case WM_OP_IF:
-            {
-                RegValue c;
-                uint32_t cs, operands;
-                uint8_t kind;
-                if (reg_fused_compare(o, 1, &kind, &operands))
-                {
-                    reg_flush(o);
-                    head_cell = o->count;
-                    reg_head(o, kind, 0);
-                    reg_put(o, operands);
-                    FIXUP_HEAD(mine[0].pc);
-                    break;
-                }
-                c = reg_peek(o, h, 0);
-                reg_pop(o, 1);
-                cs = reg_slot(o, c);
-                reg_flush(o);
-                head_cell = o->count;
-                reg_head(o, WM_R_BR_UNLESS, cs);
-                FIXUP(mine[0].pc);
-                break;
-            }
             case WM_OP_BR:
                 reg_flush(o);
                 head_cell = o->count;
@@ -784,14 +729,17 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
                 FIXUP(mine[0].pc);
                 reg_put(o, mine[0].keep | (mine[0].drop << 16));
                 break;
+            /* if branches past its body when the condition is 0, br_if to its label when it is not. */
+            case WM_OP_IF:
             case WM_OP_BR_IF:
             {
                 RegValue c;
                 uint32_t cs, operands;
                 uint8_t kind;
-                /* Values move only when some are kept and some dropped: else the short records. */
-                int moves = mine[0].keep && mine[0].drop;
-                if (!moves && reg_fused_compare(o, 0, &kind, &operands))
+                int is_if = op == WM_OP_IF;
+                /* br_if moves values only when some are kept and some dropped: else the short records. */
+                int moves = !is_if && mine[0].keep && mine[0].drop;
+                if (!moves && reg_fused_compare(o, is_if, &kind, &operands))
                 {
                     reg_flush(o);
                     head_cell = o->count;
@@ -805,7 +753,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
                 cs = reg_slot(o, c);
                 reg_flush(o);
                 head_cell = o->count;
-                reg_head(o, moves ? WM_R_BR_IF : WM_R_BR_IF0, cs);
+                reg_head(o, is_if ? WM_R_BR_UNLESS : moves ? WM_R_BR_IF : WM_R_BR_IF0, cs);
                 FIXUP(mine[0].pc);
                 if (moves)
                 {
@@ -840,16 +788,16 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             case WM_OP_CALL:
                 reg_entry(tail, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top, &o->error);
                 reg_flush(o);
-                reg_head(o, WM_R_CALL, leb_u32(&p));
+                reg_head(o, WM_R_CALL, wm_leb_u32(&p));
                 reg_put(o, top);
                 break;
             case WM_OP_CALL_INDIRECT:
             {
-                uint32_t t = leb_u32(&p);
+                uint32_t t = wm_leb_u32(&p);
                 reg_entry(tail, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top, &o->error);
                 reg_flush(o);
                 reg_head(o, WM_R_CALL_INDIRECT, m->types[t].canon);
-                reg_put(o, leb_u32(&p));
+                reg_put(o, wm_leb_u32(&p));
                 reg_put(o, top);
                 break;
             }
@@ -884,7 +832,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             case WM_OP_LOCAL_SET:
             case WM_OP_LOCAL_TEE:
             {
-                uint32_t local = leb_u32(&p);
+                uint32_t local = wm_leb_u32(&p);
                 uint32_t slot = code->local_offsets ? code->local_offsets[local] : local;
                 uint32_t width = local_width(code, local);
                 if (width != 1u)
@@ -938,7 +886,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             case WM_OP_GLOBAL_GET:
             case WM_OP_GLOBAL_SET:
             {
-                uint32_t g = leb_u32(&p);
+                uint32_t g = wm_leb_u32(&p);
                 if (wm_type_slots(m->globals[g].type) == 1u)
                 {
                     if (op == WM_OP_GLOBAL_GET)
@@ -966,7 +914,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             case WM_OP_TABLE_GET:
             case WM_OP_TABLE_SET:
                 reg_flush(o);
-                reg_head(o, op == WM_OP_TABLE_GET ? WM_R_TABLE_GET : WM_R_TABLE_SET, leb_u32(&p));
+                reg_head(o, op == WM_OP_TABLE_GET ? WM_R_TABLE_GET : WM_R_TABLE_SET, wm_leb_u32(&p));
                 reg_put(o, top);
                 break;
             case WM_OP_MEMORY_SIZE:
@@ -981,7 +929,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
                 break;
             case WM_OP_I32_CONST:
             {
-                int64_t c = (int64_t)leb_s64(&p);
+                int64_t c = (int64_t)wm_leb_s64(&p);
                 reg_push(o, P_CONST, (uint32_t)c, top);
                 o->last = UINT32_MAX;
                 break;
@@ -1000,7 +948,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             {
                 uint64_t bits = 0;
                 if (op == WM_OP_I64_CONST)
-                    bits = leb_s64(&p);
+                    bits = wm_leb_s64(&p);
                 else
                     for (uint32_t i = 0; i < 8u; ++i)
                         bits |= (uint64_t)WM_RD8(p + i) << (8u * i);
@@ -1015,12 +963,12 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             case WM_OP_REF_FUNC:
                 reg_flush(o);
                 reg_head(o, op == WM_OP_REF_NULL ? WM_R_REF_NULL : op == WM_OP_REF_IS_NULL ? WM_R_REF_IS_NULL : WM_R_REF_FUNC,
-                         op == WM_OP_REF_FUNC ? leb_u32(&p) : 0u);
+                         op == WM_OP_REF_FUNC ? wm_leb_u32(&p) : 0u);
                 reg_put(o, top);
                 break;
             case WM_OP_PREFIX_FC:
             {
-                uint32_t sub = leb_u32(&p);
+                uint32_t sub = wm_leb_u32(&p);
                 reg_flush(o);
                 if (sub <= WM_FC_I64_TRUNC_SAT_F64_U)
                 {
@@ -1045,8 +993,8 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
                     uint32_t before_pending = o->pending;
                     if (find && !find->found)
                         memcpy(find->before, o->pend, o->pending * sizeof(RegValue));
-                    leb_u32(&p);
-                    offset = leb_u32(&p);
+                    wm_leb_u32(&p);
+                    offset = wm_leb_u32(&p);
                     switch (op)
                     {
 #define WM_ACCESS_LOAD(NAME) load = WM_R_##NAME
@@ -1198,7 +1146,7 @@ static WmResult reg_side_make(WmModule* m, WmCode* code)
     WmTail* tail = (WmTail*)wm_calloc(1, sizeof(WmTail));
     WmResult result;
     if (!tail)
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     if ((result = wm_code_side(m, (uint32_t)(code - m->codes), &tail->side)))
     {
         wm_free(tail);
@@ -1208,7 +1156,7 @@ static WmResult reg_side_make(WmModule* m, WmCode* code)
     if (!tail->side && !(tail->side = (WmSide*)wm_calloc(1, sizeof(WmSide))))
     {
         wm_free(tail);
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     }
     code->tail = tail;
     return NULL;
@@ -1298,7 +1246,7 @@ static WmResult reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t*
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
     if (!find)
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     memset(&scratch, 0, sizeof(scratch));
     find->cell = cell;
     result = reg_translate(m, code, code->tail->side, &scratch, find);

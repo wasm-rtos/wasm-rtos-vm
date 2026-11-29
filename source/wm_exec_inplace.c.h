@@ -354,18 +354,18 @@ in_place:;
     f_WM_OP_LOCAL_GET:
         if (code->local_offsets)
             goto l_WM_OP_LOCAL_GET;
-        *sp++ = fp[imm_u32(&pc)];
+        *sp++ = fp[wm_leb_u32(&pc)];
         if (TAKE_NEXT(WM_OP_LOCAL_GET))
-            *sp++ = fp[imm_u32(&pc)];
+            *sp++ = fp[wm_leb_u32(&pc)];
         else if (TAKE_NEXT(WM_OP_I32_CONST))
             *sp++ = imm_s32(&pc);
         continue;
     f_WM_OP_LOCAL_SET:
         if (code->local_offsets)
             goto l_WM_OP_LOCAL_SET;
-        fp[imm_u32(&pc)] = *--sp;
+        fp[wm_leb_u32(&pc)] = *--sp;
         if (TAKE_NEXT(WM_OP_LOCAL_GET))
-            *sp++ = fp[imm_u32(&pc)];
+            *sp++ = fp[wm_leb_u32(&pc)];
         continue;
     f_WM_OP_I32_CONST:
     {
@@ -393,8 +393,8 @@ in_place:;
         uint32_t offset;
         uint32_t address = sp[-1];
         uint32_t value;
-        imm_u32(&pc);
-        offset = imm_u32(&pc);
+        wm_leb_u32(&pc);
+        offset = wm_leb_u32(&pc);
         if (offset > mem_size || wm_out_of_bounds(address, offset + 4u, mem_size))
         {
 #if WM_HAS_MMU
@@ -415,8 +415,8 @@ in_place:;
     {
         uint32_t offset;
         uint32_t address = sp[-2];
-        imm_u32(&pc);
-        offset = imm_u32(&pc);
+        wm_leb_u32(&pc);
+        offset = wm_leb_u32(&pc);
         if (offset > mem_size || wm_out_of_bounds(address, offset + 4u, mem_size))
         {
 #if WM_HAS_MMU
@@ -450,7 +450,7 @@ in_place:;
                 taken = st;
                 goto take;
             CASE(WM_OP_BR_IF)
-                imm_u32(&pc);
+                wm_leb_u32(&pc);
                 if (!*--sp)
                 {
                     ++st;
@@ -463,7 +463,7 @@ in_place:;
                 goto take;
             CASE(WM_OP_BR_TABLE)
             {
-                uint32_t count = imm_u32(&pc);
+                uint32_t count = wm_leb_u32(&pc);
                 uint32_t index = *--sp;
                 taken = st + (index < count ? index : count);
                 goto take;
@@ -512,11 +512,11 @@ in_place:;
                 REFRESH();
                 NEXT;
             }
-            CASE(WM_OP_CALL) callee = inst->funcs[imm_u32(&pc)]; goto call;
+            CASE(WM_OP_CALL) callee = inst->funcs[wm_leb_u32(&pc)]; goto call;
             CASE(WM_OP_CALL_INDIRECT)
             {
-                const WmType* type = WM_TYPE(inst->module, imm_u32(&pc));
-                WmTable* table = inst->tables[imm_u32(&pc)];
+                const WmType* type = WM_TYPE(inst->module, wm_leb_u32(&pc));
+                WmTable* table = inst->tables[wm_leb_u32(&pc)];
                 uint32_t index = *--sp;
                 if (index >= table->size)
                     TRAP(WM_ERR_TRAP("trap: undefined element"));
@@ -539,7 +539,7 @@ in_place:;
                     n = (st++)->keep;
                 else
                 {
-                    imm_u32(&pc);
+                    wm_leb_u32(&pc);
                     n = wm_type_slots(WM_RD8(pc++));
                 }
                 if (!*--sp)
@@ -551,7 +551,7 @@ in_place:;
             CASE(WM_OP_LOCAL_SET)
             CASE(WM_OP_LOCAL_TEE)
             {
-                uint32_t i = imm_u32(&pc);
+                uint32_t i = wm_leb_u32(&pc);
                 uint32_t n;
                 /* Most functions have only one-slot locals: a plain word each. */
                 if (!code->local_offsets)
@@ -583,7 +583,7 @@ in_place:;
             CASE(WM_OP_GLOBAL_GET)
             CASE(WM_OP_GLOBAL_SET)
             {
-                WmGlobal* g = inst->globals[imm_u32(&pc)];
+                WmGlobal* g = inst->globals[wm_leb_u32(&pc)];
                 uint32_t n = wm_type_slots(g->type);
                 /* The value as one or two slots, the way it lies in memory. */
                 if (op == WM_OP_GLOBAL_GET)
@@ -608,7 +608,7 @@ in_place:;
             CASE(WM_OP_TABLE_GET)
             CASE(WM_OP_TABLE_SET)
             {
-                WmTable* t = inst->tables[imm_u32(&pc)];
+                WmTable* t = inst->tables[wm_leb_u32(&pc)];
                 uintptr_t r = 0;
                 uint32_t i;
                 if (op == WM_OP_TABLE_SET)
@@ -641,8 +641,8 @@ in_place:;
 #if WM_HAS_MMU
                 if (!mem && inst->memory)
                 {
-                    imm_u32(&pc);
-                    offset = imm_u32(&pc);
+                    wm_leb_u32(&pc);
+                    offset = wm_leb_u32(&pc);
                     if (!(sp = paged_access(inst->memory, op, offset, sp, &trap)))
                         TRAP(trap);
                     NEXT;
@@ -658,8 +658,8 @@ in_place:;
                     else
                         value = *--sp;
                 }
-                imm_u32(&pc);
-                offset = imm_u32(&pc);
+                wm_leb_u32(&pc);
+                offset = wm_leb_u32(&pc);
                 address = *--sp;
                 if (offset > mem_size || wm_out_of_bounds(address, offset + size, mem_size))
                     TRAP(T_OOB_MEMORY);
@@ -696,7 +696,7 @@ in_place:;
             CASE(WM_OP_I32_CONST) *sp++ = imm_s32(&pc); NEXT;
 #if WM_HAS_I64
             CASE(WM_OP_I64_CONST)
-                put64(sp, imm_signed(&pc));
+                put64(sp, wm_leb_s64(&pc));
                 sp += 2;
                 NEXT;
 #endif
@@ -713,7 +713,7 @@ in_place:;
 #if WM_HAS_REF_TYPES
             CASE(WM_OP_REF_NULL)
             CASE(WM_OP_REF_FUNC)
-                put_ref(sp, op == WM_OP_REF_NULL ? (++pc, (uintptr_t)0) : (uintptr_t)inst->funcs[imm_u32(&pc)]);
+                put_ref(sp, op == WM_OP_REF_NULL ? (++pc, (uintptr_t)0) : (uintptr_t)inst->funcs[wm_leb_u32(&pc)]);
                 sp += WM_REF_SLOTS;
                 NEXT;
             CASE(WM_OP_REF_IS_NULL)
@@ -724,7 +724,7 @@ in_place:;
 #endif
             CASE(WM_OP_PREFIX_FC)
             {
-                uint32_t sub = imm_u32(&pc);
+                uint32_t sub = wm_leb_u32(&pc);
 #if WM_HAS_FLOAT
                 if (sub <= 7u)
                 {
