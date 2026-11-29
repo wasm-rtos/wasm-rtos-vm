@@ -277,6 +277,9 @@ typedef struct WmPager
 } WmPager;
 
 void     wm_set_pager(const WmPager* pager);
+/* Frames from one region set aside (NULL: from the heap), set with the pager: they never cut up the heap,
+ * and a memory in one block is its frames in a row there. */
+void     wm_set_frame_pool(uint8_t* memory, uint32_t frames);
 uint32_t wm_frame_size(void);                                  /* bytes of a frame, 4096 unless built otherwise */
 int      wm_pager_hand(WmMemory** memory, uint32_t* index);   /* the next frame to take out (CLOCK) */
 WmResult wm_memory_frame_take(WmMemory* memory, uint32_t index);
