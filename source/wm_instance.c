@@ -14,36 +14,6 @@ const char wm_error_unsupported[] = "unsupported:";
 
 #define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
 
-static uint32_t read_u32(const uint8_t** p)
-{
-    uint32_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        byte = WM_RD8((*p)++);
-        value |= (uint32_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    return value;
-}
-
-static int64_t read_signed(const uint8_t** p)
-{
-    uint64_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        byte = WM_RD8((*p)++);
-        value |= (uint64_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    if (shift < 64u && (byte & 0x40u))
-        value |= ~(uint64_t)0 << shift;
-    return (int64_t)value;
-}
-
 /* A constant expression's value; 0 in *out, and an error, for one that is not (a module not validated). */
 static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* out)
 {
@@ -56,8 +26,8 @@ static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_
         switch (op)
         {
             case WM_OP_END: *out = value; return NULL;
-            case WM_OP_I32_CONST: value = (uint32_t)(int32_t)read_signed(&p); break;
-            case WM_OP_I64_CONST: value = (uint64_t)read_signed(&p); break;
+            case WM_OP_I32_CONST: value = (uint32_t)(int32_t)wm_leb_s64(&p); break;
+            case WM_OP_I64_CONST: value = wm_leb_s64(&p); break;
             case WM_OP_F32_CONST:
             {
                 uint32_t bits = 0;
@@ -75,8 +45,8 @@ static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_
                 ++p;
                 value = 0;
                 break;
-            case WM_OP_REF_FUNC: value = (uintptr_t)instance->funcs[read_u32(&p)]; break;
-            case WM_OP_GLOBAL_GET: value = instance->globals[read_u32(&p)]->value; break;
+            case WM_OP_REF_FUNC: value = (uintptr_t)instance->funcs[wm_leb_u32(&p)]; break;
+            case WM_OP_GLOBAL_GET: value = instance->globals[wm_leb_u32(&p)]->value; break;
             default: return WM_ERR_INVALID("invalid: constant expression required");
         }
     }
@@ -203,11 +173,11 @@ static uintptr_t elem_item(WmInstance* inst, const WmElemSegment* s, const uint8
             if (op == WM_OP_REF_NULL)
                 ++*p;
             else
-                read_u32(p);
+                wm_leb_u32(p);
         }
         return (uintptr_t)value;
     }
-    return (uintptr_t)inst->funcs[read_u32(p)];
+    return (uintptr_t)inst->funcs[wm_leb_u32(p)];
 }
 
 /* table.init's work, also for active segments while instantiating. */

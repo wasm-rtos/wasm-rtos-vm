@@ -696,7 +696,7 @@ in_place:;
             CASE(WM_OP_I32_CONST) *sp++ = imm_s32(&pc); NEXT;
 #if WM_HAS_I64
             CASE(WM_OP_I64_CONST)
-                put64(sp, imm_signed(&pc));
+                put64(sp, wm_leb_s64(&pc));
                 sp += 2;
                 NEXT;
 #endif

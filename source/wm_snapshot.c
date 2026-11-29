@@ -311,21 +311,6 @@ static void put_place(Stream* s, const Group* g, const Place* p)
     put32(s, p->fp);
 }
 
-static uint32_t leb_at(const uint8_t* p)
-{
-    uint32_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        byte = WM_RD8(p++);
-        if (shift < 32u)
-            value |= (uint32_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    return value;
-}
-
 static int same_type(const WmType* a, const WmType* b)
 {
     return wm_types_equal(a->params, a->param_count, b->params, b->param_count) &&
@@ -403,15 +388,17 @@ static WmResult walk(const Place* places, uint32_t count, uint32_t base, uint32_
         {
             /* A caller: what it held before its call, the call's arguments (and call_indirect's index) aside. */
             const Place* next = &places[k + 1u];
-            const uint8_t* call = m->bytes + at.prev;
-            uint8_t op = WM_RD8(call);
+            const uint8_t* call = m->bytes + at.prev + 1;
+            uint8_t op = WM_RD8(call - 1);
+            /* call's function index, or call_indirect's type index. */
+            uint32_t index = op == WM_OP_CALL || op == WM_OP_CALL_INDIRECT ? wm_leb_u32(&call) : 0;
             uint32_t args = next->func->type->param_count + (op == WM_OP_CALL_INDIRECT);
             uint32_t arg_slots = next->func->param_slots + (op == WM_OP_CALL_INDIRECT);
             if (op != WM_OP_CALL && op != WM_OP_CALL_INDIRECT)
                 result = wm_snapshot_invalid;
-            else if (check && op == WM_OP_CALL && leb_at(call + 1) != func_index(f->instance, next->func))
+            else if (check && op == WM_OP_CALL && index != func_index(f->instance, next->func))
                 result = wm_snapshot_invalid;
-            else if (check && op == WM_OP_CALL_INDIRECT && !same_type(&m->types[leb_at(call + 1)], next->func->type))
+            else if (check && op == WM_OP_CALL_INDIRECT && !same_type(&m->types[index], next->func->type))
                 result = wm_snapshot_invalid;
             else if (before.count < args || before.slots < arg_slots)
                 result = wm_snapshot_invalid;

@@ -38,7 +38,7 @@ static const uint8_t WM_ROM ACCESS[WM_OP_I64_STORE32 - WM_OP_I32_LOAD + 1] = {
 };
 
 /* Immediates of a validated module: no checks needed. Most fit in one byte, so that case comes first. */
-static WM_NOINLINE uint32_t imm_u32_long(const uint8_t** p)
+WM_NOINLINE uint32_t wm_leb_u32(const uint8_t** p)
 {
     uint32_t value = 0;
     uint8_t shift = 0;
@@ -46,7 +46,8 @@ static WM_NOINLINE uint32_t imm_u32_long(const uint8_t** p)
     do
     {
         byte = WM_RD8((*p)++);
-        value |= (uint32_t)(byte & 0x7Fu) << shift;
+        if (shift < 32u)
+            value |= (uint32_t)(byte & 0x7Fu) << shift;
         shift += 7u;
     } while (byte & 0x80u);
     return value;
@@ -60,10 +61,10 @@ static WM_IMM uint32_t imm_u32(const uint8_t** p)
         ++*p;
         return byte;
     }
-    return imm_u32_long(p);
+    return wm_leb_u32(p);
 }
 
-static uint64_t imm_signed(const uint8_t** p)
+uint64_t wm_leb_s64(const uint8_t** p)
 {
     uint64_t value = 0;
     uint8_t shift = 0;
@@ -71,7 +72,8 @@ static uint64_t imm_signed(const uint8_t** p)
     do
     {
         byte = WM_RD8((*p)++);
-        value |= (uint64_t)(byte & 0x7Fu) << shift;
+        if (shift < 64u)
+            value |= (uint64_t)(byte & 0x7Fu) << shift;
         shift += 7u;
     } while (byte & 0x80u);
     if (shift < 64u && (byte & 0x40u))
@@ -114,7 +116,7 @@ static WM_IMM void skip_block_type(const uint8_t** p)
     if (WM_RD8(*p) >= 0x40u && WM_RD8(*p) < 0x80u)
         ++*p;
     else
-        imm_signed(p);
+        wm_leb_s64(p);
 }
 
 static WM_IMM uint64_t get64(const uint32_t* p)
