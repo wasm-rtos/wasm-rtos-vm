@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fixed**: on 64-bit hosts a span of the code area could start where its
+  header (an owner pointer) was not aligned, after a span of an odd number
+  of cells; spans are now a whole number of pointer-sized steps (no change
+  where a pointer fits a cell: 32-bit and smaller chips). `tools/check.sh`
+  stops at undefined behavior and runs the kernel's tests sanitized too.
+- **Fixed**: `wm_memory_read` and `wm_memory_write` of 0 bytes called
+  `memcpy` with the caller's pointer, which may be NULL then (undefined
+  behavior, caught by UBSan where the C library marks `memcpy` nonnull).
 - **Stores** (decision 25), as wasm-c-api's, and one model of ownership:
   every instance, memory, table, global and runtime is made in a store
   (`wm_store_new`), the store first: `wm_instance_new(&i, store, ...)`,

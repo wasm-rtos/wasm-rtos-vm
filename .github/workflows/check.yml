@@ -15,10 +15,15 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to the same branch or pull request cancels the run it replaces.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -147,6 +152,45 @@ jobs:
 
       - name: Run tools/check.sh
         run: tools/check.sh
+
+  # The fuzz targets, a job of their own beside check: they need only the
+  # spec suite's modules as their first inputs.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Use clang as cc
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -s "$(command -v clang)" "$RUNNER_TEMP/bin/cc"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # The official test suite at tag wg-2.0, turned into JSON and modules by wast2json.
+      - name: Prepare the spec tests
+        env:
+          WABT_VERSION: "1.0.42"
+          WABT_SHA256: 84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131
+          SPEC_TAG: wg-2.0
+          SPEC_COMMIT: fffc6e12fa454e475455a7b58d3b5dc343980c10
+        run: |
+          archive="wabt-${WABT_VERSION}-linux-x64.tar.gz"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/WebAssembly/wabt/releases/download/${WABT_VERSION}/$archive"
+          echo "$WABT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/wabt"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/wabt" --strip-components=1
+          git clone --depth 1 --branch "$SPEC_TAG" https://github.com/WebAssembly/spec "$RUNNER_TEMP/spec"
+          test "$(git -C "$RUNNER_TEMP/spec" rev-parse HEAD)" = "$SPEC_COMMIT"
+          json="$RUNNER_TEMP/spec-json"
+          mkdir -p "$json"
+          for wast in "$RUNNER_TEMP"/spec/test/core/*.wast; do
+            (cd "$json" && "$RUNNER_TEMP/wabt/bin/wast2json" "$wast" -o "$(basename "$wast" .wast).json")
+          done
+          echo "SPEC=$json" >> "$GITHUB_ENV"
+          ls "$json"/*.json | wc -l
 
       # A minute of each fuzz target from the spec suite's modules; what
       # it finds is kept as an artifact (test/fuzz/, decision 10).
