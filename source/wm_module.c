@@ -1235,17 +1235,23 @@ static void read_types(Loader* l, Reader* r)
             return;
         for (uint8_t results = 0; results < 2u; ++results)
         {
-            uint32_t n = read_u32(r);
+            uint32_t n = read_u32(r), slots;
             const uint8_t* types = r->p;
             for (uint32_t k = 0; k < n && !r->error; ++k)
                 read_value_type(r);
             /* A count past the section's end: its types were never there to count. */
             if (r->error)
                 return;
+            /*
+             * A function's slots fit the 16 bits its WmFunc keeps them in, checked in every build:
+             * WebAssembly sets no limit (JavaScript's is 1000 values).
+             */
+            if ((slots = slots_of(types, n)) > WM_MAX_SLOTS)
+                return fail(r, WM_ERR_UNSUPPORTED("unsupported: a function type of more than 65535 slots"));
             if (results)
-                t->results = types, t->result_count = n, t->result_slots = slots_of(types, n);
+                t->results = types, t->result_count = n, t->result_slots = slots;
             else
-                t->params = types, t->param_count = n, t->param_slots = slots_of(types, n);
+                t->params = types, t->param_count = n, t->param_slots = slots;
             for (uint32_t k = 0; k < n; ++k)
                 if (is_ref(WM_RD8(types + k)))
                     m->stack_refs = 1;

@@ -8,6 +8,8 @@
 #include <string.h>
 
 #define WM_NONE 0xFFFFFFFFu
+/* The most slots a function's parameters, or its results, take (WmFunc keeps them in 16 bits). */
+#define WM_MAX_SLOTS 0xFFFFu
 #define WM_PAGE_SIZE 65536u
 /* An implementation limit: memories bigger than this grow no further (memory.grow returns -1). */
 /*
@@ -679,9 +681,9 @@ struct WmFunc
     WmCode* code;
     /* Its module's type (WM_TYPE), or a host function's own, after it in the same block. */
     const WmType* type;
-    /* The type's, here as every call needs them. */
-    wm_count_t param_slots;
-    wm_count_t result_slots;
+    /* The type's, here as every call needs them; a type has at most WM_MAX_SLOTS (wm_module.c). */
+    uint16_t param_slots;
+    uint16_t result_slots;
     WmHostFunction host;
     void* user;
 };

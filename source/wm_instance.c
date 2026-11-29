@@ -513,8 +513,10 @@ WmMemory* wm_instance_memory(const WmInstance* inst) { return inst->memory; }
 WmFunc* wm_host_function_new(const uint8_t* params, uint32_t param_count, const uint8_t* results,
                              uint32_t result_count, WmHostFunction function, void* user)
 {
-    /* The function, its type and the type's bytes in one block. */
-    WmFunc* f = (WmFunc*)wm_calloc(1, sizeof(WmFunc) + sizeof(WmType) + param_count + result_count);
+    /* The function, its type and the type's bytes in one block; at most WM_MAX_SLOTS, as a module's types. */
+    WmFunc* f = param_count > WM_MAX_SLOTS / 2u || result_count > WM_MAX_SLOTS / 2u
+                    ? NULL
+                    : (WmFunc*)wm_calloc(1, sizeof(WmFunc) + sizeof(WmType) + param_count + result_count);
     WmType* t;
     uint8_t* types;
     if (!f)
