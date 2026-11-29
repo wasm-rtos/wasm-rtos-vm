@@ -8,12 +8,7 @@
 #include <string.h>
 
 #define WM_NONE 0xFFFFFFFFu
-/*
- * LEB128 numbers of a validated (or trusted) module, read and stepped over:
- * no bounds or length checks (wm_module.c reads unchecked bytes itself).
- */
-uint32_t wm_leb_u32(const uint8_t** p);
-uint64_t wm_leb_s64(const uint8_t** p);
+
 /* The most slots a function's parameters, or its results, take (WmFunc keeps them in 16 bits). */
 #define WM_MAX_SLOTS 0xFFFFu
 #define WM_PAGE_SIZE 65536u
@@ -306,6 +301,24 @@ extern const char wm_error_unsupported[];
 #else
 #define WM_RD8(p) (*(const uint8_t*)(p))
 #endif
+
+/*
+ * LEB128 numbers of a validated (or trusted) module, read and stepped over:
+ * no bounds or length checks (wm_module.c reads unchecked bytes itself).
+ * Most fit in one byte: that case is in each file (as WM_IMM says), the rest one function.
+ */
+uint32_t wm_leb_u32_long(const uint8_t** p);
+uint64_t wm_leb_s64(const uint8_t** p);
+static WM_IMM __attribute__((unused)) uint32_t wm_leb_u32(const uint8_t** p)
+{
+    uint8_t byte = WM_RD8(*p);
+    if (byte < 0x80u)
+    {
+        ++*p;
+        return byte;
+    }
+    return wm_leb_u32_long(p);
+}
 
 /* Slots of a reference: as wide as a pointer. */
 #ifndef WM_REF_SLOTS

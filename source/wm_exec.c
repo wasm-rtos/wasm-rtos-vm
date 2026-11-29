@@ -38,7 +38,7 @@ static const uint8_t WM_ROM ACCESS[WM_OP_I64_STORE32 - WM_OP_I32_LOAD + 1] = {
 };
 
 /* Immediates of a validated module: no checks needed. Most fit in one byte, so that case comes first. */
-WM_NOINLINE uint32_t wm_leb_u32(const uint8_t** p)
+WM_NOINLINE uint32_t wm_leb_u32_long(const uint8_t** p)
 {
     uint32_t value = 0;
     uint8_t shift = 0;
@@ -51,17 +51,6 @@ WM_NOINLINE uint32_t wm_leb_u32(const uint8_t** p)
         shift += 7u;
     } while (byte & 0x80u);
     return value;
-}
-
-static WM_IMM uint32_t imm_u32(const uint8_t** p)
-{
-    uint8_t byte = WM_RD8(*p);
-    if (byte < 0x80u)
-    {
-        ++*p;
-        return byte;
-    }
-    return wm_leb_u32(p);
 }
 
 uint64_t wm_leb_s64(const uint8_t** p)
@@ -639,10 +628,10 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
     WmTable* t = NULL;
 #endif
     if (sub == WM_FC_MEMORY_INIT || sub == WM_FC_DATA_DROP || sub == WM_FC_TABLE_INIT || sub == WM_FC_ELEM_DROP)
-        a = imm_u32(pc);
+        a = wm_leb_u32(pc);
 #if WM_HAS_REF_TYPES
     if (sub >= WM_FC_TABLE_INIT && sub != WM_FC_ELEM_DROP)
-        t = inst->tables[imm_u32(pc)];
+        t = inst->tables[wm_leb_u32(pc)];
 #endif
     switch (sub)
     {
@@ -692,7 +681,7 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
         case WM_FC_ELEM_DROP: inst->elem_dropped[a] = 1; break;
         case WM_FC_TABLE_COPY:
         {
-            WmTable* src_table = inst->tables[imm_u32(pc)];
+            WmTable* src_table = inst->tables[wm_leb_u32(pc)];
             uint32_t n = sp[-1], src = sp[-2], dst = sp[-3];
             sp -= 3;
             if (wm_out_of_bounds(src, n, src_table->size) || wm_out_of_bounds(dst, n, t->size))
