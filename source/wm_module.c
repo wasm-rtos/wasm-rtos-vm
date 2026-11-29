@@ -16,7 +16,6 @@
 #define E_EOF WM_ERR_MALFORMED("malformed: unexpected end")
 #define E_LONG WM_ERR_MALFORMED("malformed: integer representation too long")
 #define E_LARGE WM_ERR_MALFORMED("malformed: integer too large")
-#define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
 #define E_MISMATCH WM_ERR_INVALID("invalid: type mismatch")
 #define E_FLOAT WM_ERR_UNSUPPORTED("unsupported: floating point (built without WM_HAS_FLOAT)")
 #define E_I64 WM_ERR_UNSUPPORTED("unsupported: i64 (built without WM_HAS_I64)")

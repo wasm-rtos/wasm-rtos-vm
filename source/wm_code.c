@@ -948,7 +948,7 @@ WmResult wm_code_image_write(WmModule* m, WmSnapshotWrite write, void* context)
         return WM_ERR_UNSUPPORTED("unsupported: a code image of a module not predecoded, or already mapped");
     index = (uint32_t*)wm_malloc(((size_t)defined_count + 1u) * sizeof(uint32_t));
     if (!index)
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     /* Each function's records as the cache has them, or made for the image and let go. */
     for (uint32_t i = 0; !o.error && i < defined_count; ++i)
     {

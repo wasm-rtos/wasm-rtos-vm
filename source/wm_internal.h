@@ -284,6 +284,8 @@ extern const char wm_error_unsupported[];
 #define WM_ERR_EXHAUSTION(text) text
 #define WM_ERR_UNSUPPORTED(text) text
 #endif
+/* The heap had no room: the one error every part of the engine gives for it. */
+#define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
 
 /* Read-only tables: in flash on AVR, read with WM_ROM8 and WM_ROM32. */
 #ifdef __AVR__

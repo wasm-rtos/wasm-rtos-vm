@@ -222,7 +222,7 @@ static WmResult group_make(Group* g, WmInstance* inst)
     if (!ok || !g->bases)
     {
         group_free(g);
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     }
     return NULL;
 }
@@ -563,7 +563,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
 #endif
     places = (Place*)wm_malloc(((size_t)rt->depth + 1u) * sizeof(Place));
     if (!places)
-        result = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        result = E_MEMORY;
     for (uint32_t i = 0; !result && i <= rt->depth; ++i)
     {
         const WmFrame* f = &rt->frames[i];
@@ -579,7 +579,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
     if (!result && g.stack_refs)
     {
         if (!(refs = (uint8_t*)wm_calloc(stack_slots + 1u, 1)))
-            result = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            result = E_MEMORY;
         else
             result = walk(places, rt->depth + 1u, (uint32_t)(saved->base - rt->stack), stack_slots, 0, refs);
     }
@@ -761,7 +761,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     if (get32(s) != g->memory_count)
         return s->error ? s->error : wm_snapshot_invalid;
     if (!(pages = (uint32_t*)wm_malloc(((size_t)g->memory_count + 1u) * sizeof(uint32_t))))
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     for (uint32_t i = 0; !result && i < g->memory_count; ++i)
     {
         const WmMemory* memory = g->memories[i];
@@ -790,7 +790,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     if (!places)
     {
         wm_free(pages);
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     }
     result = get_place(s, g, &places[depth], stack_slots);
     for (uint32_t i = 0; !result && i < depth; ++i)
@@ -802,7 +802,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     if (!result && WM_HAS_VALIDATION && places[0].func != group_code_at(g, entry))
         result = wm_snapshot_invalid;
     if (!result && g->stack_refs && !(refs = (uint8_t*)wm_calloc(stack_slots + 1u, 1)))
-        result = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        result = E_MEMORY;
     if (!result && (WM_HAS_VALIDATION || refs))
         result = walk(places, depth + 1u, base, stack_slots, WM_HAS_VALIDATION, refs);
     /* Function references back from their numbers. */
@@ -836,7 +836,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     {
         WmMemory* memory = g->memories[i];
         if (pages[i] != memory->pages && wm_memory_grow(memory, pages[i] - memory->pages) == WM_NONE)
-            result = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            result = E_MEMORY;
     }
     wm_free(pages);
     if (result)
@@ -884,7 +884,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                     uint32_t n = length - k < sizeof(chunk) ? length - k : (uint32_t)sizeof(chunk);
                     get(s, chunk, n);
                     if (wm_memory_write(memory, (uint32_t)at + k, chunk, n))
-                        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+                        return E_MEMORY;
                     k += n;
                 }
             }
@@ -923,7 +923,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                 return wm_snapshot_invalid;
             elems = (uintptr_t*)wm_realloc(t->elems, ((size_t)size + 1u) * sizeof(uintptr_t));
             if (!elems)
-                return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+                return E_MEMORY;
             t->elems = elems;
             t->size = size;
         }

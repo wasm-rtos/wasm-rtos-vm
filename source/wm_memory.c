@@ -16,7 +16,6 @@
 #include <string.h>
 
 #define E_OOB WM_ERR_TRAP("trap: out of bounds memory access")
-#define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
 
 static int in_bounds(const WmMemory* memory, uint32_t address, uint32_t length)
 {

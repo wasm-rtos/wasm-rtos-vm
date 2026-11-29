@@ -12,7 +12,6 @@ const char wm_error_exhaustion[] = "exhaustion:";
 const char wm_error_unsupported[] = "unsupported:";
 #endif
 
-#define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
 
 /* A constant expression's value; 0 in *out, and an error, for one that is not (a module not validated). */
 static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* out)
@@ -236,7 +235,7 @@ static WmResult initialize(WmInstance* inst, int kept_memory)
             }
 #if WM_HAS_MMU
             if (wm_memory_write(inst->memory, offset, s->data, s->size))
-                return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+                return E_MEMORY;
 #else
             for (uint32_t k = 0; k < s->size; ++k)
                 inst->memory->data[offset + k] = WM_RD8(s->data + k);

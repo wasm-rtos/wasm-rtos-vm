@@ -274,7 +274,7 @@ static void reg_put(RegOut* o, uint32_t value)
     {
         if (!o->cells && !(o->cells = (WmCell*)wm_malloc(REG_WINDOW * sizeof(WmCell))))
         {
-            o->error = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            o->error = E_MEMORY;
             return;
         }
         REG_CELL(o, o->count).u32 = value;
@@ -296,7 +296,7 @@ static void reg_put(RegOut* o, uint32_t value)
         grown = o->cells ? wm_area_grow(capacity) : wm_area_begin(capacity);
         if (!grown)
         {
-            o->error = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            o->error = E_MEMORY;
             return;
         }
         o->cells = grown;
@@ -485,7 +485,7 @@ static void reg_entry(WmTail* tail, uint32_t offset, uint32_t cell, uint32_t cha
         WmTailEntry* grown = (WmTailEntry*)wm_realloc(tail->entries, capacity * sizeof(WmTailEntry));
         if (!grown)
         {
-            *error = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+            *error = E_MEMORY;
             return;
         }
         tail->entries = grown;
@@ -560,7 +560,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
     int need_seg = 1;
     WmResult error;
     if (!o)
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     o->handlers = wm_fast_handlers();
     o->last = UINT32_MAX;
     o->base = frame_base;
@@ -581,7 +581,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
     heights = (uint16_t*)wm_malloc(((size_t)instructions + 1u) * sizeof(uint16_t));
     labels = (RegLabel*)wm_malloc(((size_t)label_count + 1u) * sizeof(RegLabel));
     if (!o->error && (!heights || !labels))
-        o->error = WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        o->error = E_MEMORY;
     label_count = 0;
     for (p = code->body; !o->error && p <= code->end;)
     {
@@ -615,7 +615,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             RegFixup* g_ = (RegFixup*)wm_realloc(fixups, c_ * sizeof(RegFixup));                               \
             if (!g_)                                                                                           \
             {                                                                                                  \
-                o->error = WM_ERR_EXHAUSTION("exhaustion: out of memory");                                      \
+                o->error = E_MEMORY;                                                                           \
                 break;                                                                                         \
             }                                                                                                  \
             fixups = g_, fixup_capacity = c_;                                                                  \
@@ -1166,7 +1166,7 @@ static WmResult reg_side_make(WmModule* m, WmCode* code)
     WmTail* tail = (WmTail*)wm_calloc(1, sizeof(WmTail));
     WmResult result;
     if (!tail)
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     if ((result = wm_code_side(m, (uint32_t)(code - m->codes), &tail->side)))
     {
         wm_free(tail);
@@ -1176,7 +1176,7 @@ static WmResult reg_side_make(WmModule* m, WmCode* code)
     if (!tail->side && !(tail->side = (WmSide*)wm_calloc(1, sizeof(WmSide))))
     {
         wm_free(tail);
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     }
     code->tail = tail;
     return NULL;
@@ -1266,7 +1266,7 @@ static WmResult reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t*
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
     if (!find)
-        return WM_ERR_EXHAUSTION("exhaustion: out of memory");
+        return E_MEMORY;
     memset(&scratch, 0, sizeof(scratch));
     find->cell = cell;
     result = reg_translate(m, code, code->tail->side, &scratch, find);
