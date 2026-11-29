@@ -55,30 +55,54 @@ objects_for() {
     echo "$at"
 }
 
+# A test's own flags.
+flags_of() {
+    case "$1" in
+        proc_disabled) echo -DOS_HAS_PROCESSES=0 ;;
+        preempt_memory_grow) echo -DOS_TASK_SLICE_FUEL=1ULL ;;
+        task_memory_usage | task_store) echo -DOS_HAS_MEMORY_ACCOUNTING=1 -DWM_STORE_BYTES=1 ;;
+        snapshot_portable) echo -DOS_TASK_SLICE_FUEL=997ULL ;;
+    esac
+}
+
+# One test built and run; its line of the summary goes to its result file.
+test_one() {
+    local name="$1" dir="$out/tests/$1" objects
+    local flags=($(flags_of "$1"))
+    objects="$(objects_for ${flags[@]+"${flags[@]}"})"
+    if ! "$CC_BIN" "${common[@]}" ${flags[@]+"${flags[@]}"} "$dir/main.c" "$objects"/*.o -lm -o "$dir/runner" >"$dir/build.txt" 2>&1; then
+        echo "FAIL $name (does not build: $(grep -m1 -E 'error' "$dir/build.txt"))" >"$dir/result"
+    elif (cd "$dir" && timeout 120 ./runner >"$dir/out.txt" 2>&1); then
+        echo "ok   $name ($(grep -c '^PASS' "$dir/out.txt") checks)" >"$dir/result"
+    else
+        echo "FAIL $name: $(grep -m2 '^FAIL' "$dir/out.txt" | tr '\n' ' ')" >"$dir/result"
+    fi
+}
+
+# Every set of objects first (each built in parallel), then the tests, as
+# many at once as there are processors; their lines in the names' order.
+for name in "${names[@]}"; do
+    if ! objects_for $(flags_of "$name") >/dev/null; then
+        echo "FAIL the kernel or the engine does not build for $name: $(grep -m1 -E 'error' "$out"/objects/*/build.txt)"
+        echo "total: 0 passed, ${#names[@]} failed"
+        exit 1
+    fi
+done
+mkfifo "$out/slots"
+exec 3<>"$out/slots"
+for ((i = 0; i < jobs; ++i)); do echo >&3; done
+for name in "${names[@]}"; do
+    read -r -u 3
+    { test_one "$name"; echo >&3; } &
+done
+wait
+exec 3>&-
 passed=0
 failed=0
 for name in "${names[@]}"; do
-    dir="$out/tests/$name"
-    flags=()
-    case "$name" in
-        proc_disabled) flags+=(-DOS_HAS_PROCESSES=0) ;;
-        preempt_memory_grow) flags+=(-DOS_TASK_SLICE_FUEL=1ULL) ;;
-        task_memory_usage | task_store) flags+=(-DOS_HAS_MEMORY_ACCOUNTING=1 -DWM_STORE_BYTES=1) ;;
-        snapshot_portable) flags+=(-DOS_TASK_SLICE_FUEL=997ULL) ;;
-    esac
-    if ! objects="$(objects_for ${flags[@]+"${flags[@]}"})" ||
-       ! "$CC_BIN" "${common[@]}" ${flags[@]+"${flags[@]}"} "$dir/main.c" "$objects"/*.o -lm -o "$dir/runner" >"$dir/build.txt" 2>&1; then
-        echo "FAIL $name (does not build: $(cat "$dir/build.txt" "$objects/build.txt" 2>/dev/null | grep -m1 -E 'error'))"
-        failed=$((failed + 1))
-        continue
-    fi
-    if (cd "$dir" && timeout 120 ./runner >"$dir/out.txt" 2>&1); then
-        echo "ok   $name ($(grep -c '^PASS' "$dir/out.txt") checks)"
-        passed=$((passed + 1))
-    else
-        echo "FAIL $name: $(grep -m2 '^FAIL' "$dir/out.txt" | tr '\n' ' ')"
-        failed=$((failed + 1))
-    fi
+    line="$(cat "$out/tests/$name/result" 2>/dev/null || echo "FAIL $name (no result)")"
+    echo "$line"
+    case "$line" in ok*) passed=$((passed + 1)) ;; *) failed=$((failed + 1)) ;; esac
 done
 echo "total: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]
