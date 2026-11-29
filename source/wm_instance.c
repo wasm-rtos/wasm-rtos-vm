@@ -402,8 +402,8 @@ WmResult wm_instance_new(WmInstance** out, WmStore* store, WmModule* m, WmRuntim
     return instantiate(out, store, m, runtime, resolver, context, NULL);
 }
 
-static WmResult instantiate_with_memory(WmInstance** out, WmStore* store, WmModule* m, WmMemory* memory,
-                                        WmResolver resolver, void* context)
+WmResult wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule* m, WmMemory* memory,
+                                     WmResolver resolver, void* context)
 {
     WmResult result;
     *out = NULL;
@@ -415,12 +415,6 @@ static WmResult instantiate_with_memory(WmInstance** out, WmStore* store, WmModu
     if (!*out || (*out)->memory != memory)
         return result ? result : E_INCOMPATIBLE;
     return result;
-}
-
-WmResult wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule* m, WmMemory* memory,
-                                     WmResolver resolver, void* context)
-{
-    return instantiate_with_memory(out, store, m, memory, resolver, context);
 }
 
 

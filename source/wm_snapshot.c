@@ -311,12 +311,6 @@ static void put_place(Stream* s, const Group* g, const Place* p)
     put32(s, p->fp);
 }
 
-static int same_type(const WmType* a, const WmType* b)
-{
-    return wm_types_equal(a->params, a->param_count, b->params, b->param_count) &&
-           wm_types_equal(a->results, a->result_count, b->results, b->result_count);
-}
-
 /* Marks the function references among count values of types from slot on; 0, or WM_NONE past the end. */
 static uint32_t mark_refs(const uint8_t* types, uint32_t count, uint32_t slot, uint32_t end, uint8_t* refs)
 {
@@ -398,7 +392,7 @@ static WmResult walk(const Place* places, uint32_t count, uint32_t base, uint32_
                 result = wm_snapshot_invalid;
             else if (check && op == WM_OP_CALL && index != func_index(f->instance, next->func))
                 result = wm_snapshot_invalid;
-            else if (check && op == WM_OP_CALL_INDIRECT && !same_type(&m->types[index], next->func->type))
+            else if (check && op == WM_OP_CALL_INDIRECT && !wm_func_has_type(next->func, &m->types[index]))
                 result = wm_snapshot_invalid;
             else if (before.count < args || before.slots < arg_slots)
                 result = wm_snapshot_invalid;

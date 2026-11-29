@@ -234,7 +234,6 @@ static uint8_t check_value_type(Reader* r, uint8_t t)
     return t;
 }
 
-static uint8_t read_value_type(Reader* r) { return check_value_type(r, read_u8(r)); }
 
 static uint8_t read_ref_type(Reader* r)
 {
@@ -1031,7 +1030,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                 {
                     if (read_u32(r) != 1u)
                         REJECT(r, WM_ERR_INVALID("invalid: invalid result arity"));
-                    t1 = read_value_type(r);
+                    t1 = check_value_type(r, read_u8(r));
                     pop_expect(v, WM_I32);
                     pop_expect(v, t1);
                     pop_expect(v, t1);
@@ -1152,7 +1151,7 @@ static void read_code(Loader* l, Reader* r, uint32_t index, Validator* v)
     for (uint32_t g = 0; g < groups && !scan.error; ++g)
     {
         uint32_t count = read_u32(&scan);
-        read_value_type(&scan);
+        check_value_type(&scan, read_u8(&scan));
         if (count > MAX_LOCALS - total)
             fail(&scan, WM_ERR_MALFORMED("malformed: too many locals"));
         else
@@ -1237,7 +1236,7 @@ static void read_types(Loader* l, Reader* r)
             uint32_t n = read_u32(r), slots;
             const uint8_t* types = r->p;
             for (uint32_t k = 0; k < n && !r->error; ++k)
-                read_value_type(r);
+                check_value_type(r, read_u8(r));
             /* A count past the section's end: its types were never there to count. */
             if (r->error)
                 return;
@@ -1274,7 +1273,7 @@ static void read_table_type(Reader* r, WmTableType* t)
 
 static void read_global_type(Reader* r, WmGlobalType* g)
 {
-    g->type = read_value_type(r);
+    g->type = check_value_type(r, read_u8(r));
     g->mutable_ = read_u8(r);
     if (g->mutable_ > 1u)
         REJECT(r, WM_ERR_MALFORMED("malformed: malformed mutability"));
