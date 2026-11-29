@@ -118,6 +118,18 @@ static inline int wm_out_of_bounds(uint32_t start, uint32_t count, wm_size size)
 #define WM_HAS_ALLOCATOR 1
 #endif
 #endif
+/*
+ * WM_STORE_BYTES (wm.h): a store counts every byte allocated for its
+ * objects (decision 25), for a host that reports them: each allocation then
+ * carries the store it is charged to and its size, in a header before it,
+ * so freeing it, or growing it, charges the same store whatever is being
+ * done when. Needs a host allocator (not on AVR).
+ */
+#if WM_STORE_BYTES && !WM_HAS_ALLOCATOR
+#error "WM_STORE_BYTES needs WM_HAS_ALLOCATOR"
+#endif
+
+struct WmStore;
 #if WM_HAS_ALLOCATOR
 void* wm_malloc(size_t size);
 void* wm_calloc(size_t count, size_t size);
@@ -130,6 +142,28 @@ void wm_free(void* ptr);
 #define wm_realloc realloc
 #define wm_free free
 #endif
+#if WM_STORE_BYTES
+/*
+ * Allocations charged to store (NULL: the engine's, charged to none).
+ * wm_malloc and wm_calloc charge wm_charge, NULL but while a module is
+ * loaded for a store; wm_realloc and wm_free keep the store an allocation
+ * was made for. Only what goes with the store, or before it, is charged to
+ * it: charging NULL is always safe.
+ */
+void* wm_store_malloc(struct WmStore* store, size_t size);
+void* wm_store_calloc(struct WmStore* store, size_t count, size_t size);
+extern struct WmStore* wm_charge;
+#else
+#define wm_store_malloc(store, size) ((void)(store), wm_malloc(size))
+#define wm_store_calloc(store, count, size) ((void)(store), wm_calloc((count), (size)))
+#endif
+/*
+ * Whether a memory or table of store may grow by more bytes: the host is
+ * asked (wm_set_store_growing) with what the store's memories and tables
+ * then hold. Yes for an object of no store, or with no host function set:
+ * the check is linked only into a build that sets one.
+ */
+int wm_store_may_grow(struct WmStore* store, uint8_t kind, size_t more);
 
 #ifndef WM_HAS_I64
 #define WM_HAS_I64 1
@@ -544,10 +578,47 @@ typedef struct WmDataSegment
     uint32_t size;
 } WmDataSegment;
 
+/*
+ * A store (decision 25): what a process made, freed with it. Each kind of
+ * object in its own list, newest first; tables and globals made alone are
+ * nodes around the object (WmStoreTable, WmStoreGlobal), so the ones an
+ * instance embeds grow by nothing.
+ */
+/* First in every object a store can own: the store, and the next of its kind in the store's list. */
+typedef struct WmOwned
+{
+    struct WmStore* store;
+    struct WmOwned* next;
+} WmOwned;
+
+struct WmStore
+{
+    void* host;
+    /* Each a list of WmOwned, first in WmInstance, WmMemory, WmRuntime, WmModule, WmStoreTable, WmStoreGlobal. */
+    WmOwned* instances;
+    WmOwned* memories;
+    WmOwned* runtimes;
+    WmOwned* modules;
+    WmOwned* tables;
+    WmOwned* globals;
+#if WM_STORE_BYTES
+    size_t bytes;
+    size_t peak;
+    /* Freed while bytes were still charged to it: kept until they are, so nothing points at a store that is gone. */
+    uint8_t freed;
+#endif
+};
+
 struct WmModule
 {
+    /* The store it was loaded for (its own), or NULL: the engine's, shared by any. */
+    WmOwned owned;
     const uint8_t* bytes;
     uint32_t size;
+    /* Its instances, in any store; told to unused when the last goes. */
+    uint32_t instance_count;
+    void (*unused)(void* context, struct WmModule* module);
+    void* unused_context;
 
     WmType* types;
     uint32_t type_count;
@@ -619,20 +690,40 @@ struct WmGlobal
 {
     uint8_t type;
     uint8_t mutable_;
+    /* Made alone in a store: inside a WmStoreGlobal (in padding, no room taken). */
+    uint8_t in_store;
     uint64_t value;
 };
+
+typedef struct WmStoreGlobal
+{
+    WmOwned owned;
+    struct WmGlobal global;
+} WmStoreGlobal;
 
 /* Elements are references: an WmFunc pointer for funcref, the host's value for externref, 0 for null. */
 struct WmTable
 {
     uint8_t type;
+    /* Made alone in a store: inside a WmStoreTable (in padding, no room taken). */
+    uint8_t in_store;
+    /* The store whose host is asked before it grows: its own, or its instance's; NULL for none. */
+    struct WmStore* store;
     uint32_t size;
     uint32_t max;
     uintptr_t* elems;
 };
 
+typedef struct WmStoreTable
+{
+    WmOwned owned;
+    struct WmTable table;
+} WmStoreTable;
+
 struct WmMemory
 {
+    /* Its store. */
+    WmOwned owned;
     /* The memory in one block; NULL when it is paged. */
     uint8_t* data;
     uint32_t pages;
@@ -750,6 +841,8 @@ WmResult wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t l
 
 struct WmInstance
 {
+    /* Its store: its memory, made or kept, is the store's. */
+    WmOwned owned;
     WmModule* module;
     WmFunc** funcs;
     /* The module's own functions, then a stub for each function import nothing was linked to. */
@@ -760,7 +853,6 @@ struct WmInstance
     WmTable** tables;
     WmTable* own_tables;
     WmMemory* memory;
-    uint8_t owns_memory;
     uint8_t* elem_dropped;
     uint8_t* data_dropped;
     uint8_t started;
@@ -802,6 +894,8 @@ typedef struct WmSuspended
 
 struct WmRuntime
 {
+    /* Its store. */
+    WmOwned owned;
     uint32_t* stack;
 #if WM_HAS_MMU
     struct WmTlb* tlb;
@@ -964,5 +1058,18 @@ WmResult wm_execute(WmRuntime* runtime, WmFunc* func, int resume);
 /* Every runtime, newest first, linked through next. */
 WmRuntime* wm_runtimes(void);
 #endif
+
+
+/*
+ * A store's lists (decision 25): an object joins the list of its kind in its
+ * store, newest first, and leaves it when freed alone. list is the list's
+ * place in WmStore (WM_LIST(instances)).
+ */
+#define WM_LIST(kind) offsetof(struct WmStore, kind)
+void wm_store_link(struct WmStore* store, size_t list, WmOwned* object);
+void wm_store_unlink(WmOwned* object, size_t list);
+
+/* The module's last instance went: its owner is told (it may free it). */
+void wm_module_instance_gone(WmModule* module);
 
 #endif
