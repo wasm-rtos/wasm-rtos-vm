@@ -1470,6 +1470,9 @@ WmResult wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t 
     uint8_t* to = (uint8_t*)out;
     if (!in_bounds(memory, address, length))
         return E_OOB;
+    /* Nothing to copy: no buffer is needed (memcpy wants one even for 0 bytes). */
+    if (!length)
+        return NULL;
     if (memory->data)
     {
         memcpy(to, memory->data + address, length);
@@ -1496,6 +1499,8 @@ WmResult wm_memory_write(WmMemory* memory, uint32_t address, const void* data, u
     WM_MEMORY_CHANGES(memory);
     if (!in_bounds(memory, address, length))
         return E_OOB;
+    if (!length)
+        return NULL;
     if (memory->data)
     {
         memcpy(memory->data + address, from, length);
