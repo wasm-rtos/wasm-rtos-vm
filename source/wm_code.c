@@ -218,6 +218,12 @@ typedef struct WmSpan
 } WmSpan;
 
 #define SPAN_CELLS ((uint32_t)((sizeof(WmSpan) + sizeof(WmCell) - 1u) / sizeof(WmCell)))
+/*
+ * Spans lie one after another, so each is a whole number of SPAN_STEP cells
+ * and every header stays aligned for its owner pointer: 2 cells where a
+ * pointer is 8 bytes, 1 (no rounding) on 32-bit and smaller targets.
+ */
+#define SPAN_STEP ((uint32_t)(sizeof(WmCode*) > sizeof(WmCell) ? sizeof(WmCode*) / sizeof(WmCell) : 1u))
 #define BUILD ((WmCode*)(uintptr_t)1)
 
 #ifndef WM_CODE_SLACK
@@ -291,6 +297,7 @@ static size_t chunk_bytes(uint32_t cells) { return sizeof(WmChunk) + (size_t)cel
 static WmSpan* span_at(WmChunk* c, uint32_t at) { return (WmSpan*)(void*)(chunk_cells(c) + at); }
 static uint32_t span_len(const WmSpan* h) { return SPAN_CELLS + h->cells; }
 static WmSpan* span_of(WmCell* records) { return (WmSpan*)(void*)(records - SPAN_CELLS); }
+static uint32_t span_round(uint32_t cells) { return (cells + SPAN_STEP - 1u) / SPAN_STEP * SPAN_STEP; }
 
 static WmChunk* chunk_of(const WmCell* p)
 {
@@ -558,6 +565,7 @@ static void move_always(void)
 static WmSpan* area_take(uint32_t cells, WmCode* owner, WmChunk** out_chunk, uint32_t* out_at)
 {
     WmSpan* h = NULL;
+    cells = span_round(cells);
     pin_stacks(1);
 #if WM_CODE_MOVE_ALWAYS
     move_always();
@@ -645,6 +653,7 @@ WmCell* wm_area_grow(uint32_t cells)
     WmCell* p = NULL;
     if (!g_build)
         return NULL;
+    cells = span_round(cells);
     pin_stacks(1);
 #if WM_CODE_MOVE_ALWAYS
     move_always();
@@ -704,6 +713,7 @@ WmCell* wm_area_end(WmCode* owner, uint32_t count)
     if (!c)
         return NULL;
     h = span_at(c, g_build_at);
+    count = span_round(count);
     c->live -= h->cells - count;
     h->cells = count;
     h->owner = owner;

@@ -120,6 +120,38 @@ int main(void)
     drop_all();
     check(g_heap == 0 && wm_code_area_bytes() == 0, "all given back");
 
+    /*
+     * Spans of odd lengths: every header stays aligned for its owner pointer
+     * (records follow a header, so they are aligned as it is), as made, after
+     * compaction, and for a span written and cut to an odd count.
+     */
+    ok = 1;
+    for (int i = 0; i < 24; ++i)
+        ok &= make(i, (uint32_t)(1 + 2 * (i % 5)));
+    for (int i = 0; i < 24; i += 3)
+        drop(i);
+    ok &= make(30, 37);
+    {
+        WmCell* p = wm_area_begin(5);
+        ok &= p && (p = wm_area_grow(11)) != NULL;
+        g_cells[31] = 9;
+        for (uint32_t k = 0; p && k < 9; ++k)
+            p[k].u32 = 31u << 16 | k;
+        ok &= (g_owner[31].own = wm_area_end(&g_owner[31], 9)) != NULL;
+        ok &= make(32, 3);
+    }
+    {
+        int aligned = 1;
+        for (int i = 0; i < OWNERS; ++i)
+            if (g_owner[i].own && (uintptr_t)g_owner[i].own % sizeof(void*))
+                aligned = 0;
+        check(ok && aligned, "spans of odd lengths keep their headers aligned");
+        check(all_intact(), "every span whole");
+        check(wm_code_area_bytes() == g_heap, "the area's bytes are the heap's");
+    }
+    drop_all();
+    check(g_heap == 0, "all given back");
+
     /* A pinned span keeps its address through compaction; the others around it move. */
     ok = 1;
     for (int i = 0; i < 32; ++i)

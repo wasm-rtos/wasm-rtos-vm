@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 SPEC="${SPEC:-$HOME/wasm-rtos/third-party/spec-2.0/json}"
 mkdir -p build
 fail=0
+# Undefined behavior stops a sanitized build's run, so it fails its check.
+export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
 cc -std=gnu99 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c tools/wm-spec.c -lm -o build/wm-spec || exit 1
 echo "spec:          $(python3 tools/spec.py build/wm-spec "$SPEC" | tail -1)" ; python3 tools/spec.py build/wm-spec "$SPEC" >/dev/null || fail=1
 out="$(tools/analyze.sh)" && echo "analyzer:      ok" || { echo "analyzer:      FAIL"; echo "$out"; fail=1; }
@@ -172,5 +174,16 @@ echo "kernel tests:  $(tail -1 <<<"$out")"
 grep '^FAIL' <<<"$out"
 out="$(CFLAGS=-DWM_MEMORY_ALWAYS_PAGED=1 tools/kernel-tests.sh)" || fail=1
 echo "kernel tests (paged): $(tail -1 <<<"$out")"
+grep '^FAIL' <<<"$out"
+# Sanitized, all but two tests that measure what the sanitizers change: code_store needs
+# predecoding, which a sanitized build cannot do (its handlers lie too far apart for a cell),
+# and instance_fail reads the heap of the system allocator, which ASan replaces.
+sanitized=()
+for dir in "${TESTS_DIR:-$HOME/wasm-rtos/wasm-rtos-tests/tests}"/*/; do
+    name="$(basename "$dir")"
+    [ "$name" = code_store ] || [ "$name" = instance_fail ] || sanitized+=("$name")
+done
+out="$(SANITIZE=1 tools/kernel-tests.sh "${sanitized[@]}")" || fail=1
+echo "kernel tests (ASan+UBSan): $(tail -1 <<<"$out")"
 grep '^FAIL' <<<"$out"
 exit $fail

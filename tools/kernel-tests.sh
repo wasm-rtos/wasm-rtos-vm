@@ -5,7 +5,8 @@
 #
 # KERNEL (default ~/wasm-rtos/wasm-rtos) and TESTS_DIR
 # (default ~/wasm-rtos/wasm-rtos-tests/tests) say where they are; CFLAGS
-# adds compiler flags (-DWM_MEMORY_ALWAYS_PAGED=1 pages every memory). The
+# adds compiler flags (-DWM_MEMORY_ALWAYS_PAGED=1 pages every memory),
+# SANITIZE=1 builds with AddressSanitizer and UndefinedBehaviorSanitizer. The
 # tests run in a copy, with the .wasm programs already in the repository.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -14,7 +15,7 @@ KERNEL="${KERNEL:-$HOME/wasm-rtos/wasm-rtos}"
 TESTS_DIR="${TESTS_DIR:-$HOME/wasm-rtos/wasm-rtos-tests/tests}"
 CC_BIN="${CC:-cc}"
 EXTRA_CFLAGS="${CFLAGS:-}"
-out="$VM/build/kernel-tests${CFLAGS:+-paged}"
+out="$VM/build/kernel-tests${CFLAGS:+-paged}${SANITIZE:+-sanitized}"
 rm -rf "$out"
 mkdir -p "$out/kernel/vm" "$out/tests"
 for f in "$KERNEL"/*.c "$KERNEL"/*.h; do ln -s "$f" "$out/kernel/"; done
