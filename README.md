@@ -5,17 +5,6 @@ another chip and continue.** It runs the full WebAssembly 2.0 standard on
 microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
 [wasm-rtos](https://github.com/wasm-rtos/wasm-rtos).
 
-```c
-wm_set_fuel(rt, 10000);                 /* run 10000 instructions */
-WmResult r = wm_call(rt, main_func, NULL, NULL);
-while (r == wm_fuel_exhausted)          /* stopped between two instructions */
-{
-    save_or_run_something_else();       /* the state is plain data: snapshot it, swap it out */
-    wm_set_fuel(rt, 10000);
-    r = wm_resume(rt, NULL);
-}
-```
-
 ## What makes it different
 
 - **The interpreter counts the work itself.** One unit of fuel is one
@@ -104,64 +93,14 @@ Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh`):
 | without validation | 31.2 KB | 184 B |
 | `WM_TINY`: without validation, i64 and reference types | 27.7 KB | 184 B |
 
-## Example
+## Examples
 
-A host function, an exported function called in slices of fuel:
-
-```c
-#include <stdio.h>
-#include <string.h>
-#include "wm.h"
-
-static WmResult print(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
-{
-    printf("%u\n", slots[0]);             /* arguments in slots[0..] */
-    return NULL;                          /* NULL: no trap */
-}
-
-static WmFunc* g_print;
-
-static WmResult resolve(void* context, const char* module, uint32_t module_length, const char* name,
-                        uint32_t name_length, uint8_t kind, WmExtern* out)
-{
-    if (kind == WM_EXTERN_FUNC && name_length == 5 && !memcmp(name, "print", 5))
-        out->as.func = g_print;
-    out->kind = kind;
-    return NULL;
-}
-
-int run(const uint8_t* bytes, uint32_t size)
-{
-    static const uint8_t i32[] = {WM_I32};
-    WmModule* module;
-    WmInstance* instance;
-    WmExtern count;
-    WmResult r;
-    uint32_t n = 5;
-
-    g_print = wm_host_function_new(i32, 1, NULL, 0, print, NULL);
-    WmStore* store = wm_store_new(NULL);                    /* what the program makes is the store's */
-    WmRuntime* rt = wm_runtime_new(store, 8 * 1024, 64);    /* 8 KiB value stack, 64 calls deep */
-    if ((r = wm_module_load(&module, store, bytes, size)) ||
-        (r = wm_instance_new(&instance, store, module, rt, resolve, NULL)) ||
-        (r = wm_instance_export(instance, "count", 5, &count)))
-        return printf("%s\n", r), 1;
-
-    wm_set_fuel(rt, 10);
-    r = wm_call(rt, count.as.func, &n, NULL);
-    while (r == wm_fuel_exhausted)
-    {
-        wm_set_fuel(rt, 10);
-        r = wm_resume(rt, NULL);
-    }
-    return r != NULL;
-}
-```
-
-More examples, each built and run in CI: hosts calling programs, host
-functions, two programs sharing the processor by fuel, a WASI program with
-`printf`, in
-[wasm-rtos-examples](https://github.com/wasm-rtos/wasm-rtos-examples).
+Hosts and programs on the interpreter alone, each built and run in CI, are
+in [wasm-rtos-examples](https://github.com/wasm-rtos/wasm-rtos-examples):
+[loading a module and calling it](https://github.com/wasm-rtos/wasm-rtos-examples/tree/main/vm/hello),
+[a program calling the host](https://github.com/wasm-rtos/wasm-rtos-examples/tree/main/vm/host-call),
+[two programs sharing the processor by fuel](https://github.com/wasm-rtos/wasm-rtos-examples/tree/main/vm/slices),
+[a WASI program with `printf`](https://github.com/wasm-rtos/wasm-rtos-examples/tree/main/vm/wasi).
 
 ## API reference
 
