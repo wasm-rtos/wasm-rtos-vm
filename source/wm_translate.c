@@ -716,29 +716,6 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             case WM_OP_NOP:
             case WM_OP_BLOCK:
             case WM_OP_LOOP: break;
-            case WM_OP_IF:
-            {
-                RegValue c;
-                uint32_t cs, operands;
-                uint8_t kind;
-                if (reg_fused_compare(o, 1, &kind, &operands))
-                {
-                    reg_flush(o);
-                    head_cell = o->count;
-                    reg_head(o, kind, 0);
-                    reg_put(o, operands);
-                    FIXUP_HEAD(mine[0].pc);
-                    break;
-                }
-                c = reg_peek(o, h, 0);
-                reg_pop(o, 1);
-                cs = reg_slot(o, c);
-                reg_flush(o);
-                head_cell = o->count;
-                reg_head(o, WM_R_BR_UNLESS, cs);
-                FIXUP(mine[0].pc);
-                break;
-            }
             case WM_OP_BR:
                 reg_flush(o);
                 head_cell = o->count;
@@ -752,14 +729,17 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
                 FIXUP(mine[0].pc);
                 reg_put(o, mine[0].keep | (mine[0].drop << 16));
                 break;
+            /* if branches past its body when the condition is 0, br_if to its label when it is not. */
+            case WM_OP_IF:
             case WM_OP_BR_IF:
             {
                 RegValue c;
                 uint32_t cs, operands;
                 uint8_t kind;
-                /* Values move only when some are kept and some dropped: else the short records. */
-                int moves = mine[0].keep && mine[0].drop;
-                if (!moves && reg_fused_compare(o, 0, &kind, &operands))
+                int is_if = op == WM_OP_IF;
+                /* br_if moves values only when some are kept and some dropped: else the short records. */
+                int moves = !is_if && mine[0].keep && mine[0].drop;
+                if (!moves && reg_fused_compare(o, is_if, &kind, &operands))
                 {
                     reg_flush(o);
                     head_cell = o->count;
@@ -773,7 +753,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
                 cs = reg_slot(o, c);
                 reg_flush(o);
                 head_cell = o->count;
-                reg_head(o, moves ? WM_R_BR_IF : WM_R_BR_IF0, cs);
+                reg_head(o, is_if ? WM_R_BR_UNLESS : moves ? WM_R_BR_IF : WM_R_BR_IF0, cs);
                 FIXUP(mine[0].pc);
                 if (moves)
                 {
