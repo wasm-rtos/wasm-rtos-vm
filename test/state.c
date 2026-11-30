@@ -78,6 +78,15 @@ int main(int argc, char** argv)
         check(now == before, "its data segments are not written again");
     }
     check(!wm_snapshot_read(rt, inst, get, NULL), "the state loads");
+    /* Written again before it goes on: the same bytes, so nothing it held was lost on the way back. */
+    {
+        static uint8_t first[sizeof(g_image)];
+        memcpy(first, g_image, state_length);
+        g_length = 0;
+        check(!wm_snapshot_write_state(rt, inst, put, NULL) && g_length == state_length &&
+                  memcmp(first, g_image, state_length) == 0,
+              "written again right after it loads, the state is the same bytes");
+    }
     wm_disable_fuel(rt);
     check(wm_resume(rt, &result) == NULL && result == whole, "the sum goes on and ends as it would have");
 
