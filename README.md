@@ -28,7 +28,7 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
   still runs fast. Written once to flash or PSRAM as a code image, the
   decoded code runs from there with no RAM at all (CoreMark 3% slower on
   an ESP32), and RAM holds copies of the hot functions only.
-- **Small.** On an ATmega328P (Uno): 34.9 KB of flash and 184 B of static
+- **Small.** On an ATmega328P (Uno): 35.9 KB of flash and 188 B of static
   RAM for the whole standard; less without the parts a program does not
   need. Values live in 32-bit slots, so stacks stay small on 8- and 32-bit
   chips.
@@ -84,14 +84,14 @@ Defaults are chosen per processor; set any of them with `-D`.
 A module that needs a part left out is refused when it loads, with an
 `unsupported:` error.
 
-Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh`):
+Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh`; 1 KB is 1000 bytes):
 
 | Build | Flash | RAM |
 |---|---|---|
-| WebAssembly 2.0 | 34.8 KB | 184 B |
-| without i64 and reference types | 31.3 KB | 184 B |
-| without validation | 31.2 KB | 184 B |
-| `WM_TINY`: without validation, i64 and reference types | 27.7 KB | 184 B |
+| WebAssembly 2.0 | 35.9 KB | 188 B |
+| without i64 and reference types | 32.5 KB | 188 B |
+| without validation | 32.3 KB | 188 B |
+| `WM_TINY`: without validation, i64 and reference types | 28.8 KB | 188 B |
 
 ## Examples
 
