@@ -1791,10 +1791,12 @@ void wm_module_predecode(WmModule* m)
 
 /*
  * Function index (of the module's own) validated once more against a copy
- * of the module whose side table starts empty, up to stop if not NULL.
+ * of the module whose side table starts empty, up to stop if not NULL,
+ * noting the stack's height before each instruction in heights if not NULL.
  * The copy's side table and the validator's arrays are the caller's.
  */
-static WmResult validate_again(const WmModule* m, uint32_t index, const uint8_t* stop, WmModule* shadow, Validator* v)
+static WmResult validate_again(const WmModule* m, uint32_t index, const uint8_t* stop, uint16_t* heights,
+                               WmModule* shadow, Validator* v)
 {
     Loader l;
     Reader r;
@@ -1810,6 +1812,11 @@ static WmResult validate_again(const WmModule* m, uint32_t index, const uint8_t*
     v->l = &l;
     v->m = shadow;
     v->stop = stop;
+#if WM_PREDECODE
+    v->heights = heights;
+#else
+    (void)heights;
+#endif
     r.p = m->code_entries;
     r.end = m->bytes + m->size;
     r.error = NULL;
@@ -1828,31 +1835,12 @@ WmResult wm_code_heights(const WmModule* m, uint32_t index, uint16_t* heights)
 {
     WmModule shadow;
     Validator v;
-    Loader l;
-    Reader r;
-    shadow = *m;
-    memset(&l, 0, sizeof(l));
-    memset(&v, 0, sizeof(v));
-    shadow.side = NULL;
-    shadow.side_count = 0;
-    l.m = &shadow;
-    l.again = 1;
-    l.has_data_count = 1;
-    l.data_count = m->data_count;
-    v.l = &l;
-    v.m = &shadow;
-    v.heights = heights;
-    r.p = m->code_entries;
-    r.end = m->bytes + m->size;
-    r.error = NULL;
-    for (uint32_t i = 0; i < index && !r.error; ++i)
-        skip(&r, read_u32(&r));
-    read_code(&l, &r, index, &v);
+    WmResult result = validate_again(m, index, NULL, heights, &shadow, &v);
     wm_free(v.vals);
     wm_free(v.ctls);
     wm_free(v.locals);
     wm_free(shadow.side);
-    return r.error;
+    return result;
 }
 #endif
 
@@ -1865,7 +1853,7 @@ WmResult wm_code_side(const WmModule* m, uint32_t index, WmSide** out)
 {
     WmModule shadow;
     Validator v;
-    WmResult result = validate_again(m, index, NULL, &shadow, &v);
+    WmResult result = validate_again(m, index, NULL, NULL, &shadow, &v);
     wm_free(v.vals);
     wm_free(v.ctls);
     wm_free(v.locals);
@@ -1892,7 +1880,7 @@ WmResult wm_code_stack(const WmModule* m, uint32_t index, uint32_t offset, WmCod
     memset(out, 0, sizeof(*out));
     if (index >= m->func_count - m->func_imports || offset >= m->size)
         return wm_snapshot_invalid;
-    result = validate_again(m, index, m->bytes + offset, &shadow, &v);
+    result = validate_again(m, index, m->bytes + offset, NULL, &shadow, &v);
     wm_free(shadow.side);
     wm_free(v.ctls);
     if (!result && !v.stopped)
