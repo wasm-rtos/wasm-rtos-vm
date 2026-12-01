@@ -438,20 +438,27 @@ static uint8_t* wm_memory_frame(WmMemory* memory, uint32_t index, int write)
     return frame;
 }
 
-/* A frame to read from: an untouched one reads as zeros, without being made. NULL: it could not come back. */
-static const uint8_t* frame_to_read(WmMemory* memory, uint32_t index)
+/*
+ * A frame to read from, or NULL: an untouched one (*untouched set), which
+ * reads as zeros without being made, or one that could not come back.
+ */
+static const uint8_t* frame_to_read(WmMemory* memory, uint32_t index, int* untouched)
 {
-    static const uint8_t zeros[WM_FRAME];
+    *untouched = 0;
     if (memory->data)
         return memory->data + ((wm_size)index << WM_FRAME_LOG2);
     if (!memory->frames[index])
-        return zeros;
+    {
+        *untouched = 1;
+        return NULL;
+    }
     return wm_memory_frame(memory, index, 0);
 }
 
 uint8_t wm_memory_byte(WmMemory* memory, uint32_t address)
 {
-    const uint8_t* frame = frame_to_read(memory, address >> WM_FRAME_LOG2);
+    int untouched;
+    const uint8_t* frame = frame_to_read(memory, address >> WM_FRAME_LOG2, &untouched);
     return frame ? frame[address & (WM_FRAME - 1u)] : 0;
 }
 
@@ -1501,10 +1508,14 @@ WmResult wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t 
     {
         uint32_t at = address & (WM_FRAME - 1u);
         uint32_t n = WM_FRAME - at < length ? WM_FRAME - at : length;
-        const uint8_t* frame = frame_to_read(memory, address >> WM_FRAME_LOG2);
-        if (!frame)
+        int untouched;
+        const uint8_t* frame = frame_to_read(memory, address >> WM_FRAME_LOG2, &untouched);
+        if (frame)
+            memcpy(to, frame + at, n);
+        else if (untouched)
+            memset(to, 0, n);
+        else
             return g_frame_error ? g_frame_error : E_MEMORY;
-        memcpy(to, frame + at, n);
         to += n, address += n, length -= n;
     }
 #endif

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **4 KB less flash with paging**: a frame never touched read through
+  `wm_memory_read` is zeros filled in place, not copied from a constant
+  frame of zeros kept in flash (Cortex-M4: 127.2 to 123.1 KB for a host
+  that only runs programs).
 - **The places of a function's records in a map after them** (decision
   28): where the register loop stopped (offset, side table position,
   stack top) is read with no heap, so a stop, a snapshot and a task's
