@@ -215,6 +215,13 @@ cc -std=gnu99 -O1 -g $mode source/*.c test/swap.c -lm -o \$B/swap || exit 1
 \$B/swap >/dev/null && echo "swapping:      ok ($mode)" || { echo "swapping:      FAIL $mode"; fail=1; }
 EOF
 done
+job <<'EOF'
+# A call short of heap for a frame (decision 26): it waits where it stood, keeps its records, and goes on as if it never stopped.
+for mode in "-fsanitize=address" "-fsanitize=address -DWM_PREDECODE=0" "-fsanitize=address,undefined"; do
+    cc -std=gnu99 -O1 -g $mode source/*.c test/short.c -lm -o $B/short || exit 1
+    $B/short >/dev/null && echo "short of heap: ok ($mode)" || { echo "short of heap: FAIL $mode"; fail=1; }
+done
+EOF
 for mode in "-fsanitize=address" "-fsanitize=address,undefined" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1"; do
     job <<EOF
 cc -std=gnu99 -O1 -g $mode source/*.c test/state.c -lm -o \$B/state || exit 1

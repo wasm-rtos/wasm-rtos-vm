@@ -2242,3 +2242,86 @@ With what building and measuring it found:
   keeps, about 2.5 percent on the boards. 8 tasks fit the arena before,
   7 after. Fewer, larger allocations would lower it, and the heap's own
   overhead with it.
+
+## 26. The host's frames, and a call that waits for memory
+
+**Decided and built (2026-11-30).** For wasm-rtos decision 19: a task
+that finds no room is to wait, never to end, and making room must not
+itself need room the heap has not.
+
+### Problem
+
+- The kernel wrote and read a task's state through a buffer of a frame's
+  size from the heap. With the heap nearly full, which is when it swaps a
+  task out to make room, there was none (the Black Pill: `malloc 4096`
+  refused, 2280 bytes free), and nothing gave way for it.
+- A call stopped by fuel inside a segment needs its function's tail to
+  go on in place; a call of a function without records needs records or
+  its side table. When the heap refused them, the call ended with
+  "exhaustion": a running program ended for want of memory.
+- Writing a snapshot of a task waiting in the register loop needs its
+  function's tail too; a refused one came back as
+  `wm_snapshot_invalid`, so the host could not tell it from a snapshot
+  that does not fit.
+
+### Decision
+
+- **`wm_frame_get` and `wm_frame_put`**: a zeroed frame for the host,
+  made as a memory's frame is (decision 6): from the frame pool or the
+  heap, the pager making room when there is none, the code cache when
+  there is no pool. It counts in `wm_pager_resident` until it is given
+  back; in the pool it is never moved, as a block's frames are not. The
+  loop that makes room is one function, shared with memories' frames.
+- **`wm_memory_wait`**: where a call needs heap for its code and the
+  heap refuses after the code cache gave what it could, the call stays
+  suspended where it stood (at the segment's SEG, or at the callee's
+  start) and returns `wm_memory_wait`, an "exhaustion:" to a host that
+  does not wait. `wm_resume` tries again: by then a slice with fuel
+  enough needs no tail.
+- A snapshot's position whose tail cannot be made says why: the heap's
+  refusal, not `wm_snapshot_invalid`.
+- **A memory access short of heap for a frame waits too**: in the register
+  loop (through the TLB or its shared access) and in place, the access
+  stays where it stood (in place its fuel given back) and the call
+  returns `wm_memory_wait`; resumed, the access runs again.
+- **The function a loop runs keeps its code while an access makes a
+  frame**: the loops name it the caller (`rt->caller`, which the code
+  cache pins) before every access through the memory's functions, as
+  they did before a host call or `memory.grow`; the ring of frames in RAM
+  gives up code for its growth as a frame does.
+
+### Why
+
+Making room has to work when the heap is full: that is when it is
+needed. A frame from the pager makes room as programs' frames do, and a
+call that waits keeps the program's state, which the host may swap out,
+instead of ending it.
+
+### Built
+
+As on paper. Checked with the kernel's `task_swap`: the engine's heap
+held to 28 limits, a task left alone beside a sleeper coming back; on
+`main` 2 sleepers ended (their tail at a fuel stop refused) and 7 waited,
+now none ends, all 28 come back, 6 wait where even swapping the other out
+found no room (its tail needs 1592 bytes, 1464 were free). `tools/check.sh`
+whole: spec 27437, kernel tests 92 plain and paged.
+- Found on the Black Pill (it hung) and made again on a computer with its
+  heap (TLSF, 104 KiB, the kernel's allocations in it too, cut by blocks of
+  512 bytes): with frames from the heap, an access that made a frame let
+  the heap give up code, the records and the tail of the function running
+  among them; the loop went on in freed records (on `main` too: a trap
+  "unreachable" in a function without one). With the caller named, and
+  the access waiting where no frame could be made, the task waits, and
+  ends as it would have once there is room.
+- `test/short.c`: the engine's heap held with no room, the pager finding
+  none, every frame out but the first; a call of 64-bit accesses across
+  frames waits, its function keeps its records, it waits again when
+  resumed short, and with room it ends with the result and the fuel of a
+  call that never stopped; in the register loop and in place. Broken on
+  purpose: without the caller named, AddressSanitizer finds the loop in
+  freed records; trapping instead of waiting, the call ends.
+- The loops' cost (machine instructions of CoreMark on a Mac): the same
+  as `main` in the register loop and paged; in place too once the waits
+  are marked unlikely and the start of an access is found out of the
+  loop's way (`WM_COLD`): without that the compiler gave the loop in
+  place 10% more.

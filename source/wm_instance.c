@@ -848,6 +848,14 @@ uint8_t* wm_runtime_stack(const WmRuntime* rt, uint32_t* bytes)
 const char wm_fuel_exhausted[] = "fuel exhausted";
 const char wm_yielded[] = "yielded";
 const char wm_page_wait[] = "waiting for a page";
+/* Only code made for the register loop and paged memory wait for it: without both (AVR) never returned, and no RAM for its text. */
+#if !WM_PREDECODE && !WM_HAS_MMU
+const char wm_memory_wait[] = "";
+#elif WM_TERSE_ERRORS
+const char wm_memory_wait[] = "exhaustion:";
+#else
+const char wm_memory_wait[] = "exhaustion: waiting for memory";
+#endif
 
 void wm_set_fuel(WmRuntime* rt, uint32_t fuel)
 {
@@ -886,7 +894,7 @@ static WmResult finish(WmRuntime* rt, WmFunc* f, uint32_t* base, uint32_t depth,
         rt->nest = rt->nest->up;
     }
 #endif
-    if (result == wm_fuel_exhausted || result == wm_yielded || result == wm_page_wait)
+    if (result == wm_fuel_exhausted || result == wm_yielded || result == wm_page_wait || result == wm_memory_wait)
     {
         rt->saved.entry = f;
         rt->saved.base = base;

@@ -286,6 +286,10 @@ WmResult wm_memory_frame_take(WmMemory* memory, uint32_t index);
 void     wm_memory_frame_loaded(WmMemory* memory, uint32_t index, WmResult result);   /* a read_start ended */
 void     wm_memory_frame_stored(WmMemory* memory, uint32_t index, WmResult result);   /* a write_start ended */
 extern const char wm_page_wait[];   /* a call stopped: its frame is on its way; wm_resume once loaded */
+/* A frame for the host (a program's state on its way to storage), made as programs' are: the pager makes room. */
+uint8_t* wm_frame_get(void);
+void     wm_frame_put(uint8_t* frame);
+extern const char wm_memory_wait[];   /* a call stopped: no heap for its code; wm_resume once there may be */
 ```
 
 ### Allocation and code in flash

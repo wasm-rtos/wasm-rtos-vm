@@ -293,10 +293,7 @@ static WmResult place_of(const WmRuntime* rt, WmFunc* func, const uint8_t* pc, c
 #if WM_PREDECODE
     /* A predecoded position is a record (its function on a stack keeps them): written as the instruction it stands for. */
     if (WM_RUNS_FAST(m))
-        return wm_fast_position(m, func->code, (const WmCell*)(const void*)pc, &out->offset,
-                                &out->side)
-                   ? NULL
-                   : wm_snapshot_invalid;
+        return wm_fast_position(m, func->code, (const WmCell*)(const void*)pc, &out->offset, &out->side);
 #endif
     out->offset = (uint32_t)(pc - m->bytes);
     out->side = (uint32_t)(st - m->side);

@@ -133,8 +133,10 @@ static int ring_room(void)
     if (g_ring_count < g_ring_size)
         return 1;
     size = g_ring_size ? 2u * g_ring_size : 16u;
-    if (!(ring = (WmRingEntry*)wm_realloc(g_ring, (size_t)size * sizeof(WmRingEntry))))
-        return 0;
+    /* Memory before code, as for a frame: records give way while the heap refuses. */
+    while (!(ring = (WmRingEntry*)wm_realloc(g_ring, (size_t)size * sizeof(WmRingEntry))))
+        if (!wm_code_drop_one())
+            return 0;
     g_ring = ring;
     g_ring_size = size;
     return 1;
@@ -303,24 +305,46 @@ static void frame_free(uint8_t* frame)
         wm_free(frame);
 }
 
-/* A zeroed frame coming into RAM; with a pager, once it has made room. */
-static uint8_t* new_frame(WmMemory* memory, uint32_t index)
+/*
+ * A zeroed frame in RAM for frame index of owner, once pager has made room:
+ * its choice first (a frame to storage); without a pool the code cache when
+ * it has none (records are in the heap, not in the pool).
+ */
+static uint8_t* frame_with_room(const WmPager* pager, WmStore* store, WmMemory* owner, uint32_t index)
 {
-    const WmPager* pager = memory->pager;
     uint8_t* frame;
-    if (!pager)
-        return (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1);
-    if (!ring_room() || (pager->room && !pager->room(pager->context, 0)))
+    if (pager->room && !pager->room(pager->context, 0))
         return NULL;
-    /*
-     * The pager's choice first (a frame to storage); without a pool the code
-     * cache when it has none (records are in the heap, not in the pool).
-     */
-    while (!(frame = g_pool ? pool_take(memory, index) : (uint8_t*)wm_store_calloc(memory->owned.store, WM_FRAME, 1)))
+    while (!(frame = g_pool ? pool_take(owner, index) : (uint8_t*)wm_store_calloc(store, WM_FRAME, 1)))
         if (!(pager->room && pager->room(pager->context, 1)) && (g_pool || !wm_code_drop_one()))
             return NULL;
     ++g_resident;
     return frame;
+}
+
+/* A zeroed frame coming into RAM; with a pager, once it has made room. */
+static uint8_t* new_frame(WmMemory* memory, uint32_t index)
+{
+    if (!memory->pager)
+        return (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1);
+    return ring_room() ? frame_with_room(memory->pager, memory->owned.store, memory, index) : NULL;
+}
+
+/* The owner of the host's frames in the pool: never moved, as a block's are not (its data is set). */
+static WmMemory g_host_frames = {.data = (uint8_t*)&g_host_frames};
+
+uint8_t* wm_frame_get(void)
+{
+    return g_pager ? frame_with_room(g_pager, NULL, &g_host_frames, 0) : (uint8_t*)wm_calloc(WM_FRAME, 1);
+}
+
+void wm_frame_put(uint8_t* frame)
+{
+    if (!frame)
+        return;
+    if (g_pager)
+        --g_resident;
+    frame_free(frame);
 }
 
 /*
@@ -1390,6 +1414,8 @@ void wm_set_pager(const WmPager* pager) { (void)pager; }
 void wm_set_frame_pool(uint8_t* memory, uint32_t frames) { (void)memory, (void)frames; }
 uint32_t wm_pager_resident(void) { return 0; }
 uint32_t wm_frame_size(void) { return 0; }
+uint8_t* wm_frame_get(void) { return NULL; }
+void wm_frame_put(uint8_t* frame) { (void)frame; }
 int wm_pager_hand(WmMemory** memory, uint32_t* index) { (void)memory, (void)index; return 0; }
 void wm_memory_frame_loaded(WmMemory* memory, uint32_t index, WmResult result) { (void)memory, (void)index, (void)result; }
 void wm_memory_frame_stored(WmMemory* memory, uint32_t index, WmResult result) { (void)memory, (void)index, (void)result; }

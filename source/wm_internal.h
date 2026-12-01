@@ -197,6 +197,8 @@ int wm_store_may_grow(struct WmStore* store, uint8_t kind, size_t more);
 #define WM_HOT
 #endif
 #define WM_NOINLINE __attribute__((noinline))
+/* A slow path the compiler keeps out of the loops' way: their registers stay theirs. */
+#define WM_COLD __attribute__((noinline, cold))
 #define WM_ALWAYS_INLINE inline __attribute__((always_inline))
 /*
  * Short immediates are read in the instruction's own code where calls cost
@@ -1067,7 +1069,7 @@ extern const char wm_code_stop[];
  */
 extern const char wm_code_alone[];
 extern const char wm_code_back[];
-int wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
+WmResult wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
 
 /* Shared helpers. */
 /* CRC-32 (the polynomial of zlib and Ethernet) of data added to crc; start from 0xFFFFFFFF and invert at the end. */

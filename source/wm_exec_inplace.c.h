@@ -23,6 +23,24 @@
 #define FALLTHROUGH __attribute__((fallthrough))
 #endif
 
+/*
+ * The loop in place, short of heap for a frame of the memory it accesses:
+ * the access runs again when resumed, its fuel given back (decision 26);
+ * any other failure traps.
+ */
+#define WAIT_OR_TRAP(E)                                                                                        \
+    do                                                                                                         \
+    {                                                                                                          \
+        if (__builtin_expect(!strncmp((E), "exhaustion", 10), 0))                                             \
+        {                                                                                                      \
+            pc = access_start(pc);                                                                             \
+            ++fuel;                                                                                            \
+            stop = wm_memory_wait;                                                                             \
+            goto suspend;                                                                                      \
+        }                                                                                                      \
+        TRAP(E);                                                                                               \
+    } while (0)
+
 WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
 {
 #if WM_PROFILE
@@ -73,12 +91,18 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
             goto in_place;
         }
 #endif
-        result = resume ? NULL : code_or_alone(rt, func);
-        if (result == wm_code_alone)
-            goto in_place;
-        if (result)
-            return result;
-        result = run_fast(rt, func, resume);
+        /* Back after waiting for memory at a callee's start (wm_memory_wait): as a call of code it lacked. */
+        if (resume && !rt->saved.pc && !rt->saved.inplace)
+            result = wm_code_stop;
+        else
+        {
+            result = resume ? NULL : code_or_alone(rt, func);
+            if (result == wm_code_alone)
+                goto in_place;
+            if (result)
+                return result;
+            result = run_fast(rt, func, resume);
+        }
 #if WM_PREDECODE
     fast_checked:
 #endif
@@ -89,7 +113,9 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
             {
                 if ((result = page_fault(rt)))
                 {
-                    /* Waiting for a frame: still suspended at the access, which runs again. */
+                    /* Waiting for a frame, or for heap to make it in: still suspended at the access, which runs again. */
+                    if (!strncmp(result, "exhaustion", 10))
+                        return wm_memory_wait;
                     if (result != wm_page_wait)
                         rt->suspended = 0;
                     return result;
@@ -116,6 +142,9 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                     resume = 1;
                     goto in_place;
                 }
+                /* No heap for its code: it stays at the callee's start, and tries again when resumed. */
+                if (result && !strncmp(result, "exhaustion", 10))
+                    return wm_memory_wait;
                 if (result)
                 {
                     rt->suspended = 0;
@@ -138,6 +167,9 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                     return wm_fuel_exhausted;
                 if ((result = wm_reg_tail(m, c, &tail)))
                 {
+                    /* No heap for the tail: it stays at the SEG, where a slice with fuel enough needs none. */
+                    if (!strncmp(result, "exhaustion", 10))
+                        return wm_memory_wait;
                     rt->suspended = 0;
                     return result;
                 }
@@ -400,8 +432,14 @@ in_place:;
 #if WM_HAS_MMU
             if (!mem && inst->memory)
             {
-                if (!(sp = paged_access(inst->memory, WM_OP_I32_LOAD, offset, sp, &trap)))
-                    TRAP(trap);
+                /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
+                rt->caller = func;
+                {
+                    uint32_t* moved = paged_access(inst->memory, WM_OP_I32_LOAD, offset, sp, &trap);
+                    if (__builtin_expect(!moved, 0))
+                        WAIT_OR_TRAP(trap);
+                    sp = moved;
+                }
                 continue;
             }
 #endif
@@ -422,8 +460,14 @@ in_place:;
 #if WM_HAS_MMU
             if (!mem && inst->memory)
             {
-                if (!(sp = paged_access(inst->memory, WM_OP_I32_STORE, offset, sp, &trap)))
-                    TRAP(trap);
+                /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
+                rt->caller = func;
+                {
+                    uint32_t* moved = paged_access(inst->memory, WM_OP_I32_STORE, offset, sp, &trap);
+                    if (__builtin_expect(!moved, 0))
+                        WAIT_OR_TRAP(trap);
+                    sp = moved;
+                }
                 continue;
             }
 #endif
@@ -643,8 +687,14 @@ in_place:;
                 {
                     wm_leb_u32(&pc);
                     offset = wm_leb_u32(&pc);
-                    if (!(sp = paged_access(inst->memory, op, offset, sp, &trap)))
-                        TRAP(trap);
+                    /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
+                    rt->caller = func;
+                    {
+                        uint32_t* moved = paged_access(inst->memory, op, offset, sp, &trap);
+                        if (__builtin_expect(!moved, 0))
+                            WAIT_OR_TRAP(trap);
+                        sp = moved;
+                    }
                     NEXT;
                 }
 #endif

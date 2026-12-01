@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`wm_frame_get`, `wm_frame_put` and `wm_memory_wait`** (decision 26): a
+  frame for the host made as programs' frames are, the pager making room
+  for it; a call that finds no heap for its code waits, suspended where
+  it stood, instead of ending, and so does a memory access short of heap
+  for a frame; a snapshot short of heap for a position says so instead of
+  `wm_snapshot_invalid`.
+- **Fixed**: with frames from the heap, an access that made a frame could
+  let the heap give up the running function's code, and the loop went on
+  in freed records; the loops now name the function they run before such
+  an access, as before a host call.
 - **Fixed**: on 64-bit hosts a span of the code area could start where its
   header (an owner pointer) was not aligned, after a span of an odd number
   of cells; spans are now a whole number of pointer-sized steps (no change

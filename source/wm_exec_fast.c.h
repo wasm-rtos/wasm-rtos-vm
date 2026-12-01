@@ -461,8 +461,19 @@ access:
 #if WM_HAS_MMU
     if (!mem && inst->memory)
     {
-        if (!paged_access(inst->memory, op, offset, sp, &trap))
+        /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
+        rt->caller = func;
+        if (__builtin_expect(!paged_access(inst->memory, op, offset, sp, &trap), 0))
+        {
+            /* No heap for the frame: the record (r_access's two cells or r_access_far's three) runs again (decision 26). */
+            if (!strncmp(trap, "exhaustion", 10))
+            {
+                ip = (ip[-2].u32 & 0xFFFFu) == g_fast_offsets[WM_R_ACCESS] && (ip[-2].u32 >> 16) == op ? ip - 2 : ip - 3;
+                stop = wm_memory_wait;
+                goto suspend;
+            }
             TRAP(trap);
+        }
         NEXT();
     }
 #endif

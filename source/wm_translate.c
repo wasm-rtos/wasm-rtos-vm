@@ -176,18 +176,25 @@ WmResult wm_predecode(WmModule* m, WmCode* code, const WmSide* side)
     return reg_translate(m, code, side, NULL, NULL);
 }
 
-/* The register loop stops only at a segment's SEG: its instruction, and the side table entries before it. */
-int wm_fast_position(const WmModule* m, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side)
+/*
+ * The register loop stops only at a segment's SEG: its instruction, and the
+ * side table entries before it. wm_snapshot_invalid for any other place;
+ * the heap's refusal as it is, when the tail that says it cannot be made.
+ */
+WmResult wm_fast_position(const WmModule* m, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side)
 {
     WmTail* tail;
     const WmTailEntry* e;
-    if (!ip || (ip->u32 & 0xFFFFu) != wm_fast_handlers()[WM_R_SEG] ||
-        wm_reg_tail((WmModule*)(uintptr_t)m, (WmCode*)(uintptr_t)code, &tail) ||
-        !(e = wm_reg_at_cell(tail, (uint32_t)(ip - code->records))))
-        return 0;
+    WmResult result;
+    if (!ip || (ip->u32 & 0xFFFFu) != wm_fast_handlers()[WM_R_SEG])
+        return wm_snapshot_invalid;
+    if ((result = wm_reg_tail((WmModule*)(uintptr_t)m, (WmCode*)(uintptr_t)code, &tail)))
+        return result;
+    if (!(e = wm_reg_at_cell(tail, (uint32_t)(ip - code->records))))
+        return wm_snapshot_invalid;
     *offset = e->offset;
     *side = code->side + e->sides;
-    return 1;
+    return NULL;
 }
 
 

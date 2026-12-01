@@ -239,6 +239,15 @@ static uint32_t* paged_access(WmMemory* memory, uint8_t op, uint32_t offset, uin
         *sp++ = (uint32_t)value;
     return sp;
 }
+
+/* The start of a memory access whose memarg ends at pc: its opcode, back over the memarg's two LEB128 numbers. */
+WM_COLD static const uint8_t* access_start(const uint8_t* pc)
+{
+    for (int n = 0; n < 2; ++n)
+        for (--pc; WM_RD8(pc - 1) & 0x80u;)
+            --pc;
+    return pc - 1;
+}
 #endif
 
 static uint32_t clz32(uint32_t x) { return x ? (uint32_t)__builtin_clzl(x) - (uint32_t)(sizeof(long) * 8u - 32u) : 32u; }
