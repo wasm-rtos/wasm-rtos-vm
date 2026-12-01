@@ -736,7 +736,6 @@ WmResult wm_snapshot_write_state(const WmRuntime* rt, const WmInstance* inst, Wm
 static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
 {
     WmSuspended* saved = &rt->saved;
-    uint32_t capacity = (uint32_t)(rt->stack_end - rt->stack);
     uint32_t* pages = NULL;
     uint32_t stack_slots, depth, entry, base;
     WmResult result = NULL;
@@ -768,8 +767,12 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     base = get32(s);
     if (!result)
         result = s->error;
-    if (!result && (stack_slots > capacity || depth > rt->max_frames || base > stack_slots || !group_code_at(g, entry)))
+    if (!result && (stack_slots > rt->stack_limit || depth > rt->frames_limit || base > stack_slots ||
+                    !group_code_at(g, entry)))
         result = wm_snapshot_invalid;
+    /* The stack and the frames as large as the call's (decision 27). */
+    if (!result && (depth > rt->max_frames || stack_slots > (uint32_t)(rt->stack_end - rt->stack)))
+        result = wm_stack_room(rt, stack_slots, depth);
     if (result)
     {
         wm_free(pages);

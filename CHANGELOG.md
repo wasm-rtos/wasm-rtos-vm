@@ -2,10 +2,16 @@
 
 ## Unreleased
 
+- **A runtime's stack grows as calls need** (decision 27): it starts at
+  `WM_STACK_START` bytes (512; 0 on AVR, all at once) and doubles up to
+  what `wm_runtime_new` was given; past that the call stack is exhausted
+  as before. `wm_runtime_stack` is the stack as it is now (it moves when
+  it grows); `wm_runtime_stack_peak` is new. A kernel task costs about
+  9.5 KB less: twice the programs on the boards.
 - **`wm_frame_get`, `wm_frame_put` and `wm_memory_wait`** (decision 26): a
   frame for the host made as programs' frames are, the pager making room
   for it; a call that finds no heap for its code waits, suspended where
-  it stood, instead of ending, and so does a memory access short of heap
+  it stood (at its very start too), instead of ending, and so does a memory access short of heap
   for a frame; a snapshot short of heap for a position says so instead of
   `wm_snapshot_invalid`.
 - **Fixed**: with frames from the heap, an access that made a frame could

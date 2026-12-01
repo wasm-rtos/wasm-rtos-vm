@@ -178,6 +178,29 @@ int main(int argc, char** argv)
         snprintf(what, sizeof(what), "%s, with room it ends: sum %u (%u), fuel %u (%u)", how, result, whole, fuel, whole_fuel);
         check(!r && result == whole && fuel == whole_fuel, what);
 
+        /*
+         * A call that finds no heap for its function's code at its very start:
+         * it waits there, then runs whole. Not predecoded, it needs none.
+         */
+        wm_code_cache_trim(0);
+        g_limit = g_used;
+        wm_set_fuel(rt, FUEL);
+        result = 0;
+        r = wm_call(rt, export_func(inst, "sum"), args, &result);
+        if (!wm_module_predecoded(module))
+        {
+            snprintf(what, sizeof(what), "%s, short of heap for its code at the start, the call waits (%s)", how,
+                     r ? r : "ended");
+            check(r == wm_memory_wait && wm_is_suspended(rt), what);
+        }
+        g_limit = (size_t)-1;
+        while (r == wm_memory_wait)
+            r = wm_resume(rt, &result);
+        fuel = FUEL - wm_get_fuel(rt);
+        snprintf(what, sizeof(what), "%s, with room it runs from its start: sum %u (%u), fuel %u (%u)", how, result,
+                 whole, fuel, whole_fuel);
+        check(!r && result == whole && fuel == whole_fuel, what);
+
         wm_runtime_free(rt);
         wm_store_free(store);
     }

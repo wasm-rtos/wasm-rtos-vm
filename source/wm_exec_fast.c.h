@@ -14,6 +14,8 @@ static ptrdiff_t g_fast_shift;
 #if WM_HAS_MMU
 static const char wm_page_stop[] = "page fault";
 #endif
+/* A call found no room for its frame or its stack: the loop stops at the callee's start for them to grow (decision 27). */
+static const char wm_stack_stop[] = "stack short";
 const char wm_fuel_short[] = "fuel short of a segment";
 
 #if WM_HAS_MMU
@@ -241,8 +243,12 @@ WM_HOT static WmResult run_fast(WmRuntime* rt, WmFunc* func, int resume)
     fp = rt->sp;
     sp = fp + func->param_slots;
     REFRESH();
-    if (sp + code->local_slots + code->max_stack > rt->stack_end)
-        TRAP(T_STACK);
+    if (__builtin_expect(sp + code->local_slots + code->max_stack > rt->stack_end, 0))
+    {
+        ip = NULL;
+        stop = wm_stack_stop;
+        goto suspend;
+    }
     zero_slots(sp, code->local_slots);
     ip = code->records;
     NEXT();
@@ -621,10 +627,8 @@ r_ref_func:
 call:
     if (callee->code)
     {
-        WmFrame* frame;
-        if (rt->depth >= rt->max_frames)
-            TRAP(T_STACK);
-        frame = &rt->frames[rt->depth++];
+        /* The frames have one more than max_frames: a call past them stops below, for them to grow. */
+        WmFrame* frame = &rt->frames[rt->depth++];
         frame->pc = (const uint8_t*)(const void*)ip;
         frame->st = NULL;
         frame->fp = fp;
@@ -635,8 +639,12 @@ call:
         func = callee;
         REFRESH();
         fp = sp - func->param_slots;
-        if (sp + code->local_slots + code->max_stack > rt->stack_end)
-            TRAP(T_STACK);
+        if (__builtin_expect(rt->depth > rt->max_frames || sp + code->local_slots + code->max_stack > rt->stack_end, 0))
+        {
+            ip = NULL;
+            stop = wm_stack_stop;
+            goto suspend;
+        }
         zero_slots(sp, code->local_slots);
         if (__builtin_expect(!code->records, 0))
         {
@@ -651,8 +659,9 @@ call:
     {
         uint32_t* args = sp - callee->param_slots;
         uint32_t room = callee->param_slots > callee->result_slots ? callee->param_slots : callee->result_slots;
+        /* Within the caller's stack, which counts the call's results: this never traps, and never needs to grow. */
         if (args + room > rt->stack_end)
-            TRAP(T_STACK);
+            TRAP(WM_ERR_EXHAUSTION("exhaustion: call stack exhausted"));
         rt->sp = args + room;
         if (fuel_on)
             rt->fuel = fuel;

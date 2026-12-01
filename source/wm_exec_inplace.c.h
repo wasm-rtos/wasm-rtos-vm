@@ -91,16 +91,16 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
             goto in_place;
         }
 #endif
-        /* Back after waiting for memory at a callee's start (wm_memory_wait): as a call of code it lacked. */
+        /* Back after waiting for memory at a callee's start (wm_memory_wait): room for it again, then its code. */
         if (resume && !rt->saved.pc && !rt->saved.inplace)
-            result = wm_code_stop;
+            result = wm_stack_stop;
         else
         {
             result = resume ? NULL : code_or_alone(rt, func);
             if (result == wm_code_alone)
                 goto in_place;
             if (result)
-                return result;
+                return rt->nesting == 1u && !strncmp(result, "exhaustion", 10) ? wait_at_start(rt, func) : result;
             result = run_fast(rt, func, resume);
         }
 #if WM_PREDECODE
@@ -108,6 +108,9 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
 #endif
         for (;;)
         {
+            /* A call the register loop stopped for room (decision 27): grown, it starts as a call of code it lacked. */
+            if (result == wm_stack_stop && !(result = grow_for_call(rt)))
+                result = wm_code_stop;
 #if WM_HAS_MMU
             if (result == wm_page_stop)
             {
@@ -809,10 +812,8 @@ in_place:;
     call:
         if (callee->code)
         {
-            WmFrame* frame;
-            if (rt->depth >= rt->max_frames)
-                TRAP(T_STACK);
-            frame = &rt->frames[rt->depth++];
+            /* The frames have one more than max_frames: a call past them grows them below. */
+            WmFrame* frame = &rt->frames[rt->depth++];
             frame->pc = pc;
             frame->st = st;
             frame->fp = fp;
@@ -832,8 +833,7 @@ in_place:;
                  * where making them is safe, outside this loop, it gets them
                  * or runs in place too (code_or_alone).
                  */
-                if (sp + code->local_slots + code->max_stack > rt->stack_end)
-                    TRAP(T_STACK);
+                NEED_ROOM(sp + code->local_slots + code->max_stack);
                 zero_slots(sp, code->local_slots);
                 rt->saved.entry_depth = entry_depth;
                 rt->saved.func = func;
@@ -861,8 +861,7 @@ in_place:;
             pc = code->body;
             st = side + SIDE_BASE;
         enter:
-            if (sp + code->local_slots + code->max_stack > rt->stack_end)
-                TRAP(T_STACK);
+            NEED_ROOM(sp + code->local_slots + code->max_stack);
             zero_slots(sp, code->local_slots);
             sp += code->local_slots;
         }
@@ -870,8 +869,9 @@ in_place:;
         {
             uint32_t* args = sp - callee->param_slots;
             uint32_t room = callee->param_slots > callee->result_slots ? callee->param_slots : callee->result_slots;
+            /* Within the caller's stack, which counts the call's results: this never traps, and never needs to grow. */
             if (args + room > rt->stack_end)
-                TRAP(T_STACK);
+                TRAP(WM_ERR_EXHAUSTION("exhaustion: call stack exhausted"));
             rt->sp = args + room;
             /* The host may read the fuel, set it, or set it to 0 to stop the program. */
             if (fuel_on)

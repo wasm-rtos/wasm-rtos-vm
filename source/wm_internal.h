@@ -419,6 +419,21 @@ typedef struct WmSide
 #define WM_FRAME_SIZE 4096
 #endif
 #endif
+/*
+ * A runtime's stack starts at this many bytes and its frames at a
+ * thirty-second of that, each doubled when a call needs more, up to what
+ * wm_runtime_new was given (decision 27). 0: all of it from the start, and
+ * no growing built in (AVR, where stacks are small and flash is short).
+ */
+#ifndef WM_STACK_START
+#ifdef __AVR__
+#define WM_STACK_START 0u
+#else
+#define WM_STACK_START 512u
+#endif
+#endif
+/* What every runtime's stack is filled with where nothing was written yet: its peak is the highest byte that is not. */
+#define WM_STACK_FILL 0xA5u
 #if WM_FRAME_SIZE == 0
 #define WM_HAS_MMU 0
 #else
@@ -935,6 +950,9 @@ struct WmRuntime
     WmFrame* frames;
     uint32_t max_frames;
     uint32_t depth;
+    /* What the stack (slots) and the frames may grow to (decision 27). */
+    uint32_t stack_limit;
+    uint32_t frames_limit;
     /* Instructions left before the call stops, when fuel_on. */
     uint32_t fuel;
     uint8_t fuel_on;
@@ -1079,6 +1097,19 @@ int wm_types_equal(const uint8_t* a, uint32_t a_count, const uint8_t* b, uint32_
 int wm_bytes_equal(const uint8_t* program, uint32_t program_count, const uint8_t* ram, uint32_t ram_count);
 int wm_func_has_type(const WmFunc* f, const WmType* t);
 WmResult wm_execute(WmRuntime* runtime, WmFunc* func, int resume);
+/*
+ * Room for slots of stack and frames calls deep (decision 27): each doubled
+ * until it holds them, within its limit. The stack moves, and so do the
+ * pointers into it the runtime keeps: the frames', the saved call's, rt->sp
+ * (the running loop moves its own). Not the stack while a host function
+ * runs (nesting past 1): its pointers into it would go stale; the frames,
+ * which nothing points into across a call, may. A trap when it cannot.
+ */
+#if WM_STACK_START
+WmResult wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames);
+#else
+#define wm_stack_room(rt, slots, frames) WM_ERR_EXHAUSTION("exhaustion: call stack exhausted")
+#endif
 #if WM_TRACKS_CALLERS
 /* Every runtime, newest first, linked through next. */
 WmRuntime* wm_runtimes(void);

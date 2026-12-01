@@ -789,17 +789,22 @@ void wm_set_makes_code(WmRuntime* runtime, int makes)
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames)
 {
     WmRuntime* rt = (WmRuntime*)wm_store_calloc(store, 1, sizeof(WmRuntime));
-    uint32_t slots = stack_bytes / 4u;
+    /* Small first (decision 27): calls grow them as they need, up to what was asked. */
+    uint32_t slots = WM_STACK_START && WM_STACK_START / 4u < stack_bytes / 4u ? WM_STACK_START / 4u : stack_bytes / 4u;
+    uint32_t frames = WM_STACK_START && WM_STACK_START / 32u < max_frames ? WM_STACK_START / 32u : max_frames;
     if (!rt)
         return NULL;
 #if WM_HAS_MMU
     rt->tlb = &wm_tlb_default;
 #endif
-    /* One slot below the stack: the fast loop reads the top of an empty stack there. */
-    rt->stack = (uint32_t*)wm_store_calloc(store, slots + 2u, sizeof(uint32_t));
+    /* One slot below the stack, 0: the fast loop reads the top of an empty stack there. */
+    rt->stack = (uint32_t*)wm_store_malloc(store, ((size_t)slots + 2u) * sizeof(uint32_t));
     if (rt->stack)
-        ++rt->stack;
-    rt->frames = (WmFrame*)wm_store_calloc(store, max_frames + 1u, sizeof(WmFrame));
+    {
+        rt->stack[0] = 0;
+        memset(++rt->stack, WM_STACK_FILL, ((size_t)slots + 1u) * sizeof(uint32_t));
+    }
+    rt->frames = (WmFrame*)wm_store_calloc(store, frames + 1u, sizeof(WmFrame));
     if (!rt->stack || !rt->frames)
     {
         wm_runtime_free(rt);
@@ -807,7 +812,9 @@ WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_fra
     }
     rt->stack_end = rt->stack + slots;
     rt->sp = rt->stack;
-    rt->max_frames = max_frames;
+    rt->max_frames = frames;
+    rt->stack_limit = stack_bytes / 4u;
+    rt->frames_limit = max_frames;
 #if WM_PREDECODE
     rt->makes_code = 1;
 #endif
@@ -844,6 +851,64 @@ uint8_t* wm_runtime_stack(const WmRuntime* rt, uint32_t* bytes)
         *bytes = (uint32_t)((uint8_t*)rt->stack_end - (uint8_t*)rt->stack);
     return (uint8_t*)rt->stack;
 }
+
+uint32_t wm_runtime_stack_peak(const WmRuntime* rt)
+{
+    const uint8_t* bytes = (const uint8_t*)rt->stack;
+    uint32_t top = (uint32_t)((uint8_t*)rt->stack_end - (uint8_t*)rt->stack);
+    while (top && bytes[top - 1u] == WM_STACK_FILL)
+        --top;
+    return top;
+}
+
+#if WM_STACK_START
+WmResult wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames)
+{
+    uint32_t had = (uint32_t)(rt->stack_end - rt->stack);
+    uint32_t count = rt->max_frames ? rt->max_frames : 1u;
+    if (slots > rt->stack_limit || frames > rt->frames_limit || (slots > had && rt->nesting > 1u))
+        return WM_ERR_EXHAUSTION("exhaustion: call stack exhausted");
+    if (frames > rt->max_frames)
+    {
+        WmFrame* moved;
+        while (count < frames)
+            count = count * 2u < rt->frames_limit ? count * 2u : rt->frames_limit;
+        if (!(moved = (WmFrame*)wm_store_allocate(rt->owned.store, rt->frames, ((size_t)count + 1u) * sizeof(WmFrame))))
+            return E_MEMORY;
+        rt->frames = moved;
+        rt->max_frames = count;
+    }
+    if (slots > had)
+    {
+        uint32_t size = had ? had : 1u;
+        uint32_t* block;
+        uint32_t* stack;
+        while (size < slots)
+            size = size * 2u < rt->stack_limit ? size * 2u : rt->stack_limit;
+        if (!(block = (uint32_t*)wm_store_allocate(rt->owned.store, NULL, ((size_t)size + 2u) * sizeof(uint32_t))))
+            return E_MEMORY;
+        /* The slot below, the stack, and the rest filled as a new one is. */
+        stack = block + 1;
+        memcpy(block, rt->stack - 1, ((size_t)had + 2u) * sizeof(uint32_t));
+        memset(stack + had + 1u, WM_STACK_FILL, ((size_t)size - had) * sizeof(uint32_t));
+#define MOVED(P) ((P) = stack + ((P) - rt->stack))
+        for (uint32_t i = 0; i < rt->depth; ++i)
+            MOVED(rt->frames[i].fp);
+        MOVED(rt->sp);
+        if (rt->saved.base)
+            MOVED(rt->saved.base);
+        if (rt->saved.fp)
+            MOVED(rt->saved.fp);
+        if (rt->saved.sp)
+            MOVED(rt->saved.sp);
+#undef MOVED
+        wm_free(rt->stack - 1);
+        rt->stack = stack;
+        rt->stack_end = stack + size;
+    }
+    return NULL;
+}
+#endif
 
 const char wm_fuel_exhausted[] = "fuel exhausted";
 const char wm_yielded[] = "yielded";
@@ -882,9 +947,13 @@ WmResult wm_trap(WmRuntime* rt, WmResult trap)
     return trap;
 }
 
-/* After the outermost call ends: results out, stack and frames back as they were. */
-static WmResult finish(WmRuntime* rt, WmFunc* f, uint32_t* base, uint32_t depth, WmResult result, uint32_t* results)
+/*
+ * After the outermost call ends: results out, stack and frames back as they
+ * were. The call's base is a slot's index: the stack may have moved (decision 27).
+ */
+static WmResult finish(WmRuntime* rt, WmFunc* f, uint32_t at, uint32_t depth, WmResult result, uint32_t* results)
 {
+    uint32_t* base = rt->stack + at;
     --rt->nesting;
 #if WM_TRACKS_CALLERS
     /* Back in the host function that called in, if one did: its caller is the running one again. */
@@ -912,7 +981,8 @@ static WmResult finish(WmRuntime* rt, WmFunc* f, uint32_t* base, uint32_t depth,
 
 WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
 {
-    uint32_t* base = rt->sp;
+    uint32_t* base;
+    uint32_t at;
     uint32_t depth = rt->depth;
     WmResult result;
 #if WM_TRACKS_CALLERS
@@ -920,8 +990,16 @@ WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* resul
     WmNest nest;
 #endif
     uint32_t room = f->param_slots > f->result_slots ? f->param_slots : f->result_slots;
-    if ((uint32_t)(rt->stack_end - base) < room)
-        return WM_ERR_EXHAUSTION("exhaustion: call stack exhausted");
+    /* The outermost call may grow the stack; one a host function makes may not (wm_stack_room). */
+    if ((uint32_t)(rt->stack_end - rt->sp) < room)
+    {
+        if (rt->nesting)
+            return WM_ERR_EXHAUSTION("exhaustion: call stack exhausted");
+        if ((result = wm_stack_room(rt, (size_t)(rt->sp - rt->stack) + room, rt->depth)))
+            return result;
+    }
+    base = rt->sp;
+    at = (uint32_t)(base - rt->stack);
     if (f->param_slots)
     {
         if (!args)
@@ -959,7 +1037,7 @@ WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* resul
         result = wm_execute(rt, f, 0);
     else
         result = WM_ERR_TRAP("trap: unlinked import");
-    return finish(rt, f, base, depth, result, results);
+    return finish(rt, f, at, depth, result, results);
 }
 
 WmResult wm_resume(WmRuntime* rt, uint32_t* results)
@@ -975,7 +1053,12 @@ WmResult wm_resume(WmRuntime* rt, uint32_t* results)
         if (rt->frames[i].func)
             WM_MEMORY_CHANGES(rt->frames[i].func->instance->memory);
     ++rt->nesting;
-    return finish(rt, rt->saved.entry, rt->saved.base, rt->saved.entry_depth, wm_execute(rt, NULL, 1), results);
+    {
+        /* The call's base after it: the stack may have moved (decision 27). */
+        WmResult result = wm_execute(rt, NULL, 1);
+        return finish(rt, rt->saved.entry, (uint32_t)(rt->saved.base - rt->stack), rt->saved.entry_depth, result,
+                      results);
+    }
 }
 
 #if WM_HAS_TRACE

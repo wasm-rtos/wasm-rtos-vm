@@ -103,6 +103,7 @@ wm_resume
 wm_runtime_free
 wm_runtime_new
 wm_runtime_stack
+wm_runtime_stack_peak
 wm_set_allocator
 wm_set_code_allocator
 wm_set_frame_pool

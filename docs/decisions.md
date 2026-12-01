@@ -2275,7 +2275,7 @@ itself need room the heap has not.
 - **`wm_memory_wait`**: where a call needs heap for its code and the
   heap refuses after the code cache gave what it could, the call stays
   suspended where it stood (at the segment's SEG, or at the callee's
-  start) and returns `wm_memory_wait`, an "exhaustion:" to a host that
+  start, the outermost call's function too) and returns `wm_memory_wait`, an "exhaustion:" to a host that
   does not wait. `wm_resume` tries again: by then a slice with fuel
   enough needs no tail.
 - A snapshot's position whose tail cannot be made says why: the heap's
@@ -2319,9 +2319,112 @@ whole: spec 27437, kernel tests 92 plain and paged.
   resumed short, and with room it ends with the result and the fuel of a
   call that never stopped; in the register loop and in place. Broken on
   purpose: without the caller named, AddressSanitizer finds the loop in
-  freed records; trapping instead of waiting, the call ends.
+  freed records; trapping instead of waiting, the call ends. A call short
+  of heap for its function's code at its very start waits there too (it
+  ended: a task at its first call); resumed with room, it runs whole.
+  The kernel's `task_swap` checks a task's first call.
 - The loops' cost (machine instructions of CoreMark on a Mac): the same
   as `main` in the register loop and paged; in place too once the waits
   are marked unlikely and the start of an access is found out of the
   loop's way (`WM_COLD`): without that the compiler gave the loop in
   place 10% more.
+
+## 27. A runtime's stack grows as calls need
+
+**Decided and built (2026-11-30).** The user: «давай попробуем стек с
+ростом замеры сделаем», then «доделай растущий стек».
+
+### Problem
+
+`wm_runtime_new` made the whole value stack and every frame at once: the
+kernel's tasks 8 KiB and 128 frames, about 10 KiB each, used or not. They
+use little: in the kernel's 92 tests (6981 runtimes) the stack's peak is
+276 bytes at the median, 328 at the 99th percentile, 1044 at most (a
+recursion on purpose); CoreMark 292 bytes, 5 calls deep. A C program's
+large locals are in its linear memory (its own stack there), which is
+paged and swaps out; the interpreter's stack holds scalars only.
+
+### Decision
+
+- **Small first, doubled as calls need.** A runtime's stack starts at
+  `WM_STACK_START` bytes (512) and its frames at a 32nd of that (16);
+  `stack_bytes` and `max_frames` are what they may grow to. A call short
+  of room grows them, twice as large each time, within the limits; past
+  them the call stack is exhausted where it was before, so programs see
+  the same depths, fuel and snapshots.
+- **The register loop pays nothing.** A call there already checks the
+  frames and the stack; short of either it stops at the callee's start
+  (`wm_stack_stop`, as for code it lacks), and `wm_execute` grows them
+  and goes on. A call made inside the loop, a function and a pointer
+  moved through it, made the compiler keep `fp` and `sp` out of
+  registers in the whole loop (decision 8): CoreMark ran 4% more
+  instructions. The loop in place, slower and rarer, grows them where it
+  stands, its `fp` and `sp` through `rt->saved`.
+- **What moves**: the stack is copied to a new block, and the pointers
+  into it the runtime keeps move with it: the frames', the saved
+  call's, `rt->sp`. `wm_call` and `wm_resume` keep the call's base as a
+  slot's index. A call a host function makes does not grow the stack
+  (the host's pointers into it would go stale); the frames, which
+  nothing points into across a call, may grow there too.
+- **Short of heap**, a call that has to grow waits where it stood
+  (`wm_memory_wait`, decision 26), it does not end.
+- **A snapshot** read back grows the stack and the frames to its call's.
+- **Its peak** is the interpreter's to know: the stack is filled with
+  `WM_STACK_FILL` where nothing was written yet, also where it grows, and
+  `wm_runtime_stack_peak` finds the highest byte written. `wm_runtime_stack`
+  is the stack as it is now: a host keeps places in it as offsets.
+- **AVR**: `WM_STACK_START` 0, the whole stack at once and no growing
+  built in: stacks there are small and the Uno's flash is short (growing
+  cost 1.3 to 1.6 KB there).
+
+### Why
+
+A task's stack was most of what it cost; the boards hold twice the
+programs. Doubling, the stack copied whole, makes growing rare and its
+cost a copy; a stack grown in pieces would allocate and free in a loop
+when a call goes back and forth across a piece's edge.
+
+### Instead
+
+- **Frames inside the value stack**: one array less, but the
+  frame's layout changes, and with it snapshots, the loop in place and
+  the code cache's pins.
+- **Paging the stack** (decision 6's frames): the top is touched by every
+  instruction; a translation per access would slow all code.
+- **Shrinking it again**: it goes whole when the task swaps out.
+
+### Built
+
+- Kernel (wasm-rtos): `wasm_stack_base` goes (it went stale when the
+  stack moved: a wait's result was written into the freed block); the
+  stack is asked of the interpreter where it is needed. The fill and the
+  scan for the peak go to the interpreter. `OsTaskMemoryUsage` has
+  `stack_limit_bytes`, what the stack may grow to; `stack_bytes` is what
+  it has.
+- CoreMark, machine instructions on a Mac (`/usr/bin/time -l`,
+  `WM_BENCH_CLOCK_STEP=5000`, the same run each time): 221.5 and 219.9
+  million on `main`, 220.9 and 219.9 with this; the loop in place
+  (`WM_PREDECODE=0`) 759.0 against 776.8 (+2.3%).
+- AVR (`tools/avr-size.sh`): 35992 bytes of flash and 28960 for
+  `WM_TINY` (35908 and 28816 on `main`, the waits of decision 26 in
+  them), RAM 188 as before.
+- ESP32, the board checks with the default 8 KiB stacks: 21 programs at
+  once where 10 fitted (19.9 KB a task, now 9.9 KB); with the 2 KiB the
+  checks give, 21 where 18. CoreMark 21.1 to 21.8 against 22.2: the
+  register loop's machine code is the same byte for byte with growing
+  built in or not, no stack grew during it, and two stores added to
+  `wm_runtime_new` moved it from 21.10 to 21.77; where the code lies in
+  the flash cache, as decision 5 leaves it.
+- Black Pill: CoreMark runs (11.05), out of memory before; 11 programs at
+  once where 5 fitted with 8 KiB stacks; fib(24) 316 ms (319), 500 round
+  trips 72 ms (74).
+- Tests: the kernel's 92 plain and paged; `task_stack` checks a task's
+  stack starting small and growing within its limit, the size it was
+  given read from `stack_limit_bytes`; `task_swap`'s room in bytes, not
+  in parts of a task that now costs a third as much.
+- With decision 26, on the boards: ESP32 26 of 26, nothing leaked;
+  CoreMark 22.43, fib(24) 165 ms, 21 programs at once with the 8 KiB
+  default. Black Pill 24 of 24, nothing leaked: CoreMark 11.03, 11
+  programs at once, a task short of heap coming back from swap waits and
+  ends, the other swapped out for it (it hung before decision 26 named
+  the running function before an access that made a frame).

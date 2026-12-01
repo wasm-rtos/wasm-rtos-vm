@@ -516,11 +516,17 @@ WmResult wm_memory_block_out(WmMemory* memory);
  */
 WmResult wm_memory_block_in(WmMemory* memory);
 
-/* An execution stack in store (not NULL): stack_bytes for values and locals, max_frames calls deep. */
+/*
+ * An execution stack in store (not NULL): stack_bytes for values and locals,
+ * max_frames calls deep. It starts small (WM_STACK_START) and grows as calls
+ * need, up to these.
+ */
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);
 void wm_runtime_free(WmRuntime* runtime);
-/* The value stack: bytes long, growing up from the start. A host may fill it to measure how much is used. */
+/* The value stack as it is now: bytes long, growing up from the start; it moves when it grows. */
 uint8_t* wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);
+/* The most bytes of the value stack calls have written so far. */
+uint32_t wm_runtime_stack_peak(const WmRuntime* runtime);
 
 /*
  * Call with arguments in slots; results are written to results, in slots.
