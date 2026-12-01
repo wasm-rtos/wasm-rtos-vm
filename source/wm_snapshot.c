@@ -475,19 +475,18 @@ static WmResult to_record(WmFunc* func, const uint8_t** pc, const WmSide** st, u
     {
         /* A segment's start is its SEG; anywhere else (the top frame only) the loop in place goes on. */
         WmTail* tail;
-        const WmTailEntry* e;
+        WmPlace e;
         uint32_t offset = (uint32_t)(*pc - m->bytes);
-        if ((result = wm_reg_tail((WmModule*)(uintptr_t)m, func->code, &tail)))
-            return result;
-        e = wm_reg_entry(tail, offset);
-        if (e && !e->charge)
+        if (wm_place_near(m, func->code, offset, &e, NULL) && !e.charge)
         {
-            *pc = (const uint8_t*)(const void*)(func->code->records + e->cell);
+            *pc = (const uint8_t*)(const void*)(func->code->records + e.cell);
             *st = NULL;
             return NULL;
         }
         if (!inplace)
             return wm_snapshot_invalid;
+        if ((result = wm_reg_side((WmModule*)(uintptr_t)m, func->code, &tail)))
+            return result;
         *st = tail->side + wm_reg_sides_before(m, func->code, offset);
         *inplace = 1;
         return NULL;
@@ -544,12 +543,15 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
     }
     stack_slots = (uint32_t)(saved->sp - rt->stack);
 #if WM_PREDECODE
-    /* Stopped at a segment of the register loop: where its stack's top is, the function's tail says. */
+    /* Stopped at a segment of the register loop: where its stack's top is, the records' map says. */
     if (!saved->inplace && saved->pc && WM_RUNS_FAST(saved->func->instance->module))
     {
-        const WmTailEntry* e = wm_reg_segment(saved->func, (const WmCell*)(const void*)saved->pc);
-        if (e)
-            stack_slots = (uint32_t)(saved->fp + e->top - rt->stack);
+        const WmCode* code = saved->func->code;
+        const WmCell* ip = (const WmCell*)(const void*)saved->pc;
+        WmPlace e;
+        if ((ip->u32 & 0xFFFFu) == wm_fast_handlers()[WM_R_SEG] &&
+            wm_place_at_cell(saved->func->instance->module, code, (uint32_t)(ip - code->records), &e, NULL))
+            stack_slots = (uint32_t)(saved->fp + e.top - rt->stack);
     }
 #endif
     places = (Place*)wm_malloc(((size_t)rt->depth + 1u) * sizeof(Place));

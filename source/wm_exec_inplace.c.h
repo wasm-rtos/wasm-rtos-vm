@@ -51,10 +51,13 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
      * The loop in place runs part of a function of the register loop: where
      * fuel ends inside a segment, or a snapshot stopped. It keeps to that
      * function and hands back at the first place the register loop can
-     * take over (tail->entries).
+     * take over (the records' map, decision 28).
      */
     int mixed = 0;
-    int first = 0;
+    /* In the loop in place inside a function of the register loop: no place from near_from up to near, the next one. */
+    uint32_t near_from = UINT32_MAX;
+    WmPlace near;
+    near.offset = UINT32_MAX;
     WmTail* tail = NULL;
     WmResult result = NULL;
 #endif
@@ -76,7 +79,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
         if (resume && rt->saved.inplace == 2u)
         {
             WmFunc* f = rt->saved.func;
-            if (rt->makes_code && !wm_code_load(f) && !wm_reg_tail(f->instance->module, f->code, &tail))
+            if (rt->makes_code && !wm_code_load(f) && !wm_reg_side(f->instance->module, f->code, &tail))
             {
                 rt->saved.inplace = 1;
                 mixed = 1;
@@ -85,7 +88,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
         }
         if (resume && rt->saved.inplace)
         {
-            if ((result = wm_reg_tail(rt->saved.func->instance->module, rt->saved.func->code, &tail)))
+            if ((result = wm_reg_side(rt->saved.func->instance->module, rt->saved.func->code, &tail)))
                 return result;
             mixed = 1;
             goto in_place;
@@ -165,24 +168,33 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                 /* Stopped at a segment's SEG, its frame the stack machine's: the loop in place counts what fuel is left. */
                 WmModule* m = rt->saved.func->instance->module;
                 WmCode* c = rt->saved.func->code;
-                const WmTailEntry* e;
+                WmPlace e;
                 if (rt->fuel == 0)
                     return wm_fuel_exhausted;
-                if ((result = wm_reg_tail(m, c, &tail)))
+                if ((result = wm_reg_side(m, c, &tail)))
                 {
-                    /* No heap for the tail: it stays at the SEG, where a slice with fuel enough needs none. */
+                    /*
+                     * No heap for its side table: the slice ends here, a little
+                     * early, its fuel left; a slice with fuel enough runs the
+                     * segment whole and needs none (decision 28).
+                     */
                     if (!strncmp(result, "exhaustion", 10))
-                        return wm_memory_wait;
+                        return wm_fuel_exhausted;
                     rt->suspended = 0;
                     return result;
                 }
-                e = wm_reg_at_cell(tail, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records));
-                rt->saved.pc = m->bytes + e->offset;
-                rt->saved.sp = rt->saved.fp + e->top;
-                rt->saved.st = tail->side + e->sides;
+                /* The loop in place starts the segment, and hands over at the next place: at once if it is a call or return here. */
+                if (!wm_place_at_cell(m, c, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records), &e, &near))
+                {
+                    rt->suspended = 0;
+                    return wm_snapshot_invalid;
+                }
+                rt->saved.pc = m->bytes + e.offset;
+                rt->saved.sp = rt->saved.fp + e.top;
+                rt->saved.st = tail->side + e.sides;
                 rt->saved.inplace = 1;
                 mixed = 1;
-                first = 1;
+                near_from = e.offset;
                 resume = 1;
                 goto in_place;
             }
@@ -267,16 +279,20 @@ in_place:;
     {
         uint8_t op;
 #if WM_PREDECODE
-        if (mixed)
+        if (mixed && ((uint32_t)(pc - bytes) < near_from || (uint32_t)(pc - bytes) >= near.offset))
         {
-            const WmTailEntry* e = wm_reg_entry(tail, (uint32_t)(pc - bytes));
             /*
-             * Where a short segment was handed over, the loop in place starts
-             * it, unless it starts with a call or return: never run here.
+             * Off the way from near_from to the next place: reaching it, or a
+             * branch. The map is read only after a branch (wm_place_near).
              */
-            if (e && first && !e->charge)
-                e = e + 1 < tail->entries + tail->count && e[1].offset == e->offset ? e + 1 : NULL;
-            first = 0;
+            uint32_t at = (uint32_t)(pc - bytes);
+            WmPlace place;
+            const WmPlace* e = at == near.offset ? &place : NULL;
+            if (e)
+                place = near;
+            else if (wm_place_near(inst->module, code, at, &place, &near))
+                e = &place;
+            near_from = at + 1u;
             if (e)
             {
                 /* A call or a return: its fuel is charged here, the register loop runs it. */

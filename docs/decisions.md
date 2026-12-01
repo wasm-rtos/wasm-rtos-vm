@@ -2277,9 +2277,11 @@ itself need room the heap has not.
   suspended where it stood (at the segment's SEG, or at the callee's
   start, the outermost call's function too) and returns `wm_memory_wait`, an "exhaustion:" to a host that
   does not wait. `wm_resume` tries again: by then a slice with fuel
-  enough needs no tail.
+  enough needs no tail. (Decision 28: a stop inside a segment short of
+  heap ends the slice there instead.)
 - A snapshot's position whose tail cannot be made says why: the heap's
-  refusal, not `wm_snapshot_invalid`.
+  refusal, not `wm_snapshot_invalid`. (Decision 28: positions need no
+  heap now.)
 - **A memory access short of heap for a frame waits too**: in the register
   loop (through the TLB or its shared access) and in place, the access
   stays where it stood (in place its fuel given back) and the call
@@ -2428,3 +2430,118 @@ when a call goes back and forth across a piece's edge.
   programs at once, a task short of heap coming back from swap waits and
   ends, the other swapped out for it (it hung before decision 26 named
   the running function before an access that made a frame).
+
+## 28. The places of a function's records in a map after them
+
+**Decided and built (2026-12-01).** Found reviewing decisions 26 and 27
+before 1.0: the user, «плата зависала мне такое нельзя допустить в
+версии 1.0», chose this of the ways considered, and that a stop short of
+heap ends the slice early rather than waits.
+
+### Problem
+
+The register loop stops only where its frame is the stack machine's (a
+segment's start, a call, a return). Saying where that is in the module
+(its offset, side table entries and stack top) took the function's tail,
+made by translating the function a second time, at the stop: when fuel
+ended inside a segment, for a snapshot, and so when the kernel swapped a
+task out to make room. That translation needs heap of its own: 3.6 KB at
+least even for a small function (a window of 256 cells, 128 pending
+values, the heights and labels), 10.7 KB for CoreMark's largest, 56 KB
+for programs of 200 KB and more. A stop needed most heap when there was
+least.
+
+The kernel's `task_swap`, a receiver waiting for ever beside a sleeper,
+the heap held from 0 to 12 KB free in steps of 256 bytes: at 0 to 512
+bytes and again at 2816 to 4096 bytes the sleeper waited for ever, and
+swapping the receiver out failed too (its snapshot needed its tail).
+Nothing was left to give memory up: on a board, no task ran again. At
+768 to 2560 bytes and from 4352 bytes on it ran.
+
+### Decision
+
+- **The translator writes the places after the records**, in the same
+  span of the code area: they come and go with the records (decision 3),
+  are moved with them (decision 18), and are in a code image with them,
+  in the storage the processor reads (decision 15). Reading them needs
+  no heap: a stop says where it is, a snapshot is written, a task swaps
+  out, with no translation.
+- **The map**: bytes, four to a cell from its low end. The count of
+  places and of checkpoints; a checkpoint per 16 places (its place's
+  offset from the body, cell and side table entries, and where it starts
+  in what follows, 16 bits each), for a search by halves; then each
+  place as LEB128 steps from the one before (a checkpoint's from itself):
+  offset (doubled, plus 1 for a call or return), cell, side table
+  entries, and the stack's top. The last cell is the count of records.
+  A function's records and map are at most 0x7FFF cells, as records were.
+- **The tail is the side table alone** (`wm_reg_side`): only running part
+  of a function in place needs it. `wm_reg_tail`, `wm_reg_entry`,
+  `wm_reg_at_cell` and `wm_reg_segment` go; `wm_place_at_cell` and
+  `wm_place_near` read the map.
+- **The loop in place inside a function of the register loop** keeps the
+  next place (`near`): it reads the map again only after a branch, not at
+  every instruction.
+- **A stop inside a segment short of heap for the side table** ends the
+  slice there, its fuel left (`wm_fuel_exhausted`): a slice with fuel
+  enough runs the segment whole and needs none. The point the slice ends
+  at moves only then, and only to the segment's start.
+
+### Why
+
+What a stop needs to say where it is, is known when the records are
+made; keeping it with them costs bytes once, where making it again cost
+a translation's heap at the worst time. Places by checkpoints and steps
+take half or less of what fixed entries would, and a search stays one
+of halves; side table entries kept with each place spare walking the
+function at each slice (a tenth of a slice, docs/experiments.md).
+
+### Instead
+
+- **The offset and top in `SEG`** (docs/experiments.md, "A segment's
+  offset and top in its record"): records of three cells, the queue of
+  500 round trips 66 ms against 50; and calls and returns would need
+  them too.
+- **Fixed entries** (16 bits each of offset, cell, side table entries
+  and top): 21 to 28% of the records against 13 to 17%.
+- **Steps without checkpoints**: reading from the start at each slice
+  cost CoreMark 32% more instructions.
+- **Translating again with a small scratch from a frame**
+  (`wm_frame_get`): the translation needs the function's side table and
+  its validation's arrays, which grow with the function.
+- **Stopping only at loops and calls**, fuel owed to the next slice:
+  smaller maps and fewer checks, but a slice no longer ends at an exact
+  instruction, and builds would stop at different points (decision 1).
+  Left for after 1.0.
+
+### Built
+
+- Records with their maps, `wm-bench` on a Mac: CoreMark 18 052 bytes of
+  code besides the module against 15 396 (+17%); the tail they replace
+  was 16 bytes a place (8.7 KB for CoreMark, 36.7 KB for a 277 KB
+  program) once made, and its making 3.6 to 56 KB at a stop.
+- Speed, machine instructions of CoreMark on a Mac (`/usr/bin/time -l`,
+  `WM_BENCH_CLOCK_STEP=5000`): in slices of 10 000 (the kernel's) 222.9
+  million against 220.8 (+0.97%); without fuel 206.9 against 206.4
+  (+0.2%, the translation). First built, reading the map at every
+  instruction of the loop in place: +32%; walking the function for the
+  side table entries: +2.9%.
+- The kernel's `task_swap` as above: the sleeper waits for ever only with
+  0 bytes free, where nothing can be swapped out either (wasm-rtos
+  decision 19: a running task short of heap swaps a task left alone out
+  first). Where even that fails is left to the kernel's policy.
+- `tools/check.sh` whole: the analyzer, spec 27437, the kernel's tests
+  92 plain, paged and sanitized, snapshots between builds.
+- ESP32, the board checks: 27 of 27, nothing leaked; CoreMark 22.80
+  (22.43), 22 programs at once (21), fib(24) 168 to 170 ms (165), code
+  images with their maps written and mapped.
+- Black Pill, the board checks: 25 of 25, nothing leaked. Against the
+  same checks without this: CoreMark 10.87 (11.05), fib(24) 320 ms
+  (316), 500 round trips 74 ms (73), 11 programs at once with 5616 bytes
+  left (920: the tails no longer kept). On a Mac with the code cache held
+  to 16 KB, where the maps no longer all fit, +0.6% machine instructions
+  (+0.7% with no limit): the rest of the Black Pill's 1.6% is where the
+  code lies in flash (decision 5).
+- The kernel's case of a task waiting for ever does not come about on
+  the boards' checks, without this either (their programs' records are
+  in a code image, or their tasks mostly sleep); the kernel's
+  `task_swap` on a computer, its heap held exactly, is what shows it.

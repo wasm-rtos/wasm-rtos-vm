@@ -77,7 +77,7 @@ static WmResult page_fault(WmRuntime* rt)
         WmTail* tail;
         uint32_t offset, top;
         WmResult made;
-        if ((made = wm_reg_tail(m, func->code, &tail)) ||
+        if ((made = wm_reg_side(m, func->code, &tail)) ||
             (made = wm_reg_stack_at(m, func->code, (uint32_t)(rec - func->code->records), fp, &offset, &top)))
             return made;
         rt->saved.pc = m->bytes + offset;
@@ -691,7 +691,7 @@ suspend:
     rt->saved.fp = fp;
     /*
      * Stops come at a segment's SEG or at a function's start. Where the
-     * stack's top is at a SEG the function's tail says (wm_reg_segment),
+     * stack's top is at a SEG the records' map says (wm_place_at_cell),
      * when something needs it: the frame's locals end here.
      */
     rt->saved.sp = fp + func->param_slots + func->code->local_slots;
