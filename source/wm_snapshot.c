@@ -293,10 +293,7 @@ static WmResult place_of(const WmRuntime* rt, WmFunc* func, const uint8_t* pc, c
 #if WM_PREDECODE
     /* A predecoded position is a record (its function on a stack keeps them): written as the instruction it stands for. */
     if (WM_RUNS_FAST(m))
-        return wm_fast_position(m, func->code, (const WmCell*)(const void*)pc, &out->offset,
-                                &out->side)
-                   ? NULL
-                   : wm_snapshot_invalid;
+        return wm_fast_position(m, func->code, (const WmCell*)(const void*)pc, &out->offset, &out->side);
 #endif
     out->offset = (uint32_t)(pc - m->bytes);
     out->side = (uint32_t)(st - m->side);
@@ -478,19 +475,18 @@ static WmResult to_record(WmFunc* func, const uint8_t** pc, const WmSide** st, u
     {
         /* A segment's start is its SEG; anywhere else (the top frame only) the loop in place goes on. */
         WmTail* tail;
-        const WmTailEntry* e;
+        WmPlace e;
         uint32_t offset = (uint32_t)(*pc - m->bytes);
-        if ((result = wm_reg_tail((WmModule*)(uintptr_t)m, func->code, &tail)))
-            return result;
-        e = wm_reg_entry(tail, offset);
-        if (e && !e->charge)
+        if (wm_place_near(m, func->code, offset, &e, NULL) && !e.charge)
         {
-            *pc = (const uint8_t*)(const void*)(func->code->records + e->cell);
+            *pc = (const uint8_t*)(const void*)(func->code->records + e.cell);
             *st = NULL;
             return NULL;
         }
         if (!inplace)
             return wm_snapshot_invalid;
+        if ((result = wm_reg_side((WmModule*)(uintptr_t)m, func->code, &tail)))
+            return result;
         *st = tail->side + wm_reg_sides_before(m, func->code, offset);
         *inplace = 1;
         return NULL;
@@ -547,12 +543,15 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
     }
     stack_slots = (uint32_t)(saved->sp - rt->stack);
 #if WM_PREDECODE
-    /* Stopped at a segment of the register loop: where its stack's top is, the function's tail says. */
+    /* Stopped at a segment of the register loop: where its stack's top is, the records' map says. */
     if (!saved->inplace && saved->pc && WM_RUNS_FAST(saved->func->instance->module))
     {
-        const WmTailEntry* e = wm_reg_segment(saved->func, (const WmCell*)(const void*)saved->pc);
-        if (e)
-            stack_slots = (uint32_t)(saved->fp + e->top - rt->stack);
+        const WmCode* code = saved->func->code;
+        const WmCell* ip = (const WmCell*)(const void*)saved->pc;
+        WmPlace e;
+        if ((ip->u32 & 0xFFFFu) == wm_fast_handlers()[WM_R_SEG] &&
+            wm_place_at_cell(saved->func->instance->module, code, (uint32_t)(ip - code->records), &e, NULL))
+            stack_slots = (uint32_t)(saved->fp + e.top - rt->stack);
     }
 #endif
     places = (Place*)wm_malloc(((size_t)rt->depth + 1u) * sizeof(Place));
@@ -739,7 +738,6 @@ WmResult wm_snapshot_write_state(const WmRuntime* rt, const WmInstance* inst, Wm
 static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
 {
     WmSuspended* saved = &rt->saved;
-    uint32_t capacity = (uint32_t)(rt->stack_end - rt->stack);
     uint32_t* pages = NULL;
     uint32_t stack_slots, depth, entry, base;
     WmResult result = NULL;
@@ -771,8 +769,12 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     base = get32(s);
     if (!result)
         result = s->error;
-    if (!result && (stack_slots > capacity || depth > rt->max_frames || base > stack_slots || !group_code_at(g, entry)))
+    if (!result && (stack_slots > rt->stack_limit || depth > rt->frames_limit || base > stack_slots ||
+                    !group_code_at(g, entry)))
         result = wm_snapshot_invalid;
+    /* The stack and the frames as large as the call's (decision 27). */
+    if (!result && (depth > rt->max_frames || stack_slots > (uint32_t)(rt->stack_end - rt->stack)))
+        result = wm_stack_room(rt, stack_slots, depth);
     if (result)
     {
         wm_free(pages);

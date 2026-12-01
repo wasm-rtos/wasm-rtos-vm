@@ -139,8 +139,13 @@ int main(void)
     /* Everything in one store, freed in one call: the heap as before, whatever the order. */
     store = wm_store_new(&base);
     rt = wm_runtime_new(store, 16 * 1024, 64);
-    check(store && wm_store_host(store) == &base && rt && BYTES(wm_store_bytes(store) > 16 * 1024),
-          "a store, its host, and a runtime in it: charged to it");
+    {
+        /* The stack it has now: it starts small and grows as calls need (decision 27). */
+        uint32_t stack_bytes = 0;
+        (void)wm_runtime_stack(rt, &stack_bytes);
+        check(store && wm_store_host(store) == &base && rt && BYTES(wm_store_bytes(store) > stack_bytes),
+              "a store, its host, and a runtime in it: charged to it");
+    }
     before = wm_store_bytes(store);
     check(!wm_instance_new(&p, store, prog, rt, NULL, NULL) && BYTES(wm_store_bytes(store) > before + 64 * 1024) &&
               wm_store_memory(store, 0) == memory_of(p) && wm_store_memory(store, 1) == NULL,

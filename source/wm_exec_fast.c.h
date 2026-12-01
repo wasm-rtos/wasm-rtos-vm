@@ -14,6 +14,8 @@ static ptrdiff_t g_fast_shift;
 #if WM_HAS_MMU
 static const char wm_page_stop[] = "page fault";
 #endif
+/* A call found no room for its frame or its stack: the loop stops at the callee's start for them to grow (decision 27). */
+static const char wm_stack_stop[] = "stack short";
 const char wm_fuel_short[] = "fuel short of a segment";
 
 #if WM_HAS_MMU
@@ -75,7 +77,7 @@ static WmResult page_fault(WmRuntime* rt)
         WmTail* tail;
         uint32_t offset, top;
         WmResult made;
-        if ((made = wm_reg_tail(m, func->code, &tail)) ||
+        if ((made = wm_reg_side(m, func->code, &tail)) ||
             (made = wm_reg_stack_at(m, func->code, (uint32_t)(rec - func->code->records), fp, &offset, &top)))
             return made;
         rt->saved.pc = m->bytes + offset;
@@ -241,8 +243,12 @@ WM_HOT static WmResult run_fast(WmRuntime* rt, WmFunc* func, int resume)
     fp = rt->sp;
     sp = fp + func->param_slots;
     REFRESH();
-    if (sp + code->local_slots + code->max_stack > rt->stack_end)
-        TRAP(T_STACK);
+    if (__builtin_expect(sp + code->local_slots + code->max_stack > rt->stack_end, 0))
+    {
+        ip = NULL;
+        stop = wm_stack_stop;
+        goto suspend;
+    }
     zero_slots(sp, code->local_slots);
     ip = code->records;
     NEXT();
@@ -461,8 +467,19 @@ access:
 #if WM_HAS_MMU
     if (!mem && inst->memory)
     {
-        if (!paged_access(inst->memory, op, offset, sp, &trap))
+        /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
+        rt->caller = func;
+        if (__builtin_expect(!paged_access(inst->memory, op, offset, sp, &trap), 0))
+        {
+            /* No heap for the frame: the record (r_access's two cells or r_access_far's three) runs again (decision 26). */
+            if (!strncmp(trap, "exhaustion", 10))
+            {
+                ip = (ip[-2].u32 & 0xFFFFu) == g_fast_offsets[WM_R_ACCESS] && (ip[-2].u32 >> 16) == op ? ip - 2 : ip - 3;
+                stop = wm_memory_wait;
+                goto suspend;
+            }
             TRAP(trap);
+        }
         NEXT();
     }
 #endif
@@ -610,10 +627,8 @@ r_ref_func:
 call:
     if (callee->code)
     {
-        WmFrame* frame;
-        if (rt->depth >= rt->max_frames)
-            TRAP(T_STACK);
-        frame = &rt->frames[rt->depth++];
+        /* The frames have one more than max_frames: a call past them stops below, for them to grow. */
+        WmFrame* frame = &rt->frames[rt->depth++];
         frame->pc = (const uint8_t*)(const void*)ip;
         frame->st = NULL;
         frame->fp = fp;
@@ -624,8 +639,12 @@ call:
         func = callee;
         REFRESH();
         fp = sp - func->param_slots;
-        if (sp + code->local_slots + code->max_stack > rt->stack_end)
-            TRAP(T_STACK);
+        if (__builtin_expect(rt->depth > rt->max_frames || sp + code->local_slots + code->max_stack > rt->stack_end, 0))
+        {
+            ip = NULL;
+            stop = wm_stack_stop;
+            goto suspend;
+        }
         zero_slots(sp, code->local_slots);
         if (__builtin_expect(!code->records, 0))
         {
@@ -640,8 +659,9 @@ call:
     {
         uint32_t* args = sp - callee->param_slots;
         uint32_t room = callee->param_slots > callee->result_slots ? callee->param_slots : callee->result_slots;
+        /* Within the caller's stack, which counts the call's results: this never traps, and never needs to grow. */
         if (args + room > rt->stack_end)
-            TRAP(T_STACK);
+            TRAP(WM_ERR_EXHAUSTION("exhaustion: call stack exhausted"));
         rt->sp = args + room;
         if (fuel_on)
             rt->fuel = fuel;
@@ -671,7 +691,7 @@ suspend:
     rt->saved.fp = fp;
     /*
      * Stops come at a segment's SEG or at a function's start. Where the
-     * stack's top is at a SEG the function's tail says (wm_reg_segment),
+     * stack's top is at a SEG the records' map says (wm_place_at_cell),
      * when something needs it: the frame's locals end here.
      */
     rt->saved.sp = fp + func->param_slots + func->code->local_slots;

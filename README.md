@@ -76,6 +76,7 @@ Defaults are chosen per processor; set any of them with `-D`.
 | `WM_HAS_TRACE` | 1 (0 on AVR) | after a trap, the functions it was in, with names (`wm_trace`) |
 | `WM_HAS_ALLOCATOR` | 1 (0 on AVR) | allocations through `wm_set_allocator` |
 | `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop: 2–3 times faster than in place, costs RAM for decoded code |
+| `WM_STACK_START` | 512 (0 on AVR) | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
 | `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536; 0: memory always in one block, no paging built in |
 | `WM_TERSE_ERRORS` | 0 (1 on AVR) | errors keep only their kind (`"trap:"`), saving RAM for strings |
 | `WM_IRAM` | off | ESP32: the interpreter loop in IRAM (see [docs/internals.md](docs/internals.md#esp32)) |
@@ -209,8 +210,11 @@ WmResult wm_table_set(WmTable* table, uint32_t index, WmFunc* func);
 ### Calls, fuel and stops
 
 ```c
+/* stack_bytes and max_frames are what it may grow to: it starts at WM_STACK_START and grows as calls need */
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);
 void       wm_runtime_free(WmRuntime* runtime);
+uint8_t*   wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);   /* the stack now; it moves when it grows */
+uint32_t   wm_runtime_stack_peak(const WmRuntime* runtime);               /* the most bytes of it calls have written */
 
 WmResult wm_call(WmRuntime* runtime, WmFunc* func, const uint32_t* args, uint32_t* results);
 WmResult wm_resume(WmRuntime* runtime, uint32_t* results);   /* go on after a stop */
@@ -286,6 +290,10 @@ WmResult wm_memory_frame_take(WmMemory* memory, uint32_t index);
 void     wm_memory_frame_loaded(WmMemory* memory, uint32_t index, WmResult result);   /* a read_start ended */
 void     wm_memory_frame_stored(WmMemory* memory, uint32_t index, WmResult result);   /* a write_start ended */
 extern const char wm_page_wait[];   /* a call stopped: its frame is on its way; wm_resume once loaded */
+/* A frame for the host (a program's state on its way to storage), made as programs' are: the pager makes room. */
+uint8_t* wm_frame_get(void);
+void     wm_frame_put(uint8_t* frame);
+extern const char wm_memory_wait[];   /* a call stopped: no heap for its code; wm_resume once there may be */
 ```
 
 ### Allocation and code in flash

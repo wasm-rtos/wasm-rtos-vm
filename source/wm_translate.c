@@ -168,26 +168,28 @@ static int is_branch(uint8_t op)
 
 #if WM_PREDECODE
 typedef struct RegFind RegFind;
-static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmTail* tail, RegFind* find);
+static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find);
 #endif
 
 WmResult wm_predecode(WmModule* m, WmCode* code, const WmSide* side)
 {
-    return reg_translate(m, code, side, NULL, NULL);
+    return reg_translate(m, code, side, NULL);
 }
 
-/* The register loop stops only at a segment's SEG: its instruction, and the side table entries before it. */
-int wm_fast_position(const WmModule* m, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side)
+/*
+ * The register loop stops only at a segment's SEG: its instruction, and the
+ * side table entries before it, from the records' map (no heap).
+ * wm_snapshot_invalid for any other place.
+ */
+WmResult wm_fast_position(const WmModule* m, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side)
 {
-    WmTail* tail;
-    const WmTailEntry* e;
+    WmPlace place;
     if (!ip || (ip->u32 & 0xFFFFu) != wm_fast_handlers()[WM_R_SEG] ||
-        wm_reg_tail((WmModule*)(uintptr_t)m, (WmCode*)(uintptr_t)code, &tail) ||
-        !(e = wm_reg_at_cell(tail, (uint32_t)(ip - code->records))))
-        return 0;
-    *offset = e->offset;
-    *side = code->side + e->sides;
-    return 1;
+        !wm_place_at_cell(m, code, (uint32_t)(ip - code->records), &place, NULL))
+        return wm_snapshot_invalid;
+    *offset = place.offset;
+    *side = code->side + place.sides;
+    return NULL;
 }
 
 
@@ -240,8 +242,11 @@ typedef struct
     uint32_t last_slot;
     uint8_t last_kind;
     uint8_t kind;
-    /* Translated again only for its places (WmTail): the cells are not kept. */
+    /* Translated again only to find a place (RegFind): the cells are not kept. */
     uint8_t scratch;
+    /* The places the register loop is entered at, in order, for the records' map. */
+    WmTailEntry* places;
+    uint32_t place_count, place_capacity;
     /* Cells to reserve at first: about what the body's bytes become. */
     uint32_t hint;
     uint32_t base;
@@ -259,7 +264,7 @@ typedef struct
 } RegFixup;
 
 /*
- * A translation only for its places (a tail) keeps the last cells only, in
+ * A translation only to find a place (RegFind) keeps the last cells only, in
  * a ring: it reads back no more than the last record, and its cells are
  * let go anyway. The indices stay those of the records.
  */
@@ -469,40 +474,122 @@ static int reg_commutes(uint8_t op)
 }
 
 /* A place the register loop can be entered from the stack machine's frame: its offset in the module and its record. */
-static void reg_entry(WmTail* tail, uint32_t offset, uint32_t cell, uint32_t charge, uint32_t sides, uint32_t top,
-                      WmResult* error)
+static void reg_entry(RegOut* o, uint32_t offset, uint32_t cell, uint32_t charge, uint32_t sides, uint32_t top)
 {
-    if (!tail || *error)
+    if (o->scratch || o->error)
         return;
     if (sides > 0xFFFFu)
     {
-        *error = WM_ERR_UNSUPPORTED("unsupported: a function too large for the register loop");
+        o->error = WM_ERR_UNSUPPORTED("unsupported: a function too large for the register loop");
         return;
     }
-    if (tail->count == tail->capacity)
+    if (o->place_count == o->place_capacity)
     {
-        uint32_t capacity = tail->capacity ? tail->capacity * 2u : 32u;
-        WmTailEntry* grown = (WmTailEntry*)wm_realloc(tail->entries, capacity * sizeof(WmTailEntry));
+        uint32_t capacity = o->place_capacity ? o->place_capacity * 2u : 32u;
+        WmTailEntry* grown = (WmTailEntry*)wm_realloc(o->places, capacity * sizeof(WmTailEntry));
         if (!grown)
         {
-            *error = E_MEMORY;
+            o->error = E_MEMORY;
             return;
         }
-        tail->entries = grown;
-        tail->capacity = capacity;
+        o->places = grown;
+        o->place_capacity = capacity;
     }
-    tail->entries[tail->count].offset = offset;
-    tail->entries[tail->count].cell = cell;
-    tail->entries[tail->count].sides = (uint16_t)sides;
-    tail->entries[tail->count].top = (uint16_t)top;
-    tail->entries[tail->count++].charge = (uint8_t)charge;
+    o->places[o->place_count].offset = offset;
+    o->places[o->place_count].cell = cell;
+    o->places[o->place_count].sides = (uint16_t)sides;
+    o->places[o->place_count].top = (uint16_t)top;
+    o->places[o->place_count++].charge = (uint8_t)charge;
 }
 
 /*
- * With tail, the function is translated again only for the places the
- * register loop can be entered at (in order of offset): segment starts,
- * and calls and returns, which flush first. Its records stay as they are.
+ * The records' map (decision 28): the places, written after the records in
+ * their own cells, so that they come and go with them (and are in a code
+ * image with them) and a stop needs no heap to say where it is. Bytes, four
+ * to a cell from its low end: the count of places and of checkpoints (16
+ * bits each); a checkpoint per 16 places, for a search by halves: its
+ * place's offset from the body, cell and side table entries before it, and
+ * where it starts in what follows (16 bits each); then each place as
+ * LEB128 numbers: its offset's step from the one before (doubled, plus 1
+ * for a call or return), its cell's and side table entries' steps, the
+ * stack's top. A checkpoint's
+ * place steps from itself. The last cell is the count of records.
  */
+#define REG_MAP_EVERY 16u
+
+static void map_byte(RegOut* o, uint32_t* word, uint32_t* at, uint32_t byte)
+{
+    *word |= (byte & 0xFFu) << (8u * (*at & 3u));
+    if ((++*at & 3u) == 0)
+    {
+        reg_put(o, *word);
+        *word = 0;
+    }
+}
+
+static uint32_t map_leb(RegOut* o, uint32_t* word, uint32_t* at, uint32_t value)
+{
+    uint32_t n = 0;
+    do
+    {
+        if (o)
+            map_byte(o, word, at, (value & 0x7Fu) | (value >= 0x80u ? 0x80u : 0u));
+        value >>= 7;
+        ++n;
+    } while (value);
+    return n;
+}
+
+static void map_u16(RegOut* o, uint32_t* word, uint32_t* at, uint32_t value)
+{
+    map_byte(o, word, at, value);
+    map_byte(o, word, at, value >> 8);
+}
+
+/* One place, stepped from the one before, or from itself at a checkpoint; its bytes (o NULL: counted only). */
+static uint32_t map_place(RegOut* o, uint32_t* word, uint32_t* at, const WmTailEntry* e, uint32_t i)
+{
+    const WmTailEntry* from = i % REG_MAP_EVERY ? e - 1 : e;
+    return map_leb(o, word, at, ((e->offset - from->offset) << 1) | e->charge) +
+           map_leb(o, word, at, e->cell - from->cell) + map_leb(o, word, at, (uint32_t)(e->sides - from->sides)) +
+           map_leb(o, word, at, e->top);
+}
+
+static void reg_map(RegOut* o, uint32_t body)
+{
+    uint32_t records = o->count, checkpoints = (o->place_count + REG_MAP_EVERY - 1u) / REG_MAP_EVERY;
+    uint32_t word = 0, at = 0, stream = 0;
+    if (!o->place_count || o->place_count > 0xFFFFu || o->places[o->place_count - 1u].offset - body > 0xFFFFu)
+    {
+        o->error = WM_ERR_UNSUPPORTED("unsupported: a function too large for the register loop");
+        return;
+    }
+    map_u16(o, &word, &at, o->place_count);
+    map_u16(o, &word, &at, checkpoints);
+    for (uint32_t i = 0; i < o->place_count; ++i)
+    {
+        const WmTailEntry* e = &o->places[i];
+        if (i % REG_MAP_EVERY == 0)
+        {
+            if (stream > 0xFFFFu)
+            {
+                o->error = WM_ERR_UNSUPPORTED("unsupported: a function too large for the register loop");
+                return;
+            }
+            map_u16(o, &word, &at, e->offset - body);
+            map_u16(o, &word, &at, e->cell);
+            map_u16(o, &word, &at, e->sides);
+            map_u16(o, &word, &at, stream);
+        }
+        stream += map_place(NULL, NULL, NULL, e, i);
+    }
+    for (uint32_t i = 0; i < o->place_count; ++i)
+        map_place(o, &word, &at, &o->places[i], i);
+    if (at & 3u)
+        reg_put(o, word);
+    reg_put(o, records);
+}
+
 /* A branch's target, and the record it lands on once written. */
 typedef struct
 {
@@ -541,7 +628,7 @@ struct RegFind
     RegValue before[WM_REG_PENDING];
 };
 
-static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmTail* tail, RegFind* find)
+static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find)
 {
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
@@ -564,7 +651,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
     o->handlers = wm_fast_handlers();
     o->last = UINT32_MAX;
     o->base = frame_base;
-    o->scratch = tail != NULL;
+    o->scratch = find != NULL;
     /* About half a cell per byte of the body (CoreMark: 15.3 KB of records for 7.3 KB of code); it grows if not. */
     o->hint = (uint32_t)(code->end - code->body) / 2u + 16u;
     if (!o->handlers)
@@ -676,8 +763,8 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             seg_cell = o->count;
             seg_count = 0;
             need_seg = 0;
-            reg_entry(tail, (uint32_t)(start - m->bytes), seg_cell, 0, (uint32_t)(mine - side), top, &o->error);
-            /* Its offset and top are the tail's: the record is only the fuel. */
+            reg_entry(o, (uint32_t)(start - m->bytes), seg_cell, 0, (uint32_t)(mine - side), top);
+            /* Its offset and top are the map's: the record is only the fuel. */
             reg_head(o, WM_R_SEG, 0);
         }
         ++seg_count;
@@ -694,7 +781,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             }
             if (start == code->end)
             {
-                reg_entry(tail, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top, &o->error);
+                reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
                 reg_head(o, WM_R_RETURN, frame_base + type->result_slots);
             }
             else if (op == WM_OP_ELSE && is_label)
@@ -781,12 +868,12 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
                 break;
             }
             case WM_OP_RETURN:
-                reg_entry(tail, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top, &o->error);
+                reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
                 reg_flush(o);
                 reg_head(o, WM_R_RETURN, top);
                 break;
             case WM_OP_CALL:
-                reg_entry(tail, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top, &o->error);
+                reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
                 reg_flush(o);
                 reg_head(o, WM_R_CALL, wm_leb_u32(&p));
                 reg_put(o, top);
@@ -794,7 +881,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
             case WM_OP_CALL_INDIRECT:
             {
                 uint32_t t = wm_leb_u32(&p);
-                reg_entry(tail, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top, &o->error);
+                reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
                 reg_flush(o);
                 reg_head(o, WM_R_CALL_INDIRECT, m->types[t].canon);
                 reg_put(o, wm_leb_u32(&p));
@@ -1105,9 +1192,11 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
         else
             o->cells[fixups[i].cell].s32 = (int32_t)l->cell - (int32_t)fixups[i].head;
     }
+    if (!o->error && !o->scratch)
+        reg_map(o, (uint32_t)(code->body - m->bytes));
     if (!o->error && o->count > 0x7FFFu)
         o->error = E_DOES_NOT_FIT;
-    if (!o->error && !tail && o->count)
+    if (!o->error && !o->scratch && o->count)
     {
         /* The cells were written in the code area: they become the records, cut to their size. */
         code->own = wm_area_end(code, o->count);
@@ -1119,6 +1208,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, WmT
         wm_free(o->cells);
     else if (o->cells)
         wm_area_cancel();
+    wm_free(o->places);
     wm_free(fixups);
     wm_free(heights);
     wm_free(labels);
@@ -1140,7 +1230,7 @@ uint32_t wm_reg_sides_before(const WmModule* m, const WmCode* code, uint32_t off
     return count;
 }
 
-/* The function's side table entries, from 0, in a tail without the translator's entries yet. */
+/* The function's side table entries, from 0, in its tail. */
 static WmResult reg_side_make(WmModule* m, WmCode* code)
 {
     WmTail* tail = (WmTail*)wm_calloc(1, sizeof(WmTail));
@@ -1162,49 +1252,14 @@ static WmResult reg_side_make(WmModule* m, WmCode* code)
     return NULL;
 }
 
-/* The translator's entries, into the tail: its side table stays where it is, frames running in place point into it. */
-static WmResult reg_entries_make(WmModule* m, WmCode* code)
-{
-    WmTail* tail = code->tail;
-    WmResult result = reg_translate(m, code, tail->side, tail, NULL);
-    if (result)
-    {
-        wm_free(tail->entries);
-        tail->entries = NULL;
-        tail->count = tail->capacity = 0;
-        return result;
-    }
-    tail->translated = 1;
-    return NULL;
-}
-
-/* A tail with its side table at least, then (entries) the translator's entries too; the heap's refusals make room. */
-static WmResult reg_tail_make(WmModule* m, WmCode* code, int entries)
+WmResult wm_reg_side(WmModule* m, WmCode* code, WmTail** out)
 {
     WmResult result = NULL;
     ++code->pinned;
-    while (!code->tail || (entries && !code->tail->translated))
-    {
-        result = code->tail ? reg_entries_make(m, code) : reg_side_make(m, code);
-        /* The heap refused: again while the code cache can let something go, as wm_code_make does for records. */
-        if (result && !(!strncmp(result, "exhaustion", 10) && wm_code_drop_one()))
-            break;
-    }
+    /* The heap refused: again while the code cache can let something go, as wm_code_make does for records. */
+    while (!code->tail && (result = reg_side_make(m, code)) && !strncmp(result, "exhaustion", 10) && wm_code_drop_one())
+        ;
     --code->pinned;
-    return result;
-}
-
-/* What the loop in place needs to run part of a function that runs predecoded: made once, kept with its records. */
-WmResult wm_reg_tail(WmModule* m, WmCode* code, WmTail** out)
-{
-    WmResult result = reg_tail_make(m, code, 1);
-    *out = code->tail;
-    return result;
-}
-
-WmResult wm_reg_side(WmModule* m, WmCode* code, WmTail** out)
-{
-    WmResult result = reg_tail_make(m, code, 0);
     *out = code->tail;
     return result;
 }
@@ -1214,23 +1269,130 @@ void wm_reg_tail_free(WmTail* tail)
     if (!tail)
         return;
     wm_free(tail->side);
-    wm_free(tail->entries);
     wm_free(tail);
 }
 
-/* The entry at offset, or NULL. */
-const WmTailEntry* wm_reg_entry(const WmTail* tail, uint32_t offset)
+/* Reading the records' map (reg_map): byte at of the cells after the records. */
+static uint32_t place_byte(const WmCell* map, uint32_t at) { return (map[at >> 2].u32 >> (8u * (at & 3u))) & 0xFFu; }
+
+static uint32_t place_u16(const WmCell* map, uint32_t at) { return place_byte(map, at) | place_byte(map, at + 1u) << 8; }
+
+static uint32_t place_leb(const WmCell* map, uint32_t* at)
 {
-    uint32_t low = 0, high = tail->count;
+    uint32_t value = 0, byte, shift = 0;
+    do
+    {
+        byte = place_byte(map, (*at)++);
+        value |= (byte & 0x7Fu) << shift;
+        shift += 7;
+    } while (byte & 0x80u);
+    return value;
+}
+
+/* Where a reading of the map stands: the next place's number and its first byte. */
+typedef struct
+{
+    const WmCell* map;
+    uint32_t count, i, at;
+} PlaceRead;
+
+/* The next place into out (which holds the one before it, unless it starts a checkpoint): 0 past the last. */
+static int place_next(const WmModule* m, const WmCode* code, PlaceRead* r, WmPlace* out)
+{
+    uint32_t step;
+    if (r->i == r->count)
+        return 0;
+    if (r->i % REG_MAP_EVERY == 0)
+    {
+        uint32_t c = 4u + 8u * (r->i / REG_MAP_EVERY);
+        out->offset = (uint32_t)(code->body - m->bytes) + place_u16(r->map, c);
+        out->cell = place_u16(r->map, c + 2u);
+        out->sides = place_u16(r->map, c + 4u);
+    }
+    ++r->i;
+    step = place_leb(r->map, &r->at);
+    out->offset += step >> 1;
+    out->charge = (uint8_t)(step & 1u);
+    out->cell += place_leb(r->map, &r->at);
+    out->sides += place_leb(r->map, &r->at);
+    out->top = place_leb(r->map, &r->at);
+    return 1;
+}
+
+/*
+ * The first place whose cell (by_cell) or offset is at least key: 1, or 0
+ * when there is none. By halves over the checkpoints, then in steps from
+ * the last one below key; r goes on after it.
+ */
+static int place_seek(const WmModule* m, const WmCode* code, int by_cell, uint32_t key, PlaceRead* r, WmPlace* out)
+{
+    uint32_t checkpoints, body = (uint32_t)(code->body - m->bytes), low = 0, high;
+    r->map = code->records + code->records[code->record_cells - 1u].u32;
+    r->count = place_u16(r->map, 0);
+    high = checkpoints = place_u16(r->map, 2);
     while (low < high)
     {
-        uint32_t mid = low + (high - low) / 2u;
-        if (tail->entries[mid].offset < offset)
+        uint32_t mid = low + (high - low) / 2u, c = 4u + 8u * mid;
+        if ((by_cell ? place_u16(r->map, c + 2u) : body + place_u16(r->map, c)) < key)
             low = mid + 1u;
         else
             high = mid;
     }
-    return low < tail->count && tail->entries[low].offset == offset ? &tail->entries[low] : NULL;
+    low = low ? low - 1u : 0;
+    r->i = low * REG_MAP_EVERY;
+    r->at = 4u + 8u * checkpoints + place_u16(r->map, 4u + 8u * low + 6u);
+    /* From a checkpoint, which sets all that steps. */
+    out->offset = out->cell = out->sides = 0;
+    while (place_next(m, code, r, out))
+        if ((by_cell ? out->cell : out->offset) >= key)
+            return 1;
+    return 0;
+}
+
+/* The place after out into next (offset UINT32_MAX: none), r at out. */
+static void place_after(const WmModule* m, const WmCode* code, PlaceRead* r, const WmPlace* out, WmPlace* next)
+{
+    *next = *out;
+    if (!place_next(m, code, r, next))
+        next->offset = UINT32_MAX;
+}
+
+int wm_place_at_cell(const WmModule* m, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next)
+{
+    PlaceRead r;
+    if (!place_seek(m, code, 1, cell, &r, out))
+        return 0;
+    /* A segment's SEG: a call or return at its first instruction comes after it. */
+    while (out->cell == cell && out->charge)
+        if (!place_next(m, code, &r, out))
+            return 0;
+    if (out->cell != cell)
+        return 0;
+    if (next)
+        place_after(m, code, &r, out, next);
+    return 1;
+}
+
+int wm_place_near(const WmModule* m, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next)
+{
+    PlaceRead r;
+    WmPlace at;
+    if (!place_seek(m, code, 0, offset, &r, &at))
+    {
+        if (next)
+            next->offset = UINT32_MAX;
+        return 0;
+    }
+    if (at.offset == offset)
+    {
+        *out = at;
+        if (next)
+            place_after(m, code, &r, &at, next);
+        return 1;
+    }
+    if (next)
+        *next = at;
+    return 0;
 }
 
 /*
@@ -1241,16 +1403,13 @@ const WmTailEntry* wm_reg_entry(const WmTail* tail, uint32_t offset)
 static WmResult reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top)
 {
     RegFind* find = (RegFind*)wm_calloc(1, sizeof(RegFind));
-    WmTail scratch;
     WmResult result;
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
     if (!find)
         return E_MEMORY;
-    memset(&scratch, 0, sizeof(scratch));
     find->cell = cell;
-    result = reg_translate(m, code, code->tail->side, &scratch, find);
-    wm_free(scratch.entries);
+    result = reg_translate(m, code, code->tail->side, find);
     if (!result && !find->found)
         result = WM_ERR_TRAP("trap: no access at the register loop's stop");
     if (!result)
@@ -1276,30 +1435,4 @@ WmResult wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp,
     return result;
 }
 
-/* The segment start whose SEG is at cell, or NULL: places are in the order of their records too. */
-const WmTailEntry* wm_reg_at_cell(const WmTail* tail, uint32_t cell)
-{
-    uint32_t low = 0, high = tail->count;
-    while (low < high)
-    {
-        uint32_t mid = low + (high - low) / 2u;
-        if (tail->entries[mid].cell < cell)
-            low = mid + 1u;
-        else
-            high = mid;
-    }
-    for (; low < tail->count && tail->entries[low].cell == cell; ++low)
-        if (!tail->entries[low].charge)
-            return &tail->entries[low];
-    return NULL;
-}
-
-const WmTailEntry* wm_reg_segment(WmFunc* func, const WmCell* ip)
-{
-    WmTail* tail;
-    if (!ip || (ip->u32 & 0xFFFFu) != wm_fast_handlers()[WM_R_SEG] ||
-        wm_reg_tail(func->instance->module, func->code, &tail))
-        return NULL;
-    return wm_reg_at_cell(tail, (uint32_t)(ip - func->code->records));
-}
 #endif

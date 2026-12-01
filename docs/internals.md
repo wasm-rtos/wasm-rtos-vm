@@ -56,7 +56,7 @@ made from them.
 Records do not follow instructions one to one (decision 2 as amended by
 16). The register loop stops only where the frame is the stack machine's:
 at a segment's start (below), or at a function's first instruction. There
-a position converts both ways (`wm_fast_position`, `WmTail`). Anywhere
+a position converts both ways (`wm_fast_position`, the records' map). Anywhere
 else, as a snapshot from another build may stop, the loop in place runs
 that function until the register loop can take over again.
 
@@ -68,13 +68,16 @@ again (a miss) or the callee starts (code).
 
 ### The loop in place inside a predecoded function
 
-`wm_reg_tail` makes, once a function needs it, what the loop in place needs
-to run part of it: its side table entries, made again from validation and
-numbered from 0, and the places the register loop can take over (segment
-starts, and calls and returns, which put every value in its slot first),
-each with its record and the side table position there. It goes with the
-function's records, and first when the heap is short. The loop in place
-runs with it until the fuel ends or such a place comes, and hands over.
+The translator writes, after a function's records, a map of the places
+the register loop can take over at (segment starts, and calls and
+returns, which put every value in its slot first), each with its offset,
+record, side table position and stack top (decision 28); a stop reads it
+with no heap. `wm_reg_side` makes, once a function needs it, its side
+table entries, made again from validation and numbered from 0: what the
+loop in place needs to run part of it. It goes with the function's
+records. The loop in place runs until the fuel ends or a place comes,
+and hands over; short of heap for the side table, a slice ends at the
+segment's start instead.
 
 ## The code cache
 

@@ -197,6 +197,8 @@ int wm_store_may_grow(struct WmStore* store, uint8_t kind, size_t more);
 #define WM_HOT
 #endif
 #define WM_NOINLINE __attribute__((noinline))
+/* A slow path the compiler keeps out of the loops' way: their registers stay theirs. */
+#define WM_COLD __attribute__((noinline, cold))
 #define WM_ALWAYS_INLINE inline __attribute__((always_inline))
 /*
  * Short immediates are read in the instruction's own code where calls cost
@@ -417,6 +419,21 @@ typedef struct WmSide
 #define WM_FRAME_SIZE 4096
 #endif
 #endif
+/*
+ * A runtime's stack starts at this many bytes and its frames at a
+ * thirty-second of that, each doubled when a call needs more, up to what
+ * wm_runtime_new was given (decision 27). 0: all of it from the start, and
+ * no growing built in (AVR, where stacks are small and flash is short).
+ */
+#ifndef WM_STACK_START
+#ifdef __AVR__
+#define WM_STACK_START 0u
+#else
+#define WM_STACK_START 512u
+#endif
+#endif
+/* What every runtime's stack is filled with where nothing was written yet: its peak is the highest byte that is not. */
+#define WM_STACK_FILL 0xA5u
 #if WM_FRAME_SIZE == 0
 #define WM_HAS_MMU 0
 #else
@@ -474,10 +491,9 @@ typedef union WmCell
 
 
 /*
- * The register loop (decision 16): what the loop in place needs to run part of a
- * function that runs in the register loop, where fuel ends inside a
- * segment or a snapshot stopped: the function's side table entries (its
- * own, from 0), and the places the register loop can take over again.
+ * The register loop (decision 16): a place it can be entered at from the
+ * stack machine's frame (a segment's start, a call or a return), as the
+ * translator notes it for the records' map (decision 28).
  */
 typedef struct WmTailEntry
 {
@@ -490,17 +506,20 @@ typedef struct WmTailEntry
     /* A call or return: the loop in place has charged its fuel. */
     uint8_t charge;
 } WmTailEntry;
+/* A place read back from the records' map (decision 28): as WmTailEntry. */
+typedef struct WmPlace
+{
+    uint32_t offset, cell, sides, top;
+    uint8_t charge;
+} WmPlace;
+/*
+ * What the loop in place needs to run part or all of a function of the
+ * register loop: its side table entries (its own, from 0), made when first
+ * needed and kept with its records.
+ */
 typedef struct WmTail
 {
     WmSide* side;
-    WmTailEntry* entries;
-    uint32_t count, capacity;
-    /*
-     * The entries are made: a function that ran in place by itself (decision
-     * 21) has its side table alone, until part of it runs in place inside
-     * the register loop; the side table stays where it is.
-     */
-    uint8_t translated;
 } WmTail;
 
 typedef struct WmCode
@@ -531,7 +550,7 @@ typedef struct WmCode
     uint8_t pinned;
     /* fast points into the code image: nothing to free, not counted in the cache. */
     uint8_t mapped;
-    /* What the loop in place needs to run part of it (wm_reg_tail), or NULL. */
+    /* What the loop in place needs to run part or all of it (wm_reg_side), or NULL. */
     WmTail* tail;
 } WmCode;
 
@@ -933,6 +952,9 @@ struct WmRuntime
     WmFrame* frames;
     uint32_t max_frames;
     uint32_t depth;
+    /* What the stack (slots) and the frames may grow to (decision 27). */
+    uint32_t stack_limit;
+    uint32_t frames_limit;
     /* Instructions left before the call stops, when fuel_on. */
     uint32_t fuel;
     uint8_t fuel_on;
@@ -1008,15 +1030,17 @@ enum
 WmResult wm_code_heights(const WmModule* module, uint32_t index, uint16_t* heights);
 /* Side table entries of the instructions of code before offset (in the module). */
 uint32_t wm_reg_sides_before(const WmModule* module, const WmCode* code, uint32_t offset);
-/* The function's tail (WmCode.tail), made if it has none. */
-WmResult wm_reg_tail(WmModule* module, WmCode* code, WmTail** out);
-/* What the loop in place needs to run all of a function by itself (decision 21): its side table, in its tail. */
+/* What the loop in place needs to run part or all of a function (decision 21): its side table, in its tail. */
 WmResult wm_reg_side(WmModule* module, WmCode* code, WmTail** out);
 void wm_reg_tail_free(WmTail* tail);
-const WmTailEntry* wm_reg_entry(const WmTail* tail, uint32_t offset);
-/* The segment start whose SEG is the record at ip of func (its tail made if need be), or NULL. */
-const WmTailEntry* wm_reg_segment(WmFunc* func, const WmCell* ip);
-const WmTailEntry* wm_reg_at_cell(const WmTail* tail, uint32_t cell);
+/*
+ * Places from the map after a function's records (decision 28), without
+ * heap: the segment whose SEG is at cell; the place at offset. 1 when there
+ * is one; next (unless NULL) gets the first place after it, or after
+ * offset when there is none at it (offset UINT32_MAX: none).
+ */
+int wm_place_at_cell(const WmModule* module, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next);
+int wm_place_near(const WmModule* module, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next);
 /* The stack machine's frame at the memory access whose record is at cell; its offset and top. */
 WmResult wm_reg_stack_at(WmModule* module, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top);
 /* The register loop stopped at a segment it has not the fuel for: the loop in place goes on. */
@@ -1067,7 +1091,7 @@ extern const char wm_code_stop[];
  */
 extern const char wm_code_alone[];
 extern const char wm_code_back[];
-int wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
+WmResult wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
 
 /* Shared helpers. */
 /* CRC-32 (the polynomial of zlib and Ethernet) of data added to crc; start from 0xFFFFFFFF and invert at the end. */
@@ -1077,6 +1101,19 @@ int wm_types_equal(const uint8_t* a, uint32_t a_count, const uint8_t* b, uint32_
 int wm_bytes_equal(const uint8_t* program, uint32_t program_count, const uint8_t* ram, uint32_t ram_count);
 int wm_func_has_type(const WmFunc* f, const WmType* t);
 WmResult wm_execute(WmRuntime* runtime, WmFunc* func, int resume);
+/*
+ * Room for slots of stack and frames calls deep (decision 27): each doubled
+ * until it holds them, within its limit. The stack moves, and so do the
+ * pointers into it the runtime keeps: the frames', the saved call's, rt->sp
+ * (the running loop moves its own). Not the stack while a host function
+ * runs (nesting past 1): its pointers into it would go stale; the frames,
+ * which nothing points into across a call, may. A trap when it cannot.
+ */
+#if WM_STACK_START
+WmResult wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames);
+#else
+#define wm_stack_room(rt, slots, frames) WM_ERR_EXHAUSTION("exhaustion: call stack exhausted")
+#endif
 #if WM_TRACKS_CALLERS
 /* Every runtime, newest first, linked through next. */
 WmRuntime* wm_runtimes(void);

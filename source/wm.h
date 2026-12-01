@@ -456,6 +456,14 @@ WmResult wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int 
 uint32_t wm_pager_resident(void);
 /* The size of a frame in bytes, as built (WM_FRAME_SIZE); 0 when memory is always one block. */
 uint32_t wm_frame_size(void);
+/*
+ * A zeroed frame for the host's own use, such as a program's state on its
+ * way to the pager's storage: made as a memory's frame is, from the frame
+ * pool or the heap, the pager making room when there is none (it counts in
+ * wm_pager_resident until given back). NULL when there is none to be had.
+ */
+uint8_t* wm_frame_get(void);
+void wm_frame_put(uint8_t* frame);
 /* A background read the pager started has ended: the frame is in RAM (result NULL) or back in storage. */
 void wm_memory_frame_loaded(WmMemory* memory, uint32_t index, WmResult result);
 /* A background write the pager started has ended: the frame's RAM goes (result NULL), or it stays, dirty. */
@@ -508,17 +516,23 @@ WmResult wm_memory_block_out(WmMemory* memory);
  */
 WmResult wm_memory_block_in(WmMemory* memory);
 
-/* An execution stack in store (not NULL): stack_bytes for values and locals, max_frames calls deep. */
+/*
+ * An execution stack in store (not NULL): stack_bytes for values and locals,
+ * max_frames calls deep. It starts small (WM_STACK_START) and grows as calls
+ * need, up to these.
+ */
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);
 void wm_runtime_free(WmRuntime* runtime);
-/* The value stack: bytes long, growing up from the start. A host may fill it to measure how much is used. */
+/* The value stack as it is now: bytes long, growing up from the start; it moves when it grows. */
 uint8_t* wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);
+/* The most bytes of the value stack calls have written so far. */
+uint32_t wm_runtime_stack_peak(const WmRuntime* runtime);
 
 /*
  * Call with arguments in slots; results are written to results, in slots.
- * Returns wm_fuel_exhausted, wm_yielded or wm_page_wait when the call
- * stopped early: it is then suspended where it stood, and wm_resume goes
- * on from there.
+ * Returns wm_fuel_exhausted, wm_yielded, wm_page_wait or wm_memory_wait
+ * when the call stopped early: it is then suspended where it stood, and
+ * wm_resume goes on from there.
  */
 WmResult wm_call(WmRuntime* runtime, WmFunc* func, const uint32_t* args, uint32_t* results);
 WmResult wm_resume(WmRuntime* runtime, uint32_t* results);
@@ -575,6 +589,12 @@ extern const char wm_fuel_exhausted[];
 extern const char wm_yielded[];
 /* The call stopped for a frame the pager reads in the background; wm_resume once it is loaded. */
 extern const char wm_page_wait[];
+/*
+ * The call stopped where it stood for want of heap for its code (records,
+ * or what a stop inside them needs): wm_resume once there may be more, and
+ * it tries again. An "exhaustion:" to a host that does not wait.
+ */
+extern const char wm_memory_wait[];
 
 /*
  * Snapshots of a suspended call, portable between builds and chips: they

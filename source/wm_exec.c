@@ -28,7 +28,6 @@ WmResult wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint3
 #define T_OOB_TABLE WM_ERR_TRAP("trap: out of bounds table access")
 #define T_DIVIDE WM_ERR_TRAP("trap: integer divide by zero")
 #define T_OVERFLOW WM_ERR_TRAP("trap: integer overflow")
-#define T_STACK WM_ERR_EXHAUSTION("exhaustion: call stack exhausted")
 
 /* Memory accesses 0x28-0x3E: log2 of the size, 4 sign-extends, 8 is a 64-bit value (i64 and f64 are odd). */
 static const uint8_t WM_ROM ACCESS[WM_OP_I64_STORE32 - WM_OP_I32_LOAD + 1] = {
@@ -238,6 +237,15 @@ static uint32_t* paged_access(WmMemory* memory, uint8_t op, uint32_t offset, uin
     else
         *sp++ = (uint32_t)value;
     return sp;
+}
+
+/* The start of a memory access whose memarg ends at pc: its opcode, back over the memarg's two LEB128 numbers. */
+WM_COLD static const uint8_t* access_start(const uint8_t* pc)
+{
+    for (int n = 0; n < 2; ++n)
+        for (--pc; WM_RD8(pc - 1) & 0x80u;)
+            --pc;
+    return pc - 1;
 }
 #endif
 
@@ -740,6 +748,35 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
 #define TRAP_AFTER_HOST(e) return (e)
 #endif
 
+/*
+ * The loop in place: room for the frame just made (the frames have one more
+ * than max_frames) and the stack below END, grown when there is none
+ * (decision 27); fp and sp go through rt->saved, which the growing moves,
+ * so nothing more lives across the call. A trap when it cannot grow.
+ */
+#if WM_STACK_START
+#define NEED_ROOM(END)                                                                                         \
+    do                                                                                                         \
+    {                                                                                                          \
+        if (__builtin_expect(rt->depth > rt->max_frames || (END) > rt->stack_end, 0))                          \
+        {                                                                                                      \
+            rt->saved.fp = fp;                                                                                 \
+            rt->saved.sp = sp;                                                                                 \
+            if ((trap = wm_stack_room(rt, (size_t)((END) - rt->stack), rt->depth)))                            \
+                TRAP(trap);                                                                                    \
+            fp = rt->saved.fp;                                                                                 \
+            sp = rt->saved.sp;                                                                                 \
+        }                                                                                                      \
+    } while (0)
+#else
+#define NEED_ROOM(END)                                                                                         \
+    do                                                                                                         \
+    {                                                                                                          \
+        if (rt->depth > rt->max_frames || (END) > rt->stack_end)                                               \
+            TRAP(WM_ERR_EXHAUSTION("exhaustion: call stack exhausted"));                                       \
+    } while (0)
+#endif
+
 #if WM_PROFILE
 #include <stdio.h>
 #include <stdlib.h>
@@ -841,6 +878,47 @@ static WmResult code_or_alone(WmRuntime* rt, WmFunc* func)
     if ((result = wm_reg_side(func->instance->module, func->code, &tail)))
         return result;
     return wm_code_alone;
+}
+#endif
+
+#if WM_PREDECODE
+/*
+ * A call the register loop stopped at the callee's start for want of room
+ * (decision 27), or resumed there after a wait for memory: the frames and
+ * the stack grown to hold it, the callee's locals zeroed as the loop would
+ * have; it goes on from its start. Past the limits, or in a call a host
+ * function made (its pointers into the stack), the call stack is exhausted;
+ * short of heap, it stays there and waits (wm_memory_wait, decision 26).
+ */
+static WmResult grow_for_call(WmRuntime* rt)
+{
+    const WmFunc* f = rt->saved.func;
+    size_t need = (size_t)(rt->saved.sp - rt->stack) + f->code->max_stack;
+    int short_stack = rt->saved.sp + f->code->max_stack > rt->stack_end;
+    if (need > rt->stack_limit || rt->depth > rt->frames_limit || (short_stack && rt->nesting > 1u))
+        return WM_ERR_EXHAUSTION("exhaustion: call stack exhausted");
+    if ((short_stack || rt->depth > rt->max_frames) && wm_stack_room(rt, need, rt->depth))
+        return wm_memory_wait;
+    zero_slots(rt->saved.fp + f->param_slots, f->code->local_slots);
+    return NULL;
+}
+
+/*
+ * The outermost call's function found no heap for its code at its start:
+ * it stays there, as a call the register loop stopped for room, and waits
+ * (wm_memory_wait, decision 26); resumed, it is grown for and tries again.
+ */
+static WmResult wait_at_start(WmRuntime* rt, WmFunc* f)
+{
+    rt->saved.entry_depth = rt->depth;
+    rt->saved.func = f;
+    rt->saved.pc = NULL;
+    rt->saved.st = NULL;
+    rt->saved.fp = rt->sp;
+    rt->saved.sp = rt->sp + f->param_slots + f->code->local_slots;
+    rt->saved.inplace = 0;
+    rt->suspended = 1;
+    return wm_memory_wait;
 }
 #endif
 

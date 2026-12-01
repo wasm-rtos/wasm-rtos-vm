@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **The places of a function's records in a map after them** (decision
+  28): where the register loop stopped (offset, side table position,
+  stack top) is read with no heap, so a stop, a snapshot and a task's
+  swap-out need none; before, they translated the function again (3.6 to
+  56 KB of heap, when the heap was short). Records take 13 to 17% more
+  (CoreMark 15.4 to 18.1 KB, in a code image too); the tail once made
+  (8.7 KB for CoreMark) is now its side table alone. Short of heap for
+  that, a slice ends at the segment's start. CoreMark in the kernel's
+  slices +1% machine instructions.
+- **A runtime's stack grows as calls need** (decision 27): it starts at
+  `WM_STACK_START` bytes (512; 0 on AVR, all at once) and doubles up to
+  what `wm_runtime_new` was given; past that the call stack is exhausted
+  as before. `wm_runtime_stack` is the stack as it is now (it moves when
+  it grows); `wm_runtime_stack_peak` is new. A kernel task costs about
+  9.5 KB less: twice the programs on the boards.
+- **`wm_frame_get`, `wm_frame_put` and `wm_memory_wait`** (decision 26): a
+  frame for the host made as programs' frames are, the pager making room
+  for it; a call that finds no heap for its code waits, suspended where
+  it stood (at its very start too), instead of ending, and so does a memory access short of heap
+  for a frame.
+- **Fixed**: with frames from the heap, an access that made a frame could
+  let the heap give up the running function's code, and the loop went on
+  in freed records; the loops now name the function they run before such
+  an access, as before a host call.
 - **Fixed**: on 64-bit hosts a span of the code area could start where its
   header (an owner pointer) was not aligned, after a span of an odd number
   of cells; spans are now a whole number of pointer-sized steps (no change

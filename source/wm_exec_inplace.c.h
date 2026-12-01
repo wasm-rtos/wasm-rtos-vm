@@ -23,6 +23,24 @@
 #define FALLTHROUGH __attribute__((fallthrough))
 #endif
 
+/*
+ * The loop in place, short of heap for a frame of the memory it accesses:
+ * the access runs again when resumed, its fuel given back (decision 26);
+ * any other failure traps.
+ */
+#define WAIT_OR_TRAP(E)                                                                                        \
+    do                                                                                                         \
+    {                                                                                                          \
+        if (__builtin_expect(!strncmp((E), "exhaustion", 10), 0))                                             \
+        {                                                                                                      \
+            pc = access_start(pc);                                                                             \
+            ++fuel;                                                                                            \
+            stop = wm_memory_wait;                                                                             \
+            goto suspend;                                                                                      \
+        }                                                                                                      \
+        TRAP(E);                                                                                               \
+    } while (0)
+
 WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
 {
 #if WM_PROFILE
@@ -33,10 +51,13 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
      * The loop in place runs part of a function of the register loop: where
      * fuel ends inside a segment, or a snapshot stopped. It keeps to that
      * function and hands back at the first place the register loop can
-     * take over (tail->entries).
+     * take over (the records' map, decision 28).
      */
     int mixed = 0;
-    int first = 0;
+    /* In the loop in place inside a function of the register loop: no place from near_from up to near, the next one. */
+    uint32_t near_from = UINT32_MAX;
+    WmPlace near;
+    near.offset = UINT32_MAX;
     WmTail* tail = NULL;
     WmResult result = NULL;
 #endif
@@ -58,7 +79,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
         if (resume && rt->saved.inplace == 2u)
         {
             WmFunc* f = rt->saved.func;
-            if (rt->makes_code && !wm_code_load(f) && !wm_reg_tail(f->instance->module, f->code, &tail))
+            if (rt->makes_code && !wm_code_load(f) && !wm_reg_side(f->instance->module, f->code, &tail))
             {
                 rt->saved.inplace = 1;
                 mixed = 1;
@@ -67,29 +88,40 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
         }
         if (resume && rt->saved.inplace)
         {
-            if ((result = wm_reg_tail(rt->saved.func->instance->module, rt->saved.func->code, &tail)))
+            if ((result = wm_reg_side(rt->saved.func->instance->module, rt->saved.func->code, &tail)))
                 return result;
             mixed = 1;
             goto in_place;
         }
 #endif
-        result = resume ? NULL : code_or_alone(rt, func);
-        if (result == wm_code_alone)
-            goto in_place;
-        if (result)
-            return result;
-        result = run_fast(rt, func, resume);
+        /* Back after waiting for memory at a callee's start (wm_memory_wait): room for it again, then its code. */
+        if (resume && !rt->saved.pc && !rt->saved.inplace)
+            result = wm_stack_stop;
+        else
+        {
+            result = resume ? NULL : code_or_alone(rt, func);
+            if (result == wm_code_alone)
+                goto in_place;
+            if (result)
+                return rt->nesting == 1u && !strncmp(result, "exhaustion", 10) ? wait_at_start(rt, func) : result;
+            result = run_fast(rt, func, resume);
+        }
 #if WM_PREDECODE
     fast_checked:
 #endif
         for (;;)
         {
+            /* A call the register loop stopped for room (decision 27): grown, it starts as a call of code it lacked. */
+            if (result == wm_stack_stop && !(result = grow_for_call(rt)))
+                result = wm_code_stop;
 #if WM_HAS_MMU
             if (result == wm_page_stop)
             {
                 if ((result = page_fault(rt)))
                 {
-                    /* Waiting for a frame: still suspended at the access, which runs again. */
+                    /* Waiting for a frame, or for heap to make it in: still suspended at the access, which runs again. */
+                    if (!strncmp(result, "exhaustion", 10))
+                        return wm_memory_wait;
                     if (result != wm_page_wait)
                         rt->suspended = 0;
                     return result;
@@ -116,6 +148,9 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                     resume = 1;
                     goto in_place;
                 }
+                /* No heap for its code: it stays at the callee's start, and tries again when resumed. */
+                if (result && !strncmp(result, "exhaustion", 10))
+                    return wm_memory_wait;
                 if (result)
                 {
                     rt->suspended = 0;
@@ -133,21 +168,33 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                 /* Stopped at a segment's SEG, its frame the stack machine's: the loop in place counts what fuel is left. */
                 WmModule* m = rt->saved.func->instance->module;
                 WmCode* c = rt->saved.func->code;
-                const WmTailEntry* e;
+                WmPlace e;
                 if (rt->fuel == 0)
                     return wm_fuel_exhausted;
-                if ((result = wm_reg_tail(m, c, &tail)))
+                if ((result = wm_reg_side(m, c, &tail)))
                 {
+                    /*
+                     * No heap for its side table: the slice ends here, a little
+                     * early, its fuel left; a slice with fuel enough runs the
+                     * segment whole and needs none (decision 28).
+                     */
+                    if (!strncmp(result, "exhaustion", 10))
+                        return wm_fuel_exhausted;
                     rt->suspended = 0;
                     return result;
                 }
-                e = wm_reg_at_cell(tail, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records));
-                rt->saved.pc = m->bytes + e->offset;
-                rt->saved.sp = rt->saved.fp + e->top;
-                rt->saved.st = tail->side + e->sides;
+                /* The loop in place starts the segment, and hands over at the next place: at once if it is a call or return here. */
+                if (!wm_place_at_cell(m, c, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records), &e, &near))
+                {
+                    rt->suspended = 0;
+                    return wm_snapshot_invalid;
+                }
+                rt->saved.pc = m->bytes + e.offset;
+                rt->saved.sp = rt->saved.fp + e.top;
+                rt->saved.st = tail->side + e.sides;
                 rt->saved.inplace = 1;
                 mixed = 1;
-                first = 1;
+                near_from = e.offset;
                 resume = 1;
                 goto in_place;
             }
@@ -232,16 +279,20 @@ in_place:;
     {
         uint8_t op;
 #if WM_PREDECODE
-        if (mixed)
+        if (mixed && ((uint32_t)(pc - bytes) < near_from || (uint32_t)(pc - bytes) >= near.offset))
         {
-            const WmTailEntry* e = wm_reg_entry(tail, (uint32_t)(pc - bytes));
             /*
-             * Where a short segment was handed over, the loop in place starts
-             * it, unless it starts with a call or return: never run here.
+             * Off the way from near_from to the next place: reaching it, or a
+             * branch. The map is read only after a branch (wm_place_near).
              */
-            if (e && first && !e->charge)
-                e = e + 1 < tail->entries + tail->count && e[1].offset == e->offset ? e + 1 : NULL;
-            first = 0;
+            uint32_t at = (uint32_t)(pc - bytes);
+            WmPlace place;
+            const WmPlace* e = at == near.offset ? &place : NULL;
+            if (e)
+                place = near;
+            else if (wm_place_near(inst->module, code, at, &place, &near))
+                e = &place;
+            near_from = at + 1u;
             if (e)
             {
                 /* A call or a return: its fuel is charged here, the register loop runs it. */
@@ -400,8 +451,14 @@ in_place:;
 #if WM_HAS_MMU
             if (!mem && inst->memory)
             {
-                if (!(sp = paged_access(inst->memory, WM_OP_I32_LOAD, offset, sp, &trap)))
-                    TRAP(trap);
+                /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
+                rt->caller = func;
+                {
+                    uint32_t* moved = paged_access(inst->memory, WM_OP_I32_LOAD, offset, sp, &trap);
+                    if (__builtin_expect(!moved, 0))
+                        WAIT_OR_TRAP(trap);
+                    sp = moved;
+                }
                 continue;
             }
 #endif
@@ -422,8 +479,14 @@ in_place:;
 #if WM_HAS_MMU
             if (!mem && inst->memory)
             {
-                if (!(sp = paged_access(inst->memory, WM_OP_I32_STORE, offset, sp, &trap)))
-                    TRAP(trap);
+                /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
+                rt->caller = func;
+                {
+                    uint32_t* moved = paged_access(inst->memory, WM_OP_I32_STORE, offset, sp, &trap);
+                    if (__builtin_expect(!moved, 0))
+                        WAIT_OR_TRAP(trap);
+                    sp = moved;
+                }
                 continue;
             }
 #endif
@@ -643,8 +706,14 @@ in_place:;
                 {
                     wm_leb_u32(&pc);
                     offset = wm_leb_u32(&pc);
-                    if (!(sp = paged_access(inst->memory, op, offset, sp, &trap)))
-                        TRAP(trap);
+                    /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
+                    rt->caller = func;
+                    {
+                        uint32_t* moved = paged_access(inst->memory, op, offset, sp, &trap);
+                        if (__builtin_expect(!moved, 0))
+                            WAIT_OR_TRAP(trap);
+                        sp = moved;
+                    }
                     NEXT;
                 }
 #endif
@@ -759,10 +828,8 @@ in_place:;
     call:
         if (callee->code)
         {
-            WmFrame* frame;
-            if (rt->depth >= rt->max_frames)
-                TRAP(T_STACK);
-            frame = &rt->frames[rt->depth++];
+            /* The frames have one more than max_frames: a call past them grows them below. */
+            WmFrame* frame = &rt->frames[rt->depth++];
             frame->pc = pc;
             frame->st = st;
             frame->fp = fp;
@@ -782,8 +849,7 @@ in_place:;
                  * where making them is safe, outside this loop, it gets them
                  * or runs in place too (code_or_alone).
                  */
-                if (sp + code->local_slots + code->max_stack > rt->stack_end)
-                    TRAP(T_STACK);
+                NEED_ROOM(sp + code->local_slots + code->max_stack);
                 zero_slots(sp, code->local_slots);
                 rt->saved.entry_depth = entry_depth;
                 rt->saved.func = func;
@@ -811,8 +877,7 @@ in_place:;
             pc = code->body;
             st = side + SIDE_BASE;
         enter:
-            if (sp + code->local_slots + code->max_stack > rt->stack_end)
-                TRAP(T_STACK);
+            NEED_ROOM(sp + code->local_slots + code->max_stack);
             zero_slots(sp, code->local_slots);
             sp += code->local_slots;
         }
@@ -820,8 +885,9 @@ in_place:;
         {
             uint32_t* args = sp - callee->param_slots;
             uint32_t room = callee->param_slots > callee->result_slots ? callee->param_slots : callee->result_slots;
+            /* Within the caller's stack, which counts the call's results: this never traps, and never needs to grow. */
             if (args + room > rt->stack_end)
-                TRAP(T_STACK);
+                TRAP(WM_ERR_EXHAUSTION("exhaustion: call stack exhausted"));
             rt->sp = args + room;
             /* The host may read the fuel, set it, or set it to 0 to stop the program. */
             if (fuel_on)

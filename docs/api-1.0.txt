@@ -40,6 +40,8 @@ wm_code_cache_trim
 wm_code_image_map
 wm_code_image_write
 wm_disable_fuel
+wm_frame_get
+wm_frame_put
 wm_frame_size
 wm_func_equal
 wm_func_name
@@ -101,6 +103,7 @@ wm_resume
 wm_runtime_free
 wm_runtime_new
 wm_runtime_stack
+wm_runtime_stack_peak
 wm_set_allocator
 wm_set_code_allocator
 wm_set_frame_pool
