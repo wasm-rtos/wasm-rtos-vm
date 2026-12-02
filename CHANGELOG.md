@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Whoever keeps code images is told of every module** (decision 31):
+  `wm_set_code_images` sets calls for each module `wm_module_load` loads
+  and `wm_module_free` frees, whoever loads it, so a loader's libraries get
+  images as programs do.
 - **Paging is there once a host adds it** (decision 30): `wm_paging_add()`,
   or a pager (`wm_set_pager`) or a frame pool, which add it. Without it a
   memory is one block from the heap, or is not made (and memory.grow fails

@@ -1664,6 +1664,11 @@ static WmResult load_module(WmModule** out, const uint8_t* bytes, uint32_t size)
     return NULL;
 }
 
+/* Told of each module loaded and freed (decision 31). */
+static const WmCodeImages* g_images;
+
+void wm_set_code_images(const WmCodeImages* images) { g_images = images; }
+
 /* Memory of programs before code (decision 3): with no room for a module, predecoded code goes first. */
 WmResult wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size)
 {
@@ -1679,7 +1684,11 @@ WmResult wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, ui
     wm_charge = charged;
 #endif
     if (!result)
+    {
         wm_store_link(store, WM_LIST(modules), &(*out)->owned);
+        if (g_images)
+            g_images->loaded(g_images->context, *out, bytes, size);
+    }
     return result;
 }
 
@@ -1701,6 +1710,8 @@ void wm_module_free(WmModule* m)
 {
     if (!m)
         return;
+    if (g_images)
+        g_images->freed(g_images->context, m);
     wm_store_unlink(&m->owned, WM_LIST(modules));
 #if WM_PREDECODE
     if (WM_RUNS_FAST(m))

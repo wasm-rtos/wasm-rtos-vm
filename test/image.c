@@ -33,6 +33,26 @@ static WmResult host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* 
     return r;
 }
 
+/* Told of modules (decision 31): each load maps the image written above. */
+static uint32_t g_loaded, g_freed, g_told_size;
+static WmModule* g_told;
+
+static void images_loaded(void* context, WmModule* module, const uint8_t* bytes, uint32_t size)
+{
+    (void)bytes;
+    ++g_loaded;
+    g_told = module;
+    g_told_size = size;
+    if (context)
+        wm_code_image_map(module, g_code, g_code_size);
+}
+
+static void images_freed(void* context, WmModule* module)
+{
+    (void)context;
+    g_freed += module == g_told;
+}
+
 static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
 {
     (void)c, (void)mo, (void)ml, (void)name, (void)nl, (void)k;
@@ -253,6 +273,26 @@ int main(int argc, char** argv)
     wm_instance_free(g_inst);
     wm_module_free(module);
     check(wm_code_cache_bytes() == 0, "modules freed take their records along");
+
+    {
+        static const uint8_t junk[8] = {0, 'a', 's', 'm', 2, 0, 0, 0};
+        WmCodeImages images = {&g_code, images_loaded, images_freed};
+        wm_set_code_images(&images);
+        check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == 1 && g_told == module && g_told_size == size,
+              "told of a module loaded, with its bytes");
+        check(wm_code_image_map(module, g_code, g_code_size) != NULL, "where its image was mapped");
+        check(!wm_instance_new(&g_inst, test_store(), module, rt, resolve, NULL) && wm_code_cache_bytes() == 0, "an instance of it");
+        arg = 15;
+        check(!wm_call(rt, export_func(g_inst, "fib"), &arg, &result) && result == 610, "runs from the image: fib(15) = 610");
+        wm_instance_free(g_inst);
+        wm_module_free(module);
+        check(g_freed == 1, "told of it freed");
+        check(wm_module_load(&plain, NULL, junk, sizeof(junk)) && g_loaded == 1, "not told of a module that did not load");
+        wm_set_code_images(NULL);
+        check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == 1, "with none set, no one is told");
+        wm_module_free(module);
+        check(g_freed == 1, "nor of it freed");
+    }
     wm_runtime_free(rt);
     wm_host_function_free(g_back);
     return summary();

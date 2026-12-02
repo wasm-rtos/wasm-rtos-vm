@@ -658,6 +658,22 @@ extern const char wm_snapshot_invalid[];
 WmResult wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context);
 WmResult wm_code_image_map(WmModule* module, const void* image, uint32_t size);
 extern const char wm_code_image_invalid[];
+/*
+ * Images of every module (decision 31): whoever keeps code images is told
+ * of each module the engine loads, whoever loads it (a host, a loader, a
+ * library of its own), and of each it frees. loaded comes once the module
+ * is parsed, before any instance: the place to map its image or to note it
+ * wants one; freed, before its records go, the place to forget it. Which
+ * storage, which image and when to write one stay the host's.
+ * NULL: no one is told (none set, the default).
+ */
+typedef struct WmCodeImages
+{
+    void* context;
+    void (*loaded)(void* context, WmModule* module, const uint8_t* bytes, uint32_t size);
+    void (*freed)(void* context, WmModule* module);
+} WmCodeImages;
+void wm_set_code_images(const WmCodeImages* images);
 
 #ifdef __cplusplus
 }
