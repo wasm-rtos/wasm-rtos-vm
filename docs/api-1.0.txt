@@ -40,6 +40,7 @@ wm_code_cache_trim
 wm_code_image_map
 wm_code_image_write
 wm_disable_fuel
+wm_fast_add
 wm_frame_get
 wm_frame_put
 wm_frame_size
@@ -99,6 +100,7 @@ wm_module_predecoded
 wm_module_tables
 wm_pager_hand
 wm_pager_resident
+wm_paging_add
 wm_resume
 wm_runtime_free
 wm_runtime_new

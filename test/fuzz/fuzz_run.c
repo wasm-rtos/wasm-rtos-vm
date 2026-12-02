@@ -7,8 +7,6 @@
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
-    wm_fast_add();
-    wm_paging_add();
     FuzzImports imports;
     WmInstance* inst;
     WmRuntime* rt;

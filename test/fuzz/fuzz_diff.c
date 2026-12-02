@@ -217,8 +217,6 @@ static void differ(int way, const char* what, uint32_t at)
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
-    wm_fast_add();
-    wm_paging_add();
     /* Slices of 7 to 103 instructions, chosen by the input. */
     uint32_t slice = 7u + (size ? data[size / 2u] % 97u : 0u);
     fuzz_init();
