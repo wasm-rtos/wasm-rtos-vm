@@ -62,6 +62,8 @@ static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* n, uin
 
 int main(int argc, char** argv)
 {
+    wm_fast_add();
+    wm_paging_add();
     uint32_t slice = argc > 2 ? (uint32_t)atoi(argv[2]) : 10000u;
     FILE* f = fopen(argc > 1 ? argv[1] : "", "rb");
     static uint8_t bytes[1 << 20];

@@ -185,6 +185,8 @@ static void same(const Run* a, const Run* b, const char* what)
 
 int main(int argc, char** argv)
 {
+    wm_fast_add();
+    wm_paging_add();
     static uint8_t bytes[4096];
     static const uint8_t i32[1] = {0x7F};
     static const struct

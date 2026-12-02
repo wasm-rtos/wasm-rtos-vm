@@ -716,4 +716,22 @@ const uint16_t* wm_fast_handlers(void)
         run_fast(NULL, NULL, 0);
     return g_fast_handlers;
 }
+
+/* Only wm_fast_add names these: a host that does not call it links none of them (decision 29). */
+static const WmFast g_fast = {wm_fast_predecode, run_fast,         wm_code_load,       wm_reg_side,
+                              wm_reg_sides_before, wm_place_at_cell, wm_place_near,      wm_fast_position,
+                              wm_fast_handlers,  wm_code_remove_module, wm_fast_drop_one,
+#if WM_HAS_MMU
+                              page_fault,
+#endif
+};
+const WmFast* wm_fast;
+
+WmResult wm_fast_add(void)
+{
+    wm_fast = &g_fast;
+    return NULL;
+}
+#else
+WmResult wm_fast_add(void) { return WM_ERR_UNSUPPORTED("unsupported: built without WM_PREDECODE"); }
 #endif

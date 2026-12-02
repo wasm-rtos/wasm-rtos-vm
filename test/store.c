@@ -112,6 +112,8 @@ static void free_unused(void* context, WmModule* module)
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     uint32_t prog_size, lib_size, trap_size;
     uint8_t* prog_bytes = load("test/store_prog.wasm", &prog_size);
     uint8_t* lib_bytes = load("test/store_lib.wasm", &lib_size);

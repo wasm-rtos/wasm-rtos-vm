@@ -101,6 +101,8 @@ static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* n, uin
 
 int main(int argc, char** argv)
 {
+    wm_fast_add();
+    wm_paging_add();
     static uint8_t bytes[4096];
     FILE* f;
     uint32_t size, result = 0, whole = 0, slices = 0;

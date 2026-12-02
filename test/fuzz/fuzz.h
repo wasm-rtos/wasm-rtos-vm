@@ -69,6 +69,9 @@ static inline void fuzz_init(void)
     {
         wm_set_allocator(fuzz_alloc);
         wm_set_code_allocator(fuzz_code_alloc);
+        /* The register loop and paging, as a host adds them (decisions 29, 30): before any module, a seed's too. */
+        wm_fast_add();
+        wm_paging_add();
         done = 1;
     }
 }

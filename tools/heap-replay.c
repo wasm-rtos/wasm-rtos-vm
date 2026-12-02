@@ -54,6 +54,8 @@ static int fits(const Op* ops, size_t count, unsigned max_id, size_t bytes)
 
 int main(int argc, char** argv)
 {
+    wm_fast_add();
+    wm_paging_add();
     const char* path = argc > 1 ? argv[1] : "test/heap-trace.txt";
     size_t arena_bytes = argc > 2 ? (size_t)strtoul(argv[2], NULL, 0) : 106496u;
     int rounds = argc > 3 ? atoi(argv[3]) : 200;

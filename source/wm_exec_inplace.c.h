@@ -79,7 +79,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
         if (resume && rt->saved.inplace == 2u)
         {
             WmFunc* f = rt->saved.func;
-            if (rt->makes_code && !wm_code_load(f) && !wm_reg_side(f->instance->module, f->code, &tail))
+            if (rt->makes_code && !wm_fast->load(f) && !wm_fast->side(f->instance->module, f->code, &tail))
             {
                 rt->saved.inplace = 1;
                 mixed = 1;
@@ -88,7 +88,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
         }
         if (resume && rt->saved.inplace)
         {
-            if ((result = wm_reg_side(rt->saved.func->instance->module, rt->saved.func->code, &tail)))
+            if ((result = wm_fast->side(rt->saved.func->instance->module, rt->saved.func->code, &tail)))
                 return result;
             mixed = 1;
             goto in_place;
@@ -104,7 +104,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                 goto in_place;
             if (result)
                 return rt->nesting == 1u && !strncmp(result, "exhaustion", 10) ? wait_at_start(rt, func) : result;
-            result = run_fast(rt, func, resume);
+            result = wm_fast->run(rt, func, resume);
         }
 #if WM_PREDECODE
     fast_checked:
@@ -117,7 +117,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
 #if WM_HAS_MMU
             if (result == wm_page_stop)
             {
-                if ((result = page_fault(rt)))
+                if ((result = wm_fast->page_fault(rt)))
                 {
                     /* Waiting for a frame, or for heap to make it in: still suspended at the access, which runs again. */
                     if (!strncmp(result, "exhaustion", 10))
@@ -171,7 +171,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                 WmPlace e;
                 if (rt->fuel == 0)
                     return wm_fuel_exhausted;
-                if ((result = wm_reg_side(m, c, &tail)))
+                if ((result = wm_fast->side(m, c, &tail)))
                 {
                     /*
                      * No heap for its side table: the slice ends here, a little
@@ -184,7 +184,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                     return result;
                 }
                 /* The loop in place starts the segment, and hands over at the next place: at once if it is a call or return here. */
-                if (!wm_place_at_cell(m, c, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records), &e, &near))
+                if (!wm_fast->place_at_cell(m, c, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records), &e, &near))
                 {
                     rt->suspended = 0;
                     return wm_snapshot_invalid;
@@ -201,7 +201,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
 #endif
             else
                 return result;
-            result = run_fast(rt, func, 1);
+            result = wm_fast->run(rt, func, 1);
         }
     }
 #endif
@@ -290,7 +290,7 @@ in_place:;
             const WmPlace* e = at == near.offset ? &place : NULL;
             if (e)
                 place = near;
-            else if (wm_place_near(inst->module, code, at, &place, &near))
+            else if (wm_fast->place_near(inst->module, code, at, &place, &near))
                 e = &place;
             near_from = at + 1u;
             if (e)
@@ -316,7 +316,7 @@ in_place:;
                 if (fuel_on)
                     rt->fuel = fuel;
                 rt->suspended = 1;
-                result = run_fast(rt, func, 1);
+                result = wm_fast->run(rt, func, 1);
                 goto fast_checked;
             }
         }
@@ -564,7 +564,7 @@ in_place:;
                         rt->fuel = fuel;
                     rt->suspended = 1;
                     func = frame->func;
-                    result = run_fast(rt, func, 1);
+                    result = wm_fast->run(rt, func, 1);
                     goto fast_checked;
                 }
 #endif
@@ -864,7 +864,7 @@ in_place:;
                 {
                     func->code->used = 1;
                     rt->saved.pc = (const uint8_t*)(const void*)code->records;
-                    result = run_fast(rt, func, 1);
+                    result = wm_fast->run(rt, func, 1);
                 }
                 else
                 {

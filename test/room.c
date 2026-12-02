@@ -113,6 +113,8 @@ static uint32_t make_module(uint8_t* out)
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     static uint8_t bytes[200000];
     uint32_t size, arg = 1, result = 0;
     WmModule* module = NULL;

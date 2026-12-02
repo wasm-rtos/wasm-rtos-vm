@@ -111,6 +111,8 @@ static uint8_t* load(const char* path, uint32_t* size)
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     static const uint32_t fuels[] = {7, 50, 333, 1001, 2500};
     uint32_t lib_size, prog_size, result = 0;
     uint8_t* lib_bytes = load("test/group_lib.wasm", &lib_size);

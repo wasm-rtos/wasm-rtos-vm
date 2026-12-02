@@ -122,6 +122,8 @@ static WmMemory* fresh(WmModule* module, WmRuntime* rt, WmInstance** inst)
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     uint32_t size = 0, other_size = 0;
     const uint8_t* bytes = load_file("test/paged.wasm", &size);
     const uint8_t* other_bytes = load_file("test/clean.wasm", &other_size);

@@ -103,6 +103,8 @@ static void all_out(WmMemory* memory)
 
 int main(int argc, char** argv)
 {
+    wm_fast_add();
+    wm_paging_add();
     static uint8_t bytes[4096];
     FILE* f = fopen(argc > 1 ? argv[1] : "test/short.wasm", "rb");
     uint32_t size = f ? (uint32_t)fread(bytes, 1, sizeof(bytes), f) : 0;

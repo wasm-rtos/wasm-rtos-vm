@@ -73,6 +73,8 @@ static size_t pattern(int code_high, size_t* largest, size_t* free_bytes)
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     static unsigned char arena[256 * 1024];
     WmHeap* h = wm_heap_new(arena, sizeof(arena));
     WmHeapStats st, start;

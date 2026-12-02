@@ -100,6 +100,8 @@ static uint32_t call(WmRuntime* rt, WmInstance* inst, const char* name, WmResult
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     static const uint8_t i32[] = {WM_I32};
     uint32_t lib_size, prog_size, size, count;
     uint8_t* lib_bytes = load("test/link_lib.wasm", 0, &lib_size);
