@@ -2690,3 +2690,58 @@ A host without it gets a memory in one block or none.
   the register loop, so they run as before; a spec run adds neither. Of
   the kernel's tests without it only `guest_buffer_frames` failed: its heap
   has no block for the program's memory, which is the case paging is for.
+
+## 31. Whoever keeps code images is told of every module
+
+**Decided and built (2026-12-02).** The user, on whether a loader's
+libraries get code images: «а 1 работает для любых OsLoad мы же делали
+так чтобы можно было хоть в dylink хоть потом с нашей собственной либы
+это грузить»; then «делай».
+
+### Problem
+
+A code image (decision 15) is mapped into a module before its first
+instance, by whoever keeps images: the kernel's code stores. The kernel
+did so where it parsed a module itself (a program's, a task's own). A
+loader parses its libraries with `wm_module_load` and the kernel never
+saw them: dylink.0 libraries ran without images, two to three times
+slower once the code cache let their records go, and so would those of
+any loader after it.
+
+### Decision
+
+- **`wm_set_code_images(const WmCodeImages*)`**: `loaded` is called for
+  each module `wm_module_load` loads, once parsed, with its bytes, before
+  any instance: the place to map an image or note that one is wanted;
+  `freed` for each module `wm_module_free` frees, before its records go.
+  Whoever loads the module, a host, a loader or a library of its own, it
+  is told the same.
+- **The engine only tells**: which storage, which image, when to write one
+  stay the host's, as with the pager (`WmPager`): the engine asks, the
+  host decides. NULL (the default): no one is told.
+- A module that fails to load is not told of, so neither is its freeing
+  noticed by anyone who kept it.
+
+### Why
+
+- One rule for every module instead of one call to remember in each
+  loader: the gap came from a loader not knowing of the kernel's.
+- The engine already holds each module's bytes and size, and every load
+  and free goes through it.
+- Cold paths only: a pointer read when a module is loaded or freed.
+
+### Instead
+
+- **A kernel call for loaders** (`os_module_load` in place of
+  `wm_module_load`): each loader, now and later, would have to know of it.
+- **The kernel looks where it calls loaders**: a loader may load a library
+  at any time (back from swap, a library from a file), not only in `build`.
+
+### Built
+
+- `test/image.c`: told of a module loaded, with its bytes; its image mapped
+  then runs it with no records in RAM; told of it freed; not told of a
+  module that did not load, nor of anything with none set.
+- The kernel (wasm-rtos decision 11, "Every module"): `code_store` and
+  wasm-rtos-dylink's test, where a linked task's library now gets its image
+  as the program does.

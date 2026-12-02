@@ -13,6 +13,7 @@ WM_I32
 WM_I64
 WM_STORE_BYTES
 WmAllocator
+WmCodeImages
 WmExtern
 WmExternType
 WmFunc
@@ -108,6 +109,7 @@ wm_runtime_stack
 wm_runtime_stack_peak
 wm_set_allocator
 wm_set_code_allocator
+wm_set_code_images
 wm_set_frame_pool
 wm_set_fuel
 wm_set_makes_code

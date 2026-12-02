@@ -311,6 +311,14 @@ void   wm_code_cache_limit(size_t bytes);               /* RAM for decoded code;
 WmResult wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context);
 WmResult wm_code_image_map(WmModule* module, const void* image, uint32_t size);   /* 4-byte aligned */
 extern const char wm_code_image_invalid[];   /* another module or build, or damaged: write a new one */
+/* Whoever keeps images is told of every module loaded (map or note it) and freed (forget it); NULL: none. */
+typedef struct WmCodeImages
+{
+    void* context;
+    void (*loaded)(void* context, WmModule* module, const uint8_t* bytes, uint32_t size);
+    void (*freed)(void* context, WmModule* module);
+} WmCodeImages;
+void     wm_set_code_images(const WmCodeImages* images);
 ```
 
 ### WASI without files (`wm_wasi.h`)
