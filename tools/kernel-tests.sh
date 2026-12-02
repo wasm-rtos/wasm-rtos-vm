@@ -61,7 +61,7 @@ objects_for() {
 flags_of() {
     case "$1" in
         preempt_memory_grow) echo -DOS_TASK_SLICE_FUEL=1ULL ;;
-        task_memory_usage | task_store) echo -DOS_HAS_MEMORY_ACCOUNTING=1 -DWM_STORE_BYTES=1 ;;
+        task_memory_usage | task_store) echo -DWM_STORE_BYTES=1 ;;
         snapshot_portable) echo -DOS_TASK_SLICE_FUEL=997ULL ;;
     esac
 }
