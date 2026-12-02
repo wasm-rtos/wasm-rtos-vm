@@ -521,6 +521,10 @@ static const WmPager g_test_pager = {NULL, test_reserve, test_room, test_write, 
 
 int main(void)
 {
+#ifndef WM_SPEC_BARE
+    wm_fast_add();
+    wm_paging_add();
+#endif
     static char line[1 << 20];
 #ifdef WM_SPEC_PAGER
     wm_set_pager(&g_test_pager);

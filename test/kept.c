@@ -41,6 +41,8 @@ static uint32_t call(WmRuntime* rt, WmInstance* inst, const char* name)
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     uint32_t prog_size, lib_size, big_size;
     uint8_t* prog_bytes = load("test/kept_prog.wasm", &prog_size);
     uint8_t* lib_bytes = load("test/kept_lib.wasm", &lib_size);

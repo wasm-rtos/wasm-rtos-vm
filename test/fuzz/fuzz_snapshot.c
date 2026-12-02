@@ -89,6 +89,8 @@ int LLVMFuzzerInitialize(int* argc, char*** argv)
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
+    wm_fast_add();
+    wm_paging_add();
     /* The instance stopped on one runtime; the snapshot read into a fresh one, as hosts do. */
     WmRuntime* first = wm_runtime_new(test_store(), 64u * 1024u, 1000u);
     WmRuntime* rt = wm_runtime_new(test_store(), 64u * 1024u, 1000u);

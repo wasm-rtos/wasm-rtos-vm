@@ -1704,7 +1704,7 @@ void wm_module_free(WmModule* m)
     wm_store_unlink(&m->owned, WM_LIST(modules));
 #if WM_PREDECODE
     if (WM_RUNS_FAST(m))
-        wm_code_remove_module(m);
+        wm_fast->remove_module(m);
 #endif
     if (m->codes)
         for (uint32_t i = 0; i < m->func_count - m->func_imports; ++i)
@@ -1761,9 +1761,9 @@ uint32_t wm_module_code_bytes(const WmModule* m)
  * runs on are made at each function's first call, from its side table
  * entries made again (wm_code_side), and come and go with the code cache
  * (wm_code.c). A module that cannot be predecoded, or without the memory to
- * try, runs in place.
+ * try, runs in place. Reached through wm_fast (decision 29).
  */
-void wm_module_predecode(WmModule* m)
+void wm_fast_predecode(WmModule* m)
 {
     WmResult predecoded = NULL;
     uint32_t defined = m->func_count - m->func_imports;
@@ -1785,6 +1785,20 @@ void wm_module_predecode(WmModule* m)
         wm_free(m->side);
         m->side = NULL;
         wm_code_add_module(m);
+    }
+}
+#endif
+
+#if WM_PREDECODE
+/* Settled once, before the first instance: predecoded when the register loop was added by then, in place for good if not. */
+void wm_module_predecode(WmModule* m)
+{
+    if (wm_fast)
+        wm_fast->predecode(m);
+    else if (!m->predecode_tried)
+    {
+        m->predecode_tried = 1;
+        m->predecode_result = WM_ERR_UNSUPPORTED("unsupported: the register loop is not added (wm_fast_add)");
     }
 }
 #endif

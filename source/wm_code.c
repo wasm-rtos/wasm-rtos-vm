@@ -859,7 +859,7 @@ WmResult wm_code_load(WmFunc* func)
  * records (or a tail) go, and what that frees in the area goes back too.
  * 1 when something went, 0 when nothing could.
  */
-int wm_code_drop_one(void)
+int wm_fast_drop_one(void)
 {
     int dropped;
     if (area_give_back())
@@ -871,6 +871,9 @@ int wm_code_drop_one(void)
         (void)area_give_back();
     return dropped;
 }
+
+/* Memory paths call it in every build: the cache is there only with the register loop (decision 29). */
+int wm_code_drop_one(void) { return wm_fast ? wm_fast->drop_one() : 0; }
 
 size_t wm_code_cache_trim(size_t keep)
 {
@@ -990,7 +993,7 @@ WmResult wm_code_image_map(WmModule* m, const void* image, uint32_t size)
     const uint32_t* trailer;
     const uint32_t* index;
     uint32_t defined_count = defined(m), cells;
-    if (m->image || (m->predecode_tried && m->predecode_result))
+    if (m->image || (m->predecode_tried && m->predecode_result) || !wm_fast)
         return WM_ERR_UNSUPPORTED("unsupported: a code image of a module not predecoded, or already mapped");
     if (!wm_fast_handlers())
         return WM_ERR_UNSUPPORTED("unsupported: handlers too far apart for predecoding");

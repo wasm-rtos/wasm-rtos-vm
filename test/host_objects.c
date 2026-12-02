@@ -9,6 +9,8 @@
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     WmGlobal* global = wm_global_new(test_store(), WM_I32, 1, 42u);
     WmTable* table = wm_table_new(test_store(), WM_FUNCREF, 2u, 4u);
 

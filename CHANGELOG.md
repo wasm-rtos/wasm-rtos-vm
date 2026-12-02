@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Paging is there once a host adds it** (decision 30): `wm_paging_add()`,
+  or a pager (`wm_set_pager`) or a frame pool, which add it. Without it a
+  memory is one block from the heap, or is not made (and memory.grow fails
+  where no larger block is), and paging is not linked (Cortex-M4, a host
+  that only runs programs, with neither paging nor the register loop: 64.9
+  KB of flash, from 105.5). A host whose heap may be cut up (the frames
+  let a memory live anywhere in it) adds the one call.
+- **The register loop is there once a host adds it** (decision 29):
+  `wm_fast_add()`, called at start, before modules are instantiated; a
+  module whose first instance comes before it, or a host that never calls
+  it, runs in place, and the loop, its translation and the code cache are
+  not linked (Cortex-M4, a host that only runs programs: 105.5 to 70.6 KB
+  of flash; with it, 0.4 KB more than before). A host that wants the
+  speed it had adds the one call. `wm_module_predecoded` says why a module
+  runs in place; `wm_code_image_map` refuses without the loop.
 - **4 KB less flash with paging**: a frame never touched read through
   `wm_memory_read` is zeros filled in place, not copied from a constant
   frame of zeros kept in flash (Cortex-M4: 127.2 to 123.1 KB for a host

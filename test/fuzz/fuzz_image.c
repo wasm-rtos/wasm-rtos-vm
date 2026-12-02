@@ -44,6 +44,8 @@ int LLVMFuzzerInitialize(int* argc, char*** argv)
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
+    wm_fast_add();
+    wm_paging_add();
     /* The image where a host maps it: 4-byte aligned, its own memory. */
     uint32_t* image = (uint32_t*)malloc(size ? size : 1u);
     WmModule* module = NULL;

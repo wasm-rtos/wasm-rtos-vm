@@ -872,6 +872,27 @@ WmResult wm_page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t 
 extern const char wm_page_emulate[];
 /* One byte of a memory, reading an untouched frame as zero. */
 uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
+/*
+ * Paging is there once a host adds it (wm_paging_add, a pager or a frame
+ * pool; decision 30): the memory functions reach paged memory only through
+ * wm_paging, so a host that adds none links none of it, and every memory
+ * is one block. NULL until then (but in a WM_MEMORY_ALWAYS_PAGED build);
+ * a memory is paged only after it is set, so a paged memory means it is.
+ */
+typedef struct WmPaging
+{
+    int (*make)(WmMemory* memory, WmStore* store, wm_size size);
+    void (*release)(WmMemory* memory);
+    uint32_t (*grow)(WmMemory* memory, uint32_t old, uint32_t delta, uint32_t pages, wm_size size);
+    uint32_t (*resident)(const WmMemory* memory);
+    WmResult (*pointer)(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out);
+    WmResult (*read)(WmMemory* memory, uint32_t address, uint8_t* to, uint32_t length);
+    WmResult (*write)(WmMemory* memory, uint32_t address, const uint8_t* from, uint32_t length);
+    WmResult (*fill)(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length);
+    uint8_t (*byte)(WmMemory* memory, uint32_t address);
+    WmResult (*pin)(WmMemory* memory, uint32_t address, uint32_t length, int delta);
+} WmPaging;
+extern const WmPaging* wm_paging;
 #endif
 
 /* memory.fill and memory.copy, one block or paged. */
@@ -1007,6 +1028,7 @@ const uint16_t* wm_fast_handlers(void);
 /* side: the function's side table entries. */
 WmResult wm_predecode(WmModule* module, WmCode* code, const WmSide* side);
 void wm_module_predecode(WmModule* module);
+void wm_fast_predecode(WmModule* module);
 /* The module's functions run predecoded: their records come from the code cache. */
 #define WM_RUNS_FAST(module) ((module)->predecode_tried && !(module)->predecode_result)
 
@@ -1045,6 +1067,32 @@ int wm_place_near(const WmModule* module, const WmCode* code, uint32_t offset, W
 WmResult wm_reg_stack_at(WmModule* module, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top);
 /* The register loop stopped at a segment it has not the fuel for: the loop in place goes on. */
 extern const char wm_fuel_short[];
+/*
+ * The register loop is there once a host adds it (wm_fast_add, decision
+ * 29): the rest of the engine reaches it, its translation and the code
+ * cache only through wm_fast, so a host that does not add it carries none
+ * of them and every module runs in place. NULL until then; a module runs
+ * predecoded (WM_RUNS_FAST) only when it was set before its first instance.
+ */
+typedef struct WmFast
+{
+    void (*predecode)(WmModule* module);
+    WmResult (*run)(WmRuntime* rt, WmFunc* func, int resume);
+    WmResult (*load)(WmFunc* func);
+    WmResult (*side)(WmModule* module, WmCode* code, WmTail** out);
+    uint32_t (*sides_before)(const WmModule* module, const WmCode* code, uint32_t offset);
+    int (*place_at_cell)(const WmModule* module, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next);
+    int (*place_near)(const WmModule* module, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next);
+    WmResult (*position)(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset,
+                         uint32_t* side);
+    const uint16_t* (*handlers)(void);
+    void (*remove_module)(WmModule* module);
+    int (*drop_one)(void);
+#if WM_HAS_MMU
+    WmResult (*page_fault)(WmRuntime* rt);
+#endif
+} WmFast;
+extern const WmFast* wm_fast;
 #endif
 /* What a function's operand stack and locals hold at one of its instructions (wm_code_stack). */
 typedef struct WmCodeStack
@@ -1063,6 +1111,9 @@ typedef struct WmCodeStack
 WmResult wm_code_stack(const WmModule* module, uint32_t index, uint32_t offset, WmCodeStack* out);
 /* One function's records dropped, by CLOCK, for an allocation the heap refused; 0 when none can go. */
 int wm_code_drop_one(void);
+#if WM_PREDECODE
+int wm_fast_drop_one(void);
+#endif
 /*
  * The code area (decision 18, wm_code.c): records in chunks of the code
  * allocator, moved together when there are holes. A span of cells, or

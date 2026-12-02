@@ -105,7 +105,13 @@ static WmResult g_frame_error;
 static WmMemory* g_swapped;
 static uint32_t g_resident;
 
-void wm_set_pager(const WmPager* pager) { g_pager = pager; }
+void wm_set_pager(const WmPager* pager)
+{
+    /* A pager moves frames: memories are paged from now on (decision 30). */
+    if (pager)
+        (void)wm_paging_add();
+    g_pager = pager;
+}
 
 uint32_t wm_pager_resident(void) { return g_resident; }
 
@@ -266,6 +272,8 @@ void wm_set_frame_pool(uint8_t* memory, uint32_t frames)
     g_pool_frames = g_pool_hint = 0;
     if (memory && frames && (g_pool_owner = (WmPoolOwner*)wm_calloc(frames, sizeof(WmPoolOwner))))
     {
+        /* Frames from a pool are paging's (decision 30). */
+        (void)wm_paging_add();
         g_pool = memory;
         g_pool_frames = frames;
     }
@@ -626,34 +634,15 @@ WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint
     mem->max_pages = max_pages;
     mem->page_log2 = page_log2;
 #if WM_HAS_MMU
-    /* Without a pager: one block from the heap, if it has one. */
-    if (!WM_MEMORY_ALWAYS_PAGED && !g_pager)
-        mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1);
-    if (!mem->data)
-    {
-        /* No block that large: paged, the frames made now, or reserved and made when touched. */
-        uint32_t count = frames_for(size);
-        mem->frames = (uint8_t**)frames_calloc(store, count + 1u, sizeof(uint8_t*));
-        mem->frame_count = count;
-        if (!mem->frames || !(g_pager ? take_pager(mem) : make_frames(mem, 0, count)))
-        {
-            wm_free(mem->frames);
-            wm_free(mem);
-            return NULL;
-        }
-        space_renew(mem);
-        /* With a pager it starts paged, and goes into one block (from the pool if there is one) when the pager lets it. */
-        if (!WM_MEMORY_ALWAYS_PAGED && g_pager && g_pager->block && g_pager->block(g_pager->context, count))
-            (void)wm_memory_block_in(mem);
-    }
+    if (wm_paging ? !wm_paging->make(mem, store, size)
+                  : !(mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1)))
 #else
-    mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1);
-    if (!mem->data)
+    if (!(mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1)))
+#endif
     {
         wm_free(mem);
         return NULL;
     }
-#endif
     wm_store_link(store, WM_LIST(memories), &mem->owned);
     return mem;
 }
@@ -664,22 +653,8 @@ void wm_memory_free(WmMemory* mem)
         return;
     wm_store_unlink(&mem->owned, WM_LIST(memories));
 #if WM_HAS_MMU
-    space_release(mem);
-    if (is_pager_block(mem))
-        g_resident -= mem->frame_count;
-    for (uint32_t i = 0; mem->frames && i < mem->frame_count; ++i)
-        free_frame(mem, i);
-    leave_pager(mem);
-    wm_free(mem->frames);
-    wm_free(mem->marks);
-    wm_free(mem->slots);
-    wm_free(mem->ring_place);
-    wm_free(mem->block);
-    if (mem->data && in_pool(mem->data))
-    {
-        pool_release_block(mem->data, mem->frame_count);
-        mem->data = NULL;
-    }
+    if (wm_paging)
+        wm_paging->release(mem);
 #endif
     wm_free(mem->data);
     wm_free(mem);
@@ -694,18 +669,14 @@ uint8_t* wm_memory_data(const WmMemory* mem, uint32_t* size)
 
 uint32_t wm_memory_resident(const WmMemory* mem)
 {
-    uint32_t bytes;
     if (mem->data)
         return (uint32_t)WM_MEMORY_SIZE(mem);
-    bytes = 0;
 #if WM_HAS_MMU
-    if (mem->block)
-        bytes = mem->block_frames << WM_FRAME_LOG2;
-    for (uint32_t i = 0; i < mem->frame_count; ++i)
-        if (frame_here(mem->frames[i]) && !frame_in_block(mem, i))
-            bytes += WM_FRAME;
+    /* Paged: only with paging added. */
+    return wm_paging->resident(mem);
+#else
+    return 0;
 #endif
-    return bytes;
 }
 
 #if WM_HAS_MMU
@@ -738,86 +709,21 @@ uint32_t wm_memory_grow(WmMemory* mem, uint32_t delta)
         return WM_NONE;
     WM_MEMORY_CHANGES(mem);
 #if WM_HAS_MMU
-    if (mem->data && in_pool(mem->data))
-    {
-        /* A block of the pool grows in place, into free frames right after it, if the pager lets it. */
-        uint32_t have = mem->frame_count, more = frames_for(size) - have;
-        uint32_t first = pool_slot(mem->data) + have;
-        int room = mem->pager->block && mem->pager->block(mem->pager->context, more) && first + more <= g_pool_frames;
-        for (uint32_t i = 0; room && i < more; ++i)
-            room = !g_pool_owner[first + i].memory;
-        if (room)
-        {
-            if (!reserve_frames(mem, have + more))
-                return WM_NONE;
-            for (uint32_t i = 0; i < more; ++i)
-            {
-                g_pool_owner[first + i].memory = mem;
-                g_pool_owner[first + i].index = have + i;
-            }
-            if (more)
-                memset(pool_frame(first), 0, (size_t)more << WM_FRAME_LOG2);
-            g_resident += more;
-            mem->pages = pages;
-            return old;
-        }
-        /* No room after it: the block goes to storage and the memory grows paged. */
-        if (wm_memory_block_out(mem))
-            return WM_NONE;
-    }
+    if (wm_paging)
+        return wm_paging->grow(mem, old, delta, pages, size);
 #endif
     if (mem->data)
     {
-        uint8_t* data = NULL;
-#if WM_HAS_MMU
-        /* A block with a pager grows in one block only if the pager lets the new frames stay in RAM too. */
-        uint32_t more = mem->pager ? frames_for(size) - mem->frame_count : 0u;
-        if (!mem->pager || (mem->pager->block && mem->pager->block(mem->pager->context, more)))
-            data = (uint8_t*)wm_realloc(mem->data, block_bytes(mem->pager != NULL, size) + 1u);
-#else
-        data = (uint8_t*)wm_realloc(mem->data, (size_t)size + 1u);
-#endif
+        uint8_t* data = (uint8_t*)wm_realloc(mem->data, (size_t)size + 1u);
         if (data)
         {
             mem->data = data;
-#if WM_HAS_MMU
-            if (more)
-            {
-                if (!reserve_frames(mem, mem->frame_count + more))
-                    return WM_NONE;
-                g_resident += more;
-            }
-#endif
             memset(data + ((wm_size)old << mem->page_log2), 0, (size_t)((wm_size)delta << mem->page_log2));
             mem->pages = pages;
             return old;
         }
-#if WM_HAS_MMU
-        /*
-         * No room to grow in one block: the memory goes on paged. With a
-         * pager its block goes to storage first, without one the block
-         * keeps its frames.
-         */
-        if (mem->pager ? wm_memory_block_out(mem) != NULL
-                       : !make_paged(mem, frames_for((wm_size)old << mem->page_log2)) || !take_pager(mem))
-            return WM_NONE;
-#else
-        return WM_NONE;
-#endif
     }
-#if WM_HAS_MMU
-    {
-        uint32_t first = frames_for((wm_size)old << mem->page_log2);
-        uint32_t count = frames_for(size);
-        /* With a pager reserved now, made when touched; without, the new frames made now, or memory.grow fails. */
-        if (mem->pager ? !reserve_frames(mem, count) : !grow_frames(mem, count) || !make_frames(mem, first, count))
-            return WM_NONE;
-    }
-    mem->pages = pages;
-    return old;
-#else
     return WM_NONE;
-#endif
 }
 
 #if WM_HAS_MMU
@@ -1391,9 +1297,12 @@ WmResult wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int 
 {
     if (!in_bounds(memory, address, length))
         return E_OOB;
-    /* A block with a pager counts its pins too: it does not leave RAM while one is held. */
-    if (!memory->marks || !length)
-        return NULL;
+    /* A block with a pager counts its pins too: it does not leave RAM while one is held. Marks are paging's. */
+    return memory->marks && length ? wm_paging->pin(memory, address, length, delta) : NULL;
+}
+
+static WmResult paged_pin(WmMemory* memory, uint32_t address, uint32_t length, int delta)
+{
     for (uint32_t i = address >> WM_FRAME_LOG2; i <= (address + length - 1u) >> WM_FRAME_LOG2; ++i)
     {
         if (delta > 0)
@@ -1415,8 +1324,221 @@ WmResult wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int 
     return NULL;
 }
 
+/* A memory made with paging: one block from the heap without a pager, if it has one; paged otherwise. */
+static int paged_make(WmMemory* mem, WmStore* store, wm_size size)
+{
+    if (!WM_MEMORY_ALWAYS_PAGED && !g_pager)
+        mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1);
+    if (!mem->data)
+    {
+        /* No block that large: paged, the frames made now, or reserved and made when touched. */
+        uint32_t count = frames_for(size);
+        mem->frames = (uint8_t**)frames_calloc(store, count + 1u, sizeof(uint8_t*));
+        mem->frame_count = count;
+        if (!mem->frames || !(g_pager ? take_pager(mem) : make_frames(mem, 0, count)))
+        {
+            wm_free(mem->frames);
+            return 0;
+        }
+        space_renew(mem);
+        /* With a pager it starts paged, and goes into one block (from the pool if there is one) when the pager lets it. */
+        if (!WM_MEMORY_ALWAYS_PAGED && g_pager && g_pager->block && g_pager->block(g_pager->context, count))
+            (void)wm_memory_block_in(mem);
+    }
+    return 1;
+}
+
+/* What paging gave a memory, its frames and its place in the pager and the pool. */
+static void paged_release(WmMemory* mem)
+{
+    space_release(mem);
+    if (is_pager_block(mem))
+        g_resident -= mem->frame_count;
+    for (uint32_t i = 0; mem->frames && i < mem->frame_count; ++i)
+        free_frame(mem, i);
+    leave_pager(mem);
+    wm_free(mem->frames);
+    wm_free(mem->marks);
+    wm_free(mem->slots);
+    wm_free(mem->ring_place);
+    wm_free(mem->block);
+    if (mem->data && in_pool(mem->data))
+    {
+        pool_release_block(mem->data, mem->frame_count);
+        mem->data = NULL;
+    }
+}
+
+static uint32_t paged_resident(const WmMemory* mem)
+{
+    uint32_t bytes = mem->block ? mem->block_frames << WM_FRAME_LOG2 : 0u;
+    for (uint32_t i = 0; i < mem->frame_count; ++i)
+        if (frame_here(mem->frames[i]) && !frame_in_block(mem, i))
+            bytes += WM_FRAME;
+    return bytes;
+}
+
+/* memory.grow with paging: a block of the pool or the pager's, or paged; old, delta, pages and size as wm_memory_grow has them. */
+static uint32_t paged_grow(WmMemory* mem, uint32_t old, uint32_t delta, uint32_t pages, wm_size size)
+{
+    if (mem->data && in_pool(mem->data))
+    {
+        /* A block of the pool grows in place, into free frames right after it, if the pager lets it. */
+        uint32_t have = mem->frame_count, more = frames_for(size) - have;
+        uint32_t first = pool_slot(mem->data) + have;
+        int room = mem->pager->block && mem->pager->block(mem->pager->context, more) && first + more <= g_pool_frames;
+        for (uint32_t i = 0; room && i < more; ++i)
+            room = !g_pool_owner[first + i].memory;
+        if (room)
+        {
+            if (!reserve_frames(mem, have + more))
+                return WM_NONE;
+            for (uint32_t i = 0; i < more; ++i)
+            {
+                g_pool_owner[first + i].memory = mem;
+                g_pool_owner[first + i].index = have + i;
+            }
+            if (more)
+                memset(pool_frame(first), 0, (size_t)more << WM_FRAME_LOG2);
+            g_resident += more;
+            mem->pages = pages;
+            return old;
+        }
+        /* No room after it: the block goes to storage and the memory grows paged. */
+        if (wm_memory_block_out(mem))
+            return WM_NONE;
+    }
+    if (mem->data)
+    {
+        uint8_t* data = NULL;
+        /* A block with a pager grows in one block only if the pager lets the new frames stay in RAM too. */
+        uint32_t more = mem->pager ? frames_for(size) - mem->frame_count : 0u;
+        if (!mem->pager || (mem->pager->block && mem->pager->block(mem->pager->context, more)))
+            data = (uint8_t*)wm_realloc(mem->data, block_bytes(mem->pager != NULL, size) + 1u);
+        if (data)
+        {
+            mem->data = data;
+            if (more)
+            {
+                if (!reserve_frames(mem, mem->frame_count + more))
+                    return WM_NONE;
+                g_resident += more;
+            }
+            memset(data + ((wm_size)old << mem->page_log2), 0, (size_t)((wm_size)delta << mem->page_log2));
+            mem->pages = pages;
+            return old;
+        }
+        /*
+         * No room to grow in one block: the memory goes on paged. With a
+         * pager its block goes to storage first, without one the block
+         * keeps its frames.
+         */
+        if (mem->pager ? wm_memory_block_out(mem) != NULL
+                       : !make_paged(mem, frames_for((wm_size)old << mem->page_log2)) || !take_pager(mem))
+            return WM_NONE;
+    }
+    {
+        uint32_t first = frames_for((wm_size)old << mem->page_log2);
+        uint32_t count = frames_for(size);
+        /* With a pager reserved now, made when touched; without, the new frames made now, or memory.grow fails. */
+        if (mem->pager ? !reserve_frames(mem, count) : !grow_frames(mem, count) || !make_frames(mem, first, count))
+            return WM_NONE;
+    }
+    mem->pages = pages;
+    return old;
+}
+
+static WmResult paged_pointer(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out)
+{
+    if (length)
+    {
+        uint32_t first = address >> WM_FRAME_LOG2;
+        uint32_t last = (address + length - 1u) >> WM_FRAME_LOG2;
+        if (first == last)
+        {
+            uint8_t* frame = wm_memory_frame(memory, first, 1);
+            if (!frame)
+                return g_frame_error ? g_frame_error : E_MEMORY;
+            *out = frame + (address & (WM_FRAME - 1u));
+        }
+        else if (memory->block && last < memory->block_frames)
+            *out = memory->block + address;
+    }
+    return NULL;
+}
+
+static WmResult paged_read(WmMemory* memory, uint32_t address, uint8_t* to, uint32_t length)
+{
+    while (length)
+    {
+        uint32_t at = address & (WM_FRAME - 1u);
+        uint32_t n = WM_FRAME - at < length ? WM_FRAME - at : length;
+        int untouched;
+        const uint8_t* frame = frame_to_read(memory, address >> WM_FRAME_LOG2, &untouched);
+        if (frame)
+            memcpy(to, frame + at, n);
+        else if (untouched)
+            memset(to, 0, n);
+        else
+            return g_frame_error ? g_frame_error : E_MEMORY;
+        to += n, address += n, length -= n;
+    }
+    return NULL;
+}
+
+static WmResult paged_write(WmMemory* memory, uint32_t address, const uint8_t* from, uint32_t length)
+{
+    while (length)
+    {
+        uint32_t at = address & (WM_FRAME - 1u);
+        uint32_t n = WM_FRAME - at < length ? WM_FRAME - at : length;
+        uint8_t* frame = wm_memory_frame(memory, address >> WM_FRAME_LOG2, 1);
+        if (!frame)
+            return g_frame_error ? g_frame_error : E_MEMORY;
+        memcpy(frame + at, from, n);
+        from += n, address += n, length -= n;
+    }
+    return NULL;
+}
+
+static WmResult paged_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length)
+{
+    while (length)
+    {
+        uint32_t at = address & (WM_FRAME - 1u);
+        uint32_t n = WM_FRAME - at < length ? WM_FRAME - at : length;
+        uint32_t index = address >> WM_FRAME_LOG2;
+        /* Zeros on an untouched frame need no frame. */
+        if (value || memory->frames[index])
+        {
+            uint8_t* frame = wm_memory_frame(memory, index, 1);
+            if (!frame)
+                return g_frame_error ? g_frame_error : E_MEMORY;
+            memset(frame + at, value, n);
+        }
+        address += n, length -= n;
+    }
+    return NULL;
+}
+
+/*
+ * Paging (decision 30): only wm_paging_add, a pager and a frame pool name
+ * these, so a host that adds none of them links none of it, and every
+ * memory is one block from the heap.
+ */
+static const WmPaging g_paging = {paged_make, paged_release, paged_grow,  paged_resident, paged_pointer,
+                                  paged_read, paged_write,   paged_fill,  wm_memory_byte, paged_pin};
+const WmPaging* wm_paging = WM_MEMORY_ALWAYS_PAGED ? &g_paging : NULL;
+
+WmResult wm_paging_add(void)
+{
+    wm_paging = &g_paging;
+    return NULL;
+}
+
 #else
 
+WmResult wm_paging_add(void) { return WM_ERR_UNSUPPORTED("unsupported: built without paging (WM_FRAME_SIZE 0)"); }
 void wm_set_pager(const WmPager* pager) { (void)pager; }
 void wm_set_frame_pool(uint8_t* memory, uint32_t frames) { (void)memory, (void)frames; }
 uint32_t wm_pager_resident(void) { return 0; }
@@ -1472,22 +1594,10 @@ WmResult wm_memory_pointer(WmMemory* memory, uint32_t address, uint32_t length, 
         return NULL;
     }
 #if WM_HAS_MMU
-    if (length)
-    {
-        uint32_t first = address >> WM_FRAME_LOG2;
-        uint32_t last = (address + length - 1u) >> WM_FRAME_LOG2;
-        if (first == last)
-        {
-            uint8_t* frame = wm_memory_frame(memory, first, 1);
-            if (!frame)
-                return g_frame_error ? g_frame_error : E_MEMORY;
-            *out = frame + (address & (WM_FRAME - 1u));
-        }
-        else if (memory->block && last < memory->block_frames)
-            *out = memory->block + address;
-    }
-#endif
+    return wm_paging->pointer(memory, address, length, out);
+#else
     return NULL;
+#endif
 }
 
 WmResult wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t length)
@@ -1504,22 +1614,10 @@ WmResult wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t 
         return NULL;
     }
 #if WM_HAS_MMU
-    while (length)
-    {
-        uint32_t at = address & (WM_FRAME - 1u);
-        uint32_t n = WM_FRAME - at < length ? WM_FRAME - at : length;
-        int untouched;
-        const uint8_t* frame = frame_to_read(memory, address >> WM_FRAME_LOG2, &untouched);
-        if (frame)
-            memcpy(to, frame + at, n);
-        else if (untouched)
-            memset(to, 0, n);
-        else
-            return g_frame_error ? g_frame_error : E_MEMORY;
-        to += n, address += n, length -= n;
-    }
-#endif
+    return wm_paging->read(memory, address, to, length);
+#else
     return NULL;
+#endif
 }
 
 WmResult wm_memory_write(WmMemory* memory, uint32_t address, const void* data, uint32_t length)
@@ -1536,18 +1634,10 @@ WmResult wm_memory_write(WmMemory* memory, uint32_t address, const void* data, u
         return NULL;
     }
 #if WM_HAS_MMU
-    while (length)
-    {
-        uint32_t at = address & (WM_FRAME - 1u);
-        uint32_t n = WM_FRAME - at < length ? WM_FRAME - at : length;
-        uint8_t* frame = wm_memory_frame(memory, address >> WM_FRAME_LOG2, 1);
-        if (!frame)
-            return g_frame_error ? g_frame_error : E_MEMORY;
-        memcpy(frame + at, from, n);
-        from += n, address += n, length -= n;
-    }
-#endif
+    return wm_paging->write(memory, address, from, length);
+#else
     return NULL;
+#endif
 }
 
 WmResult wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length)
@@ -1561,23 +1651,10 @@ WmResult wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint3
         return NULL;
     }
 #if WM_HAS_MMU
-    while (length)
-    {
-        uint32_t at = address & (WM_FRAME - 1u);
-        uint32_t n = WM_FRAME - at < length ? WM_FRAME - at : length;
-        uint32_t index = address >> WM_FRAME_LOG2;
-        /* Zeros on an untouched frame need no frame. */
-        if (value || memory->frames[index])
-        {
-            uint8_t* frame = wm_memory_frame(memory, index, 1);
-            if (!frame)
-                return g_frame_error ? g_frame_error : E_MEMORY;
-            memset(frame + at, value, n);
-        }
-        address += n, length -= n;
-    }
-#endif
+    return wm_paging->fill(memory, address, value, length);
+#else
     return NULL;
+#endif
 }
 
 WmResult wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length)

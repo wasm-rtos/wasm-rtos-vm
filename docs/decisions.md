@@ -2545,3 +2545,148 @@ function at each slice (a tenth of a slice, docs/experiments.md).
   the boards' checks, without this either (their programs' records are
   in a code image, or their tasks mostly sleep); the kernel's
   `task_swap` on a computer, its heap held exactly, is what shows it.
+
+## 29. The register loop is there once a host adds it
+
+**Decided and built (2026-12-02).** The project's rule for its parts (as
+wasm-rtos decision 20): no build option chooses a part; a host adds what
+it uses by a call, and a build carries only that.
+
+### Problem
+
+`WM_PREDECODE` built the register loop (decision 16), its translation and
+the code cache (decision 3) into every engine where labels can be values,
+and every module whose first instance had the memory ran on it. On a
+Cortex-M4 a host that only runs programs was 105.5 KB of flash, 37.4 KB of
+it the loop (17.8), the translator (14.4), the cache (3.5) and what they
+use: a board with little flash, or a host that wants the smallest engine
+over speed, had to rebuild with `WM_PREDECODE=0`, one more build of the
+engine per board.
+
+The choice was already made at run time, per module: a module runs
+predecoded only when `wm_module_predecode` worked for it before its first
+instance (`WM_RUNS_FAST`); otherwise its functions run in place, and every
+path into the loop is behind that test. What kept the loop in every build
+was only that those paths named its functions.
+
+### Decision
+
+- **`wm_fast_add()`** sets `wm_fast`, a table of the loop's functions the
+  rest of the engine calls: the module's predecoding, the loop itself, a
+  function's records and side table, the places of its map, a snapshot's
+  position, the handlers, a module leaving the cache, a function's records
+  given up for room, and a page fault of the loop. Only `wm_fast_add`
+  names the table: a host that does not call it links none of them.
+- **Settled before the first instance**: `wm_module_predecode` asks the
+  table when there is one; without it the module runs in place for good
+  (`wm_module_predecoded`: "the register loop is not added"), so a module
+  never changes how it runs while an instance of it runs. Added later, the
+  loop serves modules instantiated after.
+- **Every other path is behind `WM_RUNS_FAST`**, true only for a module
+  the table predecoded: they call through `wm_fast` with no test of it.
+  The memory paths that ask the cache for room (`wm_code_drop_one`) and a
+  code image's mapping test it: without the loop there is no cache, and a
+  code image is refused.
+- `WM_PREDECODE` stays, as the subsets of the language do: whether the
+  engine can have the loop at all (labels as values, RAM: not on AVR,
+  where `wm_fast_add` answers unsupported).
+- The loop itself is the same code: only its entries from the loop in
+  place, at a segment's boundary, a call or a return, are through a
+  pointer.
+
+### Why
+
+- Flash only for what a host uses, with one build: a host chooses speed
+  by a call, the same `.wasm` runs either way, and snapshots move between
+  the two (positions are the module's instructions, decision 13).
+- The test was already there: no new state, no new path.
+
+### Instead
+
+- **A pointer per call site, or weak symbols**: weak symbols depend on the
+  compiler and linker; one table is one place to read.
+- **The loop's results handled behind the table too** (`wm_execute`'s
+  handling of what the loop returned, and running part of a function of
+  the loop in place): 2.3 KB more off a host without the loop, for a
+  rework of `wm_execute`. Not now.
+
+### Built
+
+- Cortex-M4, -O2, a host that only runs programs: 105.5 to 70.6 KB of
+  flash without `wm_fast_add` (68.0 with `WM_PREDECODE=0`); with it 105.9
+  (the table and the calls through it).
+- Speed with the loop the same (CoreMark on a Mac: 3258 before, 3290
+  after, three runs each, within their spread). Without it, in place:
+  CoreMark 834 against 868 built with `WM_PREDECODE=0` (three runs each,
+  about 4%, near the spread of a Mac's clock); the check for running part
+  of a function of the loop, taken out on a copy, changed nothing (817).
+- Every test and tool of the engine adds it in `main`, so they run as
+  before.
+
+## 30. Paging is there once a host adds it
+
+**Decided and built (2026-12-02).** The user chose this of three ways
+(the others: the kernel adds paging always, or `WM_FRAME_SIZE` stays the
+only switch): «вариант 1, делай».
+
+### Problem
+
+With `WM_FRAME_SIZE` not 0 every engine had paging: a memory the heap had
+no block for was made in frames anywhere in it, a pager could move frames
+to storage, a pool could hold them. On a Cortex-M4 a host that only runs
+programs, without the register loop (decision 29), was 70.6 KB of flash,
+7.3 KB of it paging; 63.4 KB with `WM_FRAME_SIZE=0`, under the 64 KiB of
+the smallest boards' flash, but one more build of the engine.
+
+Paging is not only for swap: on a heap cut up into pieces (an ESP32's) it
+is what lets a memory larger than the largest free block be made at all.
+A host without it gets a memory in one block or none.
+
+### Decision
+
+- **`wm_paging_add()`** sets `wm_paging`, the table of the memory
+  functions' paged halves: making a memory (one block without a pager, if
+  the heap has one, else frames), freeing it, growing it, its bytes in
+  RAM, a pointer into it, reading, writing and filling it, a byte of it,
+  and pinning its frames. Each memory function does its one-block part
+  itself and calls the table for the rest; only `wm_paging_add` names the
+  table.
+- **A pager and a frame pool add it** (`wm_set_pager`, `wm_set_frame_pool`):
+  they mean frames. The kernel's page store sets both, so a kernel host
+  that adds a store has paging with no call of its own.
+- **Without it**: a memory is one block, as with `WM_FRAME_SIZE=0`; no
+  memory is ever paged, so every path the table serves (taken only for a
+  paged memory, or one with a pager's marks) is never taken. Added later,
+  memories made before stay blocks until they grow, then may be paged.
+  It is never taken away.
+- `WM_FRAME_SIZE` stays: the frame size, and 0 for an engine that cannot
+  have paging (AVR), where `wm_paging_add` answers unsupported.
+- The loops are the same: an access to a paged memory was already off
+  their fast path (the TLB in the register loop, the memory functions in
+  the loop in place).
+
+### Why
+
+- Flash only for what a host uses, one build, the same `.wasm`: with
+  neither the register loop nor paging the kernel's smallest host is
+  64.9 KB, under 64 KiB.
+- The test was there: a memory is paged or it is not (`data`).
+
+### Instead
+
+- **The kernel adds paging in `os_init`**: no change for any host, and no
+  flash saved for kernel hosts; only a host of the engine alone would win.
+- **The rest out too**: the loop in place's paged accesses, the TLB the
+  runtime points to (196 bytes of RAM) and the strings: 1.5 KB more for a
+  rework of the loops' access paths. Not now.
+
+### Built
+
+- Cortex-M4, -O2, a host that only runs programs, no register loop: 70.6
+  to 64.9 KB of flash (63.4 with `WM_FRAME_SIZE=0`).
+- Speed the same with both added (CoreMark on a Mac, three runs each:
+  3233 before, 3244 after).
+- Every test and tool of the engine, and every kernel test, adds it with
+  the register loop, so they run as before; a spec run adds neither. Of
+  the kernel's tests without it only `guest_buffer_frames` failed: its heap
+  has no block for the program's memory, which is the case paging is for.

@@ -871,11 +871,11 @@ static WmResult code_or_alone(WmRuntime* rt, WmFunc* func)
     WmResult result;
     if (func->code->records || rt->makes_code)
     {
-        result = wm_code_load(func);
+        result = wm_fast->load(func);
         if (!result || strncmp(result, "exhaustion", 10) != 0)
             return result;
     }
-    if ((result = wm_reg_side(func->instance->module, func->code, &tail)))
+    if ((result = wm_fast->side(func->instance->module, func->code, &tail)))
         return result;
     return wm_code_alone;
 }

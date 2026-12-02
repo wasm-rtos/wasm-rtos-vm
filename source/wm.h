@@ -97,6 +97,16 @@ uint32_t wm_module_code_bytes(const WmModule* module);
  * interpreter too large for them (as UBSan makes it). Worth a warning.
  */
 WmResult wm_module_predecoded(const WmModule* module);
+/*
+ * The register loop (decision 29): a module whose first instance comes
+ * after this call runs predecoded, two to three times faster than in place,
+ * for RAM for its records (the code cache below). A host that never calls
+ * it carries none of the loop, its translation or the cache (Cortex-M4:
+ * about 37 KB of flash) and runs every module in place. Called at start,
+ * before modules are instantiated; it stays. Unsupported where the engine
+ * cannot have it (WM_PREDECODE 0, as on AVR).
+ */
+WmResult wm_fast_add(void);
 
 /*
  * The code cache: a predecoded function's records are made when it is first
@@ -326,6 +336,16 @@ WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint
 void wm_memory_free(WmMemory* memory);
 uint32_t wm_memory_grow(WmMemory* memory, uint32_t delta);
 /*
+ * Paging (decision 30): with it a memory the heap has no block for is made
+ * or grows in frames anywhere in the heap, so it never needs a large free
+ * block, and a pager can move frames to storage (below). A host that never
+ * calls it, wm_set_pager or wm_set_frame_pool carries none of it (Cortex-M4:
+ * about 7 KB of flash) and every memory is one block, or is not made. It
+ * stays once added. Unsupported where it is not built (WM_FRAME_SIZE 0, as
+ * on AVR).
+ */
+WmResult wm_paging_add(void);
+/*
  * The memory's bytes in one block, and its size; NULL when it is paged (the
  * heap had no block that large), and then wm_memory_read and
  * wm_memory_write reach it. For reading: a host that writes a memory with
@@ -411,12 +431,12 @@ typedef struct WmPager
      */
     int (*block)(void* context, uint32_t frames);
 } WmPager;
-/* The pager memories made from now on use; NULL: none, memories stay in RAM. */
+/* The pager memories made from now on use, adding paging; NULL: none, memories stay in RAM. */
 void wm_set_pager(const WmPager* pager);
 /*
  * The region frames of memories with a pager come from: frames of
  * wm_frame_size() bytes each, as many as the host keeps in RAM for them
- * (NULL: frames from the heap). Set it with the pager, before memories are
+ * (NULL: frames from the heap); it adds paging. Set it with the pager, before memories are
  * made. Frames then never cut up the heap, and a memory in one block is its
  * frames in a row in the pool: the engine moves frames, between calls, to
  * make room for a block (not those of a memory a call in progress uses, nor

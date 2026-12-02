@@ -56,6 +56,8 @@ static WmResult run(WmRuntime* rt, WmFunc* f, uint32_t arg, uint32_t slice, uint
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     static const uint8_t i32[] = {WM_I32};
     FILE* file = fopen("test/fuel.wasm", "rb");
     static uint8_t bytes[4096];

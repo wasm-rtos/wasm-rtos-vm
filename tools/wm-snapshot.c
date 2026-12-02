@@ -87,6 +87,8 @@ static void link_stubs(WmInstance* inst, WmFunc** stubs);
 
 int main(int argc, char** argv)
 {
+    wm_fast_add();
+    wm_paging_add();
     uint32_t size;
     uint8_t* bytes;
     WmModule* m;

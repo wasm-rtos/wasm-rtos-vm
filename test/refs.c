@@ -76,6 +76,8 @@ static uint32_t load(WmModule* module)
 
 int main(int argc, char** argv)
 {
+    wm_fast_add();
+    wm_paging_add();
     static uint8_t bytes[4096];
     static uint8_t image[sizeof(g_image)];
     FILE* f = fopen(argc > 1 ? argv[1] : "test/refs.wasm", "rb");

@@ -100,6 +100,8 @@ static void drop_all(void)
 
 int main(void)
 {
+    wm_fast_add();
+    wm_paging_add();
     size_t before;
     int ok;
     wm_set_code_allocator(code_alloc);

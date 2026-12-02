@@ -18,12 +18,16 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
 - **Portable snapshots.** A stopped program is saved by its position in the
   module, not by host addresses: it continues in another build, on another
   chip, with other pointer sizes (`wm_snapshot_write`, `wm_snapshot_read`).
-- **Memory larger than RAM.** A software MMU pages programs' memory in
+- **Memory larger than RAM.** With paging added (`wm_paging_add()`, or a
+  pager; without it, about 6 KB less flash on a Cortex-M4 and every memory
+  in one block), a software MMU pages programs' memory in
   frames (4 KiB by default) and a pager of the host's moves them to an SD
   card, SPI RAM, FRAM or flash and back, in the background if it can. A
   program sees nothing but time.
-- **Code as a cache.** A function is decoded for the fast loop at its first
-  call, and the decoded form is dropped again when memory runs short, so
+- **Code as a cache.** With the fast loop added (`wm_fast_add()` at start;
+  a host that does not call it carries none of it, about 37 KB of flash on
+  a Cortex-M4, and runs every module in place), a function is decoded for
+  it at its first call, and the decoded form is dropped again when memory runs short, so
   only the code that runs takes RAM, and a board too small for all of it
   still runs fast. Written once to flash or PSRAM as a code image, the
   decoded code runs from there with no RAM at all (CoreMark 3% slower on
@@ -75,9 +79,9 @@ Defaults are chosen per processor; set any of them with `-D`.
 | `WM_HAS_VALIDATION` | 1 | check modules as the standard requires; 0 trusts them (smaller, faster to load) |
 | `WM_HAS_TRACE` | 1 (0 on AVR) | after a trap, the functions it was in, with names (`wm_trace`) |
 | `WM_HAS_ALLOCATOR` | 1 (0 on AVR) | allocations through `wm_set_allocator` |
-| `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop: 2–3 times faster than in place, costs RAM for decoded code |
+| `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop can be added (`wm_fast_add`): 2–3 times faster than in place, costs RAM for decoded code; linked only when added |
 | `WM_STACK_START` | 512 (0 on AVR) | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
-| `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536; 0: memory always in one block, no paging built in |
+| `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536, when paging is added (`wm_paging_add`, linked only then); 0: memory always in one block, no paging built in |
 | `WM_TERSE_ERRORS` | 0 (1 on AVR) | errors keep only their kind (`"trap:"`), saving RAM for strings |
 | `WM_IRAM` | off | ESP32: the interpreter loop in IRAM (see [docs/internals.md](docs/internals.md#esp32)) |
 | `WM_MAX_PAGES` | 65536 (65535 with 32-bit pointers) | a memory grows no further than this many 64 KiB pages |

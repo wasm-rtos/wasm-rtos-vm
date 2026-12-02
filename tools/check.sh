@@ -45,6 +45,11 @@ job <<'EOF'
 cc -std=gnu99 -O2 source/*.c test/predecoded.c -lm -o $B/predecoded || exit 1
 $B/predecoded >/dev/null && echo "predecoded:    ok (-O2)" || { echo "predecoded:    FAIL $($B/predecoded)"; fail=1; }
 EOF
+job <<'EOF'
+# A host that adds neither the register loop nor paging (decisions 29, 30): in place, memories in one block.
+cc -std=gnu99 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_BARE=1 source/*.c tools/wm-spec.c -lm -o $B/wm-spec-bare || exit 1
+python3 tools/spec.py $B/wm-spec-bare "$SPEC" >/dev/null && echo "spec (no loop, no paging): ok" || { echo "spec (no loop, no paging): FAIL"; fail=1; }
+EOF
 # UBSan makes the interpreter too large to predecode, so the runs above go
 # through the code in place; these, with ASan only, run the predecoded loop.
 job <<'EOF'
