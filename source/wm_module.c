@@ -343,33 +343,34 @@ static uint32_t read_func_index(Loader* l, Reader* r)
 
 /*
  * A constant expression of one value of type expected: constants,
- * ref.null, ref.func and global.get of an immutable import.
+ * ref.null, ref.func, global.get of an immutable import, and i32 and i64
+ * add, sub and mul over them (extended constant expressions, Wasm 3.0).
  */
 static const uint8_t* read_const(Loader* l, Reader* r, uint8_t expected)
 {
     WmModule* m = l->m;
     const uint8_t* start = r->p;
-    uint8_t type = UNKNOWN;
-    uint8_t count = 0;
 #if !WM_HAS_VALIDATION
-    /* Trusted: one instruction and its end. */
-    switch (read_u8(r))
+    /* Trusted: its instructions skipped to the end. */
+    for (uint8_t op; !r->error && (op = read_u8(r)) != WM_OP_END;)
     {
-        case WM_OP_F32_CONST: skip(r, 4u); break;
-        case WM_OP_F64_CONST: skip(r, 8u); break;
-        case WM_OP_REF_NULL: read_u8(r); break;
-        default: read_leb(r, 64u, 1);
+        if (op == WM_OP_F32_CONST || op == WM_OP_F64_CONST)
+            skip(r, op == WM_OP_F32_CONST ? 4u : 8u);
+        else if (op == WM_OP_REF_NULL)
+            read_u8(r);
+        else if (op < WM_OP_I32_ADD)
+            read_leb(r, 64u, 1);
     }
-    read_u8(r);
-    (void)m, (void)type, (void)count, (void)expected;
+    (void)m, (void)expected;
     return start;
-#endif
+#else
+    uint8_t stack[WM_CONST_DEPTH];
+    uint32_t depth = 0;
     for (;;)
     {
-        uint8_t op = read_u8(r);
+        uint8_t op = read_u8(r), type = UNKNOWN;
         if (r->error || op == WM_OP_END)
             break;
-        ++count;
         switch (op)
         {
             case WM_OP_I32_CONST: read_leb(r, 32u, 1); type = WM_I32; break;
@@ -389,12 +390,27 @@ static const uint8_t* read_const(Loader* l, Reader* r, uint8_t expected)
                     type = m->globals[global].type;
                 break;
             }
+            case WM_OP_I32_ADD: case WM_OP_I32_SUB: case WM_OP_I32_MUL:
+            case WM_OP_I64_ADD: case WM_OP_I64_SUB: case WM_OP_I64_MUL:
+                /* Two operands of the operation's type, one result of it. */
+                type = op < WM_OP_I64_ADD ? WM_I32 : WM_I64;
+                if (depth < 2u || stack[depth - 1u] != type || stack[depth - 2u] != type)
+                    fail(r, E_MISMATCH);
+                depth -= 2u;
+                break;
             default: fail(r, WM_ERR_INVALID("invalid: constant expression required"));
         }
+        if (r->error)
+            break;
+        if (depth == WM_CONST_DEPTH)
+            fail(r, WM_ERR_UNSUPPORTED("unsupported: constant expression too deep"));
+        else
+            stack[depth++] = type;
     }
-    if (count != 1u || type != expected)
+    if (!r->error && (depth != 1u || stack[0] != expected))
         fail(r, E_MISMATCH);
     return start;
+#endif
 }
 
 /* The numeric instructions' types (wm_internal.h, WM_NUM_*), from their lines in wm_defs.def. */

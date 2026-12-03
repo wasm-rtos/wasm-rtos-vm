@@ -8,6 +8,7 @@
 # printed in this file's order as they finish.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# The spec suite's JSON, with extended-const-{global,data,elem}.json beside it (decision 32; as CI makes them).
 export SPEC="${SPEC:-$HOME/wasm-rtos/third-party/spec-2.0/json}"
 # Undefined behavior stops a sanitized build's run, so it fails its check.
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"

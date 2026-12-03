@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Extended constant expressions** (decision 32, Wasm 3.0): `i32.add`,
+  `i32.sub`, `i32.mul` and their i64 forms in a global's initial value and
+  a segment's offset, which position-independent code uses
+  (`__memory_base` plus an offset; the WASI SDK's `libc.so`). The
+  proposal's official tests run with the 2.0 suite.
 - **Whoever keeps code images is told of every module** (decision 31):
   `wm_set_code_images` sets calls for each module `wm_module_load` loads
   and `wm_module_free` frees, whoever loads it, so a loader's libraries get

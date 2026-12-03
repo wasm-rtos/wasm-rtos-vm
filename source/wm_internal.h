@@ -77,6 +77,11 @@ static inline int wm_out_of_bounds(uint32_t start, uint32_t count, wm_size size)
 #define WM_HAS_VALIDATION 1
 #endif
 
+/* Values a constant expression may hold at once (extended constant expressions); a deeper one is refused. */
+#ifndef WM_CONST_DEPTH
+#define WM_CONST_DEPTH 8u
+#endif
+
 /*
  * What must hold (WM_ASSERT): checked in the test builds (WM_CHECKS=1) and
  * known to the static analyzer; nothing in the others, so it costs a chip
