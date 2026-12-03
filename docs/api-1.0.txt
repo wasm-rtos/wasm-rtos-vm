@@ -31,6 +31,7 @@ WmSnapshotWrite
 WmStore
 WmStoreGrowing
 WmTable
+WmTraceFrame
 wm_allocate
 wm_call
 wm_call_depth

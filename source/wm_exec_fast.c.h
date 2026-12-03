@@ -360,12 +360,13 @@ r_return:
     }
     fp = frame->fp;
     code = frame->code;
-    /* Back from another instance: its memory and bytes again; within one they stayed. */
-    if (frame->inst != inst)
-    {
-        inst = frame->inst;
-        REFRESH();
-    }
+    /*
+     * The caller's instance loaded again whether it changed or not: a test
+     * here cost every record an instruction on x86 (the compiler stopped
+     * giving each its own dispatch), more than the loads it saves.
+     */
+    inst = frame->inst;
+    REFRESH();
     /* The caller's segment after the call. */
     ENTER((const WmCell*)(const void*)frame->pc);
 }
