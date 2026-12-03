@@ -2773,12 +2773,14 @@ program with the C library loaded, on any loader.
 
 ### Decision
 
-- **Loading** checks a constant expression as the standard does: a stack
-  of types, at most `WM_CONST_DEPTH` (8) values at once; each operation
-  takes two of its type and leaves one; the expression leaves exactly one
-  of the type expected. `global.get` still reads only immutable imported
-  globals, as in 2.0 (the extended constant expressions do not change
-  that). A deeper expression is refused as unsupported.
+- **Loading** checks a constant expression by a count of values: each
+  operation takes two values of its type and leaves one of it, and the
+  expression leaves one of the type expected, so in a valid expression
+  every value and every operation is of that type. Each is checked so,
+  the count never goes below two for an operation, ends at one, and is at
+  most `WM_CONST_DEPTH` (8): a deeper expression is refused as
+  unsupported. `global.get` still reads only immutable imported globals,
+  as in 2.0 (the extended constant expressions do not change that).
 - **Instantiating** computes it on a stack of values: 64 bits, or 32 where
   the build has neither i64 nor f64 (`WM_TINY`); i32 results wrapped to 32
   bits.
@@ -2791,8 +2793,10 @@ program with the C library loaded, on any loader.
 - It is the standard (Wasm 3.0), and what compilers emit for
   position-independent code: without it, `dylink.0` works only for
   modules built without a C library.
-- The stack is the way the standard defines it; a depth of 8 covers what
-  compilers emit (two) and the official tests (three).
+- Values are computed on a stack, as the standard defines them; checking
+  needs only their count, since one type runs through the whole
+  expression. A depth of 8 covers what compilers emit (two) and the
+  official tests (three).
 
 ### Instead
 
@@ -2803,9 +2807,10 @@ program with the C library loaded, on any loader.
 
 ### Costs
 
-- AVR (`tools/avr-size.sh`): the whole standard 36060 to 37006 bytes of
-  flash (64-bit arithmetic is long on an 8-bit chip); `WM_TINY` 29028 to
-  29288. RAM unchanged. Cortex-M4 at -O2: 308 bytes.
+- AVR (`tools/avr-size.sh`): the whole standard 36060 to 36964 bytes of
+  flash, 2.5% (64-bit arithmetic is long on an 8-bit chip; the pull
+  request carries `slower-ok`, decision 12); `WM_TINY`, the Uno's, 29028
+  to 29288. RAM unchanged. Cortex-M4 at -O2: 320 bytes.
 - Instantiating: 8 values on the C stack while an expression is computed.
 
 ### Checks
