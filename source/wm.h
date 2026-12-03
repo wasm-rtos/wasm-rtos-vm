@@ -283,7 +283,8 @@ WmResult wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule*
                                      WmResolver resolver, void* context);
 WmResult wm_instance_start(WmInstance* instance, WmRuntime* runtime);
 void wm_instance_free(WmInstance* instance);
-WmResult wm_instance_export(const WmInstance* instance, const char* name, uint32_t length, WmExtern* out);
+/* A function export's object is made the first time it is asked for (decision 33): "exhaustion" short of heap. */
+WmResult wm_instance_export(WmInstance* instance, const char* name, uint32_t length, WmExtern* out);
 /*
  * Bind a function import the resolver left unresolved (index in the
  * function index space) to a host function or a function of another
@@ -596,14 +597,20 @@ WmResult wm_yield(WmRuntime* runtime);
  */
 WmResult wm_trap(WmRuntime* runtime, WmResult trap);
 
+/* A function a trace names: its module, and its index in the module's function index space. */
+typedef struct WmTraceFrame
+{
+    const WmModule* module;
+    uint32_t index;
+} WmTraceFrame;
 /*
  * After a call ends in a trap: the functions it was in, innermost first.
  * Returns how many there are and writes the first max of them to out; kept
  * until the runtime's next call. Always 0 without WM_HAS_TRACE.
  */
-uint32_t wm_trace(const WmRuntime* runtime, WmFunc** out, uint32_t max);
-/* A function's name in its module's name section, length bytes, not terminated; NULL if it has none. */
-const char* wm_func_name(const WmFunc* func, uint32_t* length);
+uint32_t wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);
+/* The name of function index of module in its name section, length bytes, not terminated; NULL if it has none. */
+const char* wm_func_name(const WmModule* module, uint32_t index, uint32_t* length);
 
 extern const char wm_fuel_exhausted[];
 extern const char wm_yielded[];

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A call within an instance needs no object of the function** (decision
+  33): a function has an object in its instance only once it is a value
+  (a table's element, `ref.func`, an export, the start function), made
+  then and given again; a call within the instance takes the callee's code
+  from the module, and the loops load an instance's bytes and memory again
+  only when a call or return moves to another. An instance takes 24 bytes
+  less on a Cortex-M4 (14 on AVR) for each function that is never a value:
+  a program of 133 functions about 2.6 KB, a C library linked dynamically
+  (1284 functions) about 29 KB in each program. CoreMark in place +13% on
+  a computer, predecoded the same. `wm_trace` gives a module and an index
+  (`WmTraceFrame`), `wm_func_name` takes them; `wm_instance_export` takes
+  the instance unqualified. A snapshot read short of heap while its frames
+  are checked now says "exhaustion" instead of "does not fit".
+
 - **Extended constant expressions** (decision 32, Wasm 3.0): `i32.add`,
   `i32.sub`, `i32.mul` and their i64 forms in a global's initial value and
   a segment's offset, which position-independent code uses

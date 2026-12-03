@@ -328,6 +328,8 @@ WM_REC(BR_UNLESS, br_unless)
 WM_REC(BR_TABLE, br_table)
 WM_REC(RETURN, return)
 WM_REC(CALL, call)
+/* A call within the instance (decision 33): the callee's index among the module's own functions. */
+WM_REC(CALL_OWN, call_own)
 WM_REC(CALL_INDIRECT, call_indirect)
 WM_REC(SELECT1, select1)
 WM_REC(SELECT, select)

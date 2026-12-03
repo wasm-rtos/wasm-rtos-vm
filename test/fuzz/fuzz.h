@@ -233,7 +233,7 @@ static inline void fuzz_free(WmInstance* inst, FuzzImports* imports)
 }
 
 /* The exported function at export index e, or NULL. */
-static inline WmFunc* fuzz_export_func(const WmInstance* inst, uint32_t e)
+static inline WmFunc* fuzz_export_func(WmInstance* inst, uint32_t e)
 {
     const WmExport* x = &inst->module->exports[e];
     WmExtern ext;

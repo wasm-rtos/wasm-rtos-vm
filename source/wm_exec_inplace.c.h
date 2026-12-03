@@ -41,7 +41,7 @@
         TRAP(E);                                                                                               \
     } while (0)
 
-WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
+WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst, int resume)
 {
 #if WM_PROFILE
     profile_start();
@@ -62,7 +62,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
     WmResult result = NULL;
 #endif
 #if WM_PREDECODE
-    if (WM_RUNS_FAST((resume ? rt->saved.func : func)->instance->module))
+    if (WM_RUNS_FAST((resume ? rt->saved.inst : start_inst)->module))
     {
 #if !WM_PREDECODE
         WmResult result = NULL;
@@ -78,8 +78,8 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
          */
         if (resume && rt->saved.inplace == 2u)
         {
-            WmFunc* f = rt->saved.func;
-            if (rt->makes_code && !wm_fast->load(f) && !wm_fast->side(f->instance->module, f->code, &tail))
+            WmModule* m = rt->saved.inst->module;
+            if (rt->makes_code && !wm_fast->load(m, rt->saved.code) && !wm_fast->side(m, rt->saved.code, &tail))
             {
                 rt->saved.inplace = 1;
                 mixed = 1;
@@ -88,7 +88,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
         }
         if (resume && rt->saved.inplace)
         {
-            if ((result = wm_fast->side(rt->saved.func->instance->module, rt->saved.func->code, &tail)))
+            if ((result = wm_fast->side(rt->saved.inst->module, rt->saved.code, &tail)))
                 return result;
             mixed = 1;
             goto in_place;
@@ -99,12 +99,14 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
             result = wm_stack_stop;
         else
         {
-            result = resume ? NULL : code_or_alone(rt, func);
+            result = resume ? NULL : code_or_alone(rt, start_code, start_inst);
             if (result == wm_code_alone)
                 goto in_place;
             if (result)
-                return rt->nesting == 1u && !strncmp(result, "exhaustion", 10) ? wait_at_start(rt, func) : result;
-            result = wm_fast->run(rt, func, resume);
+                return rt->nesting == 1u && !strncmp(result, "exhaustion", 10)
+                           ? wait_at_start(rt, start_code, start_inst)
+                           : result;
+            result = wm_fast->run(rt, start_code, start_inst, resume);
         }
 #if WM_PREDECODE
     fast_checked:
@@ -138,11 +140,11 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
             }
             else if (result == wm_code_stop)
             {
-                if ((result = code_or_alone(rt, rt->saved.func)) == wm_code_alone)
+                if ((result = code_or_alone(rt, rt->saved.code, rt->saved.inst)) == wm_code_alone)
                 {
                     /* Its frame is made, locals zeroed: it runs in place by itself, from its start. */
-                    rt->saved.pc = rt->saved.func->code->body;
-                    rt->saved.st = rt->saved.func->code->tail->side;
+                    rt->saved.pc = rt->saved.code->body;
+                    rt->saved.st = rt->saved.code->tail->side;
                     rt->saved.inplace = 2;
                     mixed = 0;
                     resume = 1;
@@ -155,19 +157,20 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
                 {
                     rt->suspended = 0;
 #if WM_HAS_TRACE
-                    rt->trap_func = rt->saved.func;
+                    rt->trap_code = rt->saved.code;
+                    rt->trap_inst = rt->saved.inst;
                     rt->trap_depth = rt->depth;
 #endif
                     return result;
                 }
-                rt->saved.pc = (const uint8_t*)(const void*)rt->saved.func->code->records;
+                rt->saved.pc = (const uint8_t*)(const void*)rt->saved.code->records;
             }
 #if WM_PREDECODE
             else if (result == wm_fuel_short)
             {
                 /* Stopped at a segment's SEG, its frame the stack machine's: the loop in place counts what fuel is left. */
-                WmModule* m = rt->saved.func->instance->module;
-                WmCode* c = rt->saved.func->code;
+                WmModule* m = rt->saved.inst->module;
+                WmCode* c = rt->saved.code;
                 WmPlace e;
                 if (rt->fuel == 0)
                     return wm_fuel_exhausted;
@@ -201,7 +204,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
 #endif
             else
                 return result;
-            result = wm_fast->run(rt, func, 1);
+            result = wm_fast->run(rt, NULL, NULL, 1);
         }
     }
 #endif
@@ -209,7 +212,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmFunc* func, int resume)
 in_place:;
 #endif
     uint32_t entry_depth = rt->depth;
-    const WmCode* code;
+    WmCode* code;
     WmInstance* inst;
     const uint8_t* bytes;
     const uint8_t* pc;
@@ -221,6 +224,9 @@ in_place:;
     uint8_t* mem;
     wm_size mem_size;
     WmFunc* callee;
+    /* The function a call goes into: its code, in its instance. */
+    WmCode* callee_code;
+    WmInstance* callee_inst;
     WmResult trap = NULL;
     WmResult stop;
     /*
@@ -242,8 +248,6 @@ in_place:;
 #define REFRESH()                                                                                              \
     do                                                                                                         \
     {                                                                                                          \
-        code = func->code;                                                                                     \
-        inst = func->instance;                                                                                 \
         bytes = inst->module->bytes;                                                                           \
         side = INPLACE_SIDE;                                                                                   \
         mem = inst->memory ? inst->memory->data : NULL;                                                        \
@@ -257,7 +261,8 @@ in_place:;
     {
         const WmSuspended* saved = &rt->saved;
         entry_depth = saved->entry_depth;
-        func = saved->func;
+        code = saved->code;
+        inst = saved->inst;
         pc = saved->pc;
         st = saved->st;
         fp = saved->fp;
@@ -267,8 +272,10 @@ in_place:;
     }
     else
     {
+        code = start_code;
+        inst = start_inst;
         fp = rt->sp;
-        sp = fp + func->param_slots;
+        sp = fp + code->param_slots;
         REFRESH();
         pc = code->body;
         st = side + SIDE_BASE;
@@ -307,7 +314,8 @@ in_place:;
                     fuel = WM_NONE - 1u;
                 }
                 rt->saved.entry_depth = entry_depth;
-                rt->saved.func = func;
+                rt->saved.code = code;
+                rt->saved.inst = inst;
                 rt->saved.pc = (const uint8_t*)(const void*)(code->records + e->cell);
                 rt->saved.st = NULL;
                 rt->saved.fp = fp;
@@ -316,7 +324,7 @@ in_place:;
                 if (fuel_on)
                     rt->fuel = fuel;
                 rt->suspended = 1;
-                result = wm_fast->run(rt, func, 1);
+                result = wm_fast->run(rt, NULL, NULL, 1);
                 goto fast_checked;
             }
         }
@@ -452,7 +460,7 @@ in_place:;
             if (!mem && inst->memory)
             {
                 /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
-                rt->caller = func;
+                rt->caller = code, rt->caller_inst = inst;
                 {
                     uint32_t* moved = paged_access(inst->memory, WM_OP_I32_LOAD, offset, sp, &trap);
                     if (__builtin_expect(!moved, 0))
@@ -480,7 +488,7 @@ in_place:;
             if (!mem && inst->memory)
             {
                 /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
-                rt->caller = func;
+                rt->caller = code, rt->caller_inst = inst;
                 {
                     uint32_t* moved = paged_access(inst->memory, WM_OP_I32_STORE, offset, sp, &trap);
                     if (__builtin_expect(!moved, 0))
@@ -538,7 +546,7 @@ in_place:;
                 FALLTHROUGH;
             CASE(WM_OP_RETURN)
             {
-                uint32_t n = func->result_slots;
+                uint32_t n = code->result_slots;
                 WmFrame* frame;
                 copy_slots(fp, sp - n, n);
                 sp = fp + n;
@@ -550,11 +558,12 @@ in_place:;
                 }
                 frame = &rt->frames[--rt->depth];
 #if WM_PREDECODE
-                if (!frame->st && WM_RUNS_FAST(frame->func->instance->module))
+                if (!frame->st && WM_RUNS_FAST(frame->inst->module))
                 {
                     /* Back to a caller of the register loop (decision 21): its records stayed, pinned on the stack. */
                     rt->saved.entry_depth = entry_depth;
-                    rt->saved.func = frame->func;
+                    rt->saved.code = frame->code;
+                    rt->saved.inst = frame->inst;
                     rt->saved.pc = frame->pc;
                     rt->saved.st = NULL;
                     rt->saved.fp = frame->fp;
@@ -563,19 +572,38 @@ in_place:;
                     if (fuel_on)
                         rt->fuel = fuel;
                     rt->suspended = 1;
-                    func = frame->func;
-                    result = wm_fast->run(rt, func, 1);
+                    result = wm_fast->run(rt, NULL, NULL, 1);
                     goto fast_checked;
                 }
 #endif
                 pc = frame->pc;
                 st = frame->st;
                 fp = frame->fp;
-                func = frame->func;
-                REFRESH();
+                code = frame->code;
+                /* Back from another instance: its memory and bytes again; within one they stayed. */
+                if (frame->inst != inst)
+                {
+                    inst = frame->inst;
+                    REFRESH();
+                }
+                else
+                    side = INPLACE_SIDE;
                 NEXT;
             }
-            CASE(WM_OP_CALL) callee = inst->funcs[wm_leb_u32(&pc)]; goto call;
+            CASE(WM_OP_CALL)
+            {
+                uint32_t index = wm_leb_u32(&pc);
+                const WmModule* m = inst->module;
+                /* Within the instance: its code, and no object (decision 33). */
+                if (index >= m->func_imports)
+                {
+                    callee_code = m->codes + (index - m->func_imports);
+                    callee_inst = inst;
+                    goto call_code;
+                }
+                callee = inst->funcs[index];
+                goto call;
+            }
             CASE(WM_OP_CALL_INDIRECT)
             {
                 const WmType* type = WM_TYPE(inst->module, wm_leb_u32(&pc));
@@ -707,7 +735,7 @@ in_place:;
                     wm_leb_u32(&pc);
                     offset = wm_leb_u32(&pc);
                     /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
-                    rt->caller = func;
+                    rt->caller = code, rt->caller_inst = inst;
                     {
                         uint32_t* moved = paged_access(inst->memory, op, offset, sp, &trap);
                         if (__builtin_expect(!moved, 0))
@@ -757,7 +785,7 @@ in_place:;
             CASE(WM_OP_MEMORY_GROW)
                 ++pc;
 #if WM_TRACKS_CALLERS
-                rt->caller = func;
+                rt->caller = code, rt->caller_inst = inst;
 #endif
                 sp[-1] = wm_memory_grow(inst->memory, sp[-1]);
                 REFRESH();
@@ -782,7 +810,16 @@ in_place:;
 #if WM_HAS_REF_TYPES
             CASE(WM_OP_REF_NULL)
             CASE(WM_OP_REF_FUNC)
-                put_ref(sp, op == WM_OP_REF_NULL ? (++pc, (uintptr_t)0) : (uintptr_t)inst->funcs[wm_leb_u32(&pc)]);
+                if (op == WM_OP_REF_NULL)
+                    ++pc, put_ref(sp, 0);
+                else
+                {
+                    /* Its object, made the first time it is a value (decision 33). */
+                    WmFunc* f = wm_instance_func(inst, wm_leb_u32(&pc));
+                    if (!f)
+                        TRAP(E_MEMORY);
+                    put_ref(sp, (uintptr_t)f);
+                }
                 sp += WM_REF_SLOTS;
                 NEXT;
             CASE(WM_OP_REF_IS_NULL)
@@ -804,7 +841,7 @@ in_place:;
                 }
 #endif
 #if WM_TRACKS_CALLERS
-                rt->caller = func;
+                rt->caller = code, rt->caller_inst = inst;
 #endif
                 if (!(sp = misc(inst, sub, &pc, sp, &trap)))
                     TRAP(trap);
@@ -828,60 +865,11 @@ in_place:;
     call:
         if (callee->code)
         {
-            /* The frames have one more than max_frames: a call past them grows them below. */
-            WmFrame* frame = &rt->frames[rt->depth++];
-            frame->pc = pc;
-            frame->st = st;
-            frame->fp = fp;
-            frame->func = func;
-            /* Into another instance: its memory may change too (wm_memory_clean). */
-            if (callee->instance != func->instance)
-                WM_MEMORY_CHANGES(callee->instance->memory);
-            func = callee;
-            REFRESH();
-            fp = sp - func->param_slots;
-#if WM_PREDECODE
-            if (WM_RUNS_FAST(inst->module))
-            {
-                /*
-                 * A call from a function running in place by itself (decision
-                 * 21): the callee runs on its records when it has them, or
-                 * where making them is safe, outside this loop, it gets them
-                 * or runs in place too (code_or_alone).
-                 */
-                NEED_ROOM(sp + code->local_slots + code->max_stack);
-                zero_slots(sp, code->local_slots);
-                rt->saved.entry_depth = entry_depth;
-                rt->saved.func = func;
-                rt->saved.st = NULL;
-                rt->saved.fp = fp;
-                rt->saved.sp = sp + code->local_slots;
-                rt->saved.inplace = 0;
-                if (fuel_on)
-                    rt->fuel = fuel;
-                rt->suspended = 1;
-                if (code->records)
-                {
-                    func->code->used = 1;
-                    rt->saved.pc = (const uint8_t*)(const void*)code->records;
-                    result = wm_fast->run(rt, func, 1);
-                }
-                else
-                {
-                    rt->saved.pc = NULL;
-                    result = wm_code_stop;
-                }
-                goto fast_checked;
-            }
-#endif
-            pc = code->body;
-            st = side + SIDE_BASE;
-        enter:
-            NEED_ROOM(sp + code->local_slots + code->max_stack);
-            zero_slots(sp, code->local_slots);
-            sp += code->local_slots;
+            callee_code = callee->code;
+            callee_inst = callee->instance;
+            goto call_code;
         }
-        else if (callee->host)
+        if (callee->host)
         {
             uint32_t* args = sp - callee->param_slots;
             uint32_t room = callee->param_slots > callee->result_slots ? callee->param_slots : callee->result_slots;
@@ -895,7 +883,7 @@ in_place:;
             TRACE_CLEAR();
             rt->host_trap = NULL;
 #if WM_TRACKS_CALLERS
-            rt->caller = func;
+            rt->caller = code, rt->caller_inst = inst;
 #endif
             if ((trap = callee->host(rt, callee->user, args, inst->memory)) || (trap = rt->host_trap))
                 TRAP_AFTER_HOST(trap);
@@ -914,10 +902,75 @@ in_place:;
             TRAP(WM_ERR_TRAP("trap: unlinked import"));
         continue;
 
+    call_code:
+        {
+            /* The frames have one more than max_frames: a call past them grows them below. */
+            WmFrame* frame = &rt->frames[rt->depth++];
+            frame->pc = pc;
+            frame->st = st;
+            frame->fp = fp;
+            frame->code = code;
+            frame->inst = inst;
+            code = callee_code;
+            /* Into another instance: its memory may change too (wm_memory_clean); within one, only its side table. */
+            if (callee_inst != inst)
+            {
+                WM_MEMORY_CHANGES(callee_inst->memory);
+                inst = callee_inst;
+                REFRESH();
+            }
+            else
+                side = INPLACE_SIDE;
+            fp = sp - code->param_slots;
+#if WM_PREDECODE
+            if (WM_RUNS_FAST(inst->module))
+            {
+                /*
+                 * A call from a function running in place by itself (decision
+                 * 21): the callee runs on its records when it has them, or
+                 * where making them is safe, outside this loop, it gets them
+                 * or runs in place too (code_or_alone).
+                 */
+                NEED_ROOM(sp + code->local_slots + code->max_stack);
+                zero_slots(sp, code->local_slots);
+                rt->saved.entry_depth = entry_depth;
+                rt->saved.code = code;
+                rt->saved.inst = inst;
+                rt->saved.st = NULL;
+                rt->saved.fp = fp;
+                rt->saved.sp = sp + code->local_slots;
+                rt->saved.inplace = 0;
+                if (fuel_on)
+                    rt->fuel = fuel;
+                rt->suspended = 1;
+                if (code->records)
+                {
+                    code->used = 1;
+                    rt->saved.pc = (const uint8_t*)(const void*)code->records;
+                    result = wm_fast->run(rt, NULL, NULL, 1);
+                }
+                else
+                {
+                    rt->saved.pc = NULL;
+                    result = wm_code_stop;
+                }
+                goto fast_checked;
+            }
+#endif
+            pc = code->body;
+            st = side + SIDE_BASE;
+        enter:
+            NEED_ROOM(sp + code->local_slots + code->max_stack);
+            zero_slots(sp, code->local_slots);
+            sp += code->local_slots;
+        }
+        continue;
+
     suspend:
         /* Everything the loop needs to go on lies in plain data. */
         rt->saved.entry_depth = entry_depth;
-        rt->saved.func = func;
+        rt->saved.code = code;
+        rt->saved.inst = inst;
         rt->saved.pc = pc;
         rt->saved.st = st;
         rt->saved.fp = fp;

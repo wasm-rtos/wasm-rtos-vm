@@ -989,13 +989,13 @@ static int memory_in_use(const WmMemory* memory)
     {
         if (!rt->nesting)
             continue;
-        if (rt->caller && rt->caller->instance && rt->caller->instance->memory == memory)
+        if (rt->caller && rt->caller_inst->memory == memory)
             return 1;
         for (const WmNest* n = rt->nest; n; n = n->up)
-            if (n->caller && n->caller->instance && n->caller->instance->memory == memory)
+            if (n->caller && n->caller_inst->memory == memory)
                 return 1;
         for (uint32_t i = 0; i < rt->depth; ++i)
-            if (rt->frames[i].func && rt->frames[i].func->instance && rt->frames[i].func->instance->memory == memory)
+            if (rt->frames[i].inst && rt->frames[i].inst->memory == memory)
                 return 1;
     }
 #else

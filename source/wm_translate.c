@@ -873,11 +873,18 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, Reg
                 reg_head(o, WM_R_RETURN, top);
                 break;
             case WM_OP_CALL:
+            {
+                uint32_t index = wm_leb_u32(&p);
                 reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
                 reg_flush(o);
-                reg_head(o, WM_R_CALL, wm_leb_u32(&p));
+                /* Within the instance a call needs no object (decision 33): the record names the code. */
+                if (index >= m->func_imports)
+                    reg_head(o, WM_R_CALL_OWN, index - m->func_imports);
+                else
+                    reg_head(o, WM_R_CALL, index);
                 reg_put(o, top);
                 break;
+            }
             case WM_OP_CALL_INDIRECT:
             {
                 uint32_t t = wm_leb_u32(&p);
