@@ -42,7 +42,9 @@ How these work inside: [docs/internals.md](docs/internals.md).
 ## Status
 
 - WebAssembly 2.0 without SIMD: the official test suite (tag `wg-2.0`)
-  passes, 27437 checks, also under AddressSanitizer and UBSan.
+  passes, 27437 checks, also under AddressSanitizer and UBSan. From 3.0:
+  extended constant expressions (their official tests) and custom page
+  sizes.
 - Runs on AVR (Arduino Uno), ARM Cortex-M (STM32F411), ESP32, desktop
   computers and in the browser (Emscripten).
 - Modules read and linked by the host (`wm_module_imports`,
@@ -93,10 +95,10 @@ Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh`; 1 KB is 1000 bytes
 
 | Build | Flash | RAM |
 |---|---|---|
-| WebAssembly 2.0 | 35.9 KB | 188 B |
-| without i64 and reference types | 32.5 KB | 188 B |
-| without validation | 32.3 KB | 188 B |
-| `WM_TINY`: without validation, i64 and reference types | 28.8 KB | 188 B |
+| WebAssembly 2.0, extended constant expressions | 37.0 KB | 190 B |
+| without i64 and reference types | 33.2 KB | 190 B |
+| without validation | 33.1 KB | 190 B |
+| `WM_TINY`: without validation, i64 and reference types | 29.3 KB | 190 B |
 
 ## Examples
 

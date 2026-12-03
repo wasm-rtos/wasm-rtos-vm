@@ -13,41 +13,71 @@ const char wm_error_unsupported[] = "unsupported:";
 #endif
 
 
-/* A constant expression's value; 0 in *out, and an error, for one that is not (a module not validated). */
-static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* out)
+/* A constant expression's values: 32 bits where there are no i64 and no f64 (the stack is the Uno's too). */
+#if WM_HAS_I64 || WM_HAS_FLOAT
+typedef uint64_t WmConst;
+#else
+typedef uint32_t WmConst;
+#endif
+
+/*
+ * A constant expression's value, and where it ends (end may be NULL); 0 in
+ * *out, and an error, for one that is not (a module not validated).
+ */
+static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* out, const uint8_t** end)
 {
     const uint8_t* p = expr;
-    uint64_t value = 0;
+    WmConst stack[WM_CONST_DEPTH];
+    uint32_t depth = 0;
     *out = 0;
     for (;;)
     {
         uint8_t op = WM_RD8(p++);
+        WmConst value = 0;
         switch (op)
         {
-            case WM_OP_END: *out = value; return NULL;
+            case WM_OP_END:
+                if (end)
+                    *end = p;
+                *out = depth ? stack[depth - 1u] : 0;
+                return NULL;
             case WM_OP_I32_CONST: value = (uint32_t)(int32_t)wm_leb_s64(&p); break;
-            case WM_OP_I64_CONST: value = wm_leb_s64(&p); break;
+            case WM_OP_I64_CONST: value = (WmConst)wm_leb_s64(&p); break;
             case WM_OP_F32_CONST:
-            {
-                uint32_t bits = 0;
                 for (uint32_t i = 0; i < 4u; ++i)
-                    bits |= (uint32_t)WM_RD8(p++) << (8u * i);
-                value = bits;
+                    value |= (WmConst)WM_RD8(p++) << (8u * i);
+                break;
+            case WM_OP_F64_CONST:
+                for (uint32_t i = 0; i < 8u; ++i)
+                    value |= (WmConst)WM_RD8(p++) << (8u * i);
+                break;
+            case WM_OP_REF_NULL: ++p; break;
+            case WM_OP_REF_FUNC: value = (uintptr_t)instance->funcs[wm_leb_u32(&p)]; break;
+            case WM_OP_GLOBAL_GET: value = (WmConst)instance->globals[wm_leb_u32(&p)]->value; break;
+            case WM_OP_I32_ADD: case WM_OP_I32_SUB: case WM_OP_I32_MUL:
+            case WM_OP_I64_ADD: case WM_OP_I64_SUB: case WM_OP_I64_MUL:
+            {
+                /* Extended constant expressions: the two values on top, i32 wrapped to 32 bits. */
+                WmConst b;
+                if (depth < 2u)
+                    return WM_ERR_INVALID("invalid: constant expression required");
+                b = stack[--depth];
+                value = stack[--depth];
+                if (op == WM_OP_I32_ADD || op == WM_OP_I64_ADD)
+                    value += b;
+                else if (op == WM_OP_I32_SUB || op == WM_OP_I64_SUB)
+                    value -= b;
+                else
+                    value *= b;
+                if (op < WM_OP_I64_ADD)
+                    value = (uint32_t)value;
                 break;
             }
-            case WM_OP_F64_CONST:
-                value = 0;
-                for (uint32_t i = 0; i < 8u; ++i)
-                    value |= (uint64_t)WM_RD8(p++) << (8u * i);
-                break;
-            case WM_OP_REF_NULL:
-                ++p;
-                value = 0;
-                break;
-            case WM_OP_REF_FUNC: value = (uintptr_t)instance->funcs[wm_leb_u32(&p)]; break;
-            case WM_OP_GLOBAL_GET: value = instance->globals[wm_leb_u32(&p)]->value; break;
             default: return WM_ERR_INVALID("invalid: constant expression required");
         }
+        if (depth == WM_CONST_DEPTH)
+            return WM_ERR_INVALID("invalid: constant expression required");
+        stack[depth++] = value;
     }
 }
 
@@ -163,17 +193,7 @@ static uintptr_t elem_item(WmInstance* inst, const WmElemSegment* s, const uint8
     if (s->expressions)
     {
         uint64_t value = 0;
-        const uint8_t* start = *p;
-        wm_eval_const(inst, start, &value);
-        /* Skip the expression: one instruction and its end. */
-        while (WM_RD8((*p)++) != WM_OP_END)
-        {
-            uint8_t op = WM_RD8(*p - 1);
-            if (op == WM_OP_REF_NULL)
-                ++*p;
-            else
-                wm_leb_u32(p);
-        }
+        wm_eval_const(inst, *p, &value, p);
         return (uintptr_t)value;
     }
     return (uintptr_t)inst->funcs[wm_leb_u32(p)];
@@ -206,7 +226,7 @@ static WmResult initialize(WmInstance* inst, int kept_memory)
         {
             uint64_t offset;
             WmResult result;
-            if ((result = wm_eval_const(inst, s->offset, &offset)) ||
+            if ((result = wm_eval_const(inst, s->offset, &offset, NULL)) ||
                 (result = wm_table_init(inst, i, inst->tables[s->table], (uint32_t)offset, 0, s->count)))
                 return result;
         }
@@ -221,7 +241,7 @@ static WmResult initialize(WmInstance* inst, int kept_memory)
             uint64_t value;
             uint32_t offset;
             WmResult result;
-            if ((result = wm_eval_const(inst, s->offset, &value)))
+            if ((result = wm_eval_const(inst, s->offset, &value, NULL)))
                 return result;
             offset = (uint32_t)value;
             /* No memory for a data segment only in a module not validated. */
@@ -322,7 +342,7 @@ static WmResult instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRun
         g->type = m->globals[i].type;
         g->mutable_ = m->globals[i].mutable_;
         inst->globals[i] = g;
-        if ((result = wm_eval_const(inst, m->globals[i].init, &g->value)))
+        if ((result = wm_eval_const(inst, m->globals[i].init, &g->value, NULL)))
         {
             wm_instance_free(inst);
             return result;

@@ -73,13 +73,15 @@ jobs:
       - name: Check the API
         run: python3 tools/check-api.py
 
-      # The official test suite at tag wg-2.0, turned into JSON and modules by wast2json.
+      # The official test suite at tag wg-2.0, turned into JSON and modules by wast2json; with it, the tests of
+      # extended constant expressions (Wasm 3.0) from their proposal's repository (decision 32).
       - name: Prepare the spec tests
         env:
           WABT_VERSION: "1.0.42"
           WABT_SHA256: 84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131
           SPEC_TAG: wg-2.0
           SPEC_COMMIT: fffc6e12fa454e475455a7b58d3b5dc343980c10
+          EXTENDED_CONST_COMMIT: 8d4f6aa2b00a8e7c0174410028625c6a176db8a1
         run: |
           archive="wabt-${WABT_VERSION}-linux-x64.tar.gz"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/$archive" \
@@ -93,6 +95,12 @@ jobs:
           mkdir -p "$json"
           for wast in "$RUNNER_TEMP"/spec/test/core/*.wast; do
             (cd "$json" && "$RUNNER_TEMP/wabt/bin/wast2json" "$wast" -o "$(basename "$wast" .wast).json")
+          done
+          git clone https://github.com/WebAssembly/extended-const "$RUNNER_TEMP/extended-const"
+          git -C "$RUNNER_TEMP/extended-const" checkout -q "$EXTENDED_CONST_COMMIT"
+          for name in global data elem; do
+            (cd "$json" && "$RUNNER_TEMP/wabt/bin/wast2json" "$RUNNER_TEMP/extended-const/test/core/$name.wast" \
+              -o "extended-const-$name.json")
           done
           echo "SPEC=$json" >> "$GITHUB_ENV"
           ls "$json"/*.json | wc -l
@@ -168,13 +176,15 @@ jobs:
           ln -s "$(command -v clang)" "$RUNNER_TEMP/bin/cc"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      # The official test suite at tag wg-2.0, turned into JSON and modules by wast2json.
+      # The official test suite at tag wg-2.0, turned into JSON and modules by wast2json; with it, the tests of
+      # extended constant expressions (Wasm 3.0) from their proposal's repository (decision 32).
       - name: Prepare the spec tests
         env:
           WABT_VERSION: "1.0.42"
           WABT_SHA256: 84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131
           SPEC_TAG: wg-2.0
           SPEC_COMMIT: fffc6e12fa454e475455a7b58d3b5dc343980c10
+          EXTENDED_CONST_COMMIT: 8d4f6aa2b00a8e7c0174410028625c6a176db8a1
         run: |
           archive="wabt-${WABT_VERSION}-linux-x64.tar.gz"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/$archive" \
@@ -188,6 +198,12 @@ jobs:
           mkdir -p "$json"
           for wast in "$RUNNER_TEMP"/spec/test/core/*.wast; do
             (cd "$json" && "$RUNNER_TEMP/wabt/bin/wast2json" "$wast" -o "$(basename "$wast" .wast).json")
+          done
+          git clone https://github.com/WebAssembly/extended-const "$RUNNER_TEMP/extended-const"
+          git -C "$RUNNER_TEMP/extended-const" checkout -q "$EXTENDED_CONST_COMMIT"
+          for name in global data elem; do
+            (cd "$json" && "$RUNNER_TEMP/wabt/bin/wast2json" "$RUNNER_TEMP/extended-const/test/core/$name.wast" \
+              -o "extended-const-$name.json")
           done
           echo "SPEC=$json" >> "$GITHUB_ENV"
           ls "$json"/*.json | wc -l

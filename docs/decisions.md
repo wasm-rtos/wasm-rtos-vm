@@ -2745,3 +2745,81 @@ any loader after it.
 - The kernel (wasm-rtos decision 11, "Every module"): `code_store` and
   wasm-rtos-dylink's test, where a linked task's library now gets its image
   as the program does.
+
+## 32. Extended constant expressions
+
+**Decided and built (2026-12-03).** Found by running a program built as
+any C program is, with the WASI SDK, as a position-independent
+executable: its C library, `libc.so`, did not load. The user, on the
+order of work: «делай как считаешь правильней».
+
+### Problem
+
+A constant expression (a global's initial value, a data or element
+segment's offset) was one instruction: a constant, `ref.null`,
+`ref.func`, or `global.get` of an imported global. Wasm 3.0 adds the
+extended constant expressions: `i32.add`, `i32.sub`, `i32.mul`,
+`i64.add`, `i64.sub`, `i64.mul` over those. Position-independent code
+uses them: a library's second data segment is placed at
+`__memory_base` plus its offset,
+
+```wat
+(data $.data (i32.add (global.get $__memory_base) (i32.const 202736)) "...")
+```
+
+and the WASI SDK builds its `libc.so` so (`-mextended-const`). The engine
+refused it, "constant expression required": no position-independent
+program with the C library loaded, on any loader.
+
+### Decision
+
+- **Loading** checks a constant expression by a count of values: each
+  operation takes two values of its type and leaves one of it, and the
+  expression leaves one of the type expected, so in a valid expression
+  every value and every operation is of that type. Each is checked so,
+  the count never goes below two for an operation, ends at one, and is at
+  most `WM_CONST_DEPTH` (8): a deeper expression is refused as
+  unsupported. `global.get` still reads only immutable imported globals,
+  as in 2.0 (the extended constant expressions do not change that).
+- **Instantiating** computes it on a stack of values: 64 bits, or 32 where
+  the build has neither i64 nor f64 (`WM_TINY`); i32 results wrapped to 32
+  bits.
+- **Without validation** the expression is skipped to its end, as the
+  single instruction was; an element's expression is skipped by the
+  computing itself, which gives where it ends.
+
+### Why
+
+- It is the standard (Wasm 3.0), and what compilers emit for
+  position-independent code: without it, `dylink.0` works only for
+  modules built without a C library.
+- Values are computed on a stack, as the standard defines them; checking
+  needs only their count, since one type runs through the whole
+  expression. A depth of 8 covers what compilers emit (two) and the
+  official tests (three).
+
+### Instead
+
+- **Only `global.get` plus a constant** (what compilers emit): less code,
+  but not the standard, and the next compiler's form fails again.
+- **A flag** (`WM_HAS_EXTENDED_CONST`): one more build to check, for a few
+  hundred bytes that every position-independent module needs.
+
+### Costs
+
+- AVR (`tools/avr-size.sh`): the whole standard 36060 to 36964 bytes of
+  flash, 2.5% (64-bit arithmetic is long on an 8-bit chip; the pull
+  request carries `slower-ok`, decision 12); `WM_TINY`, the Uno's, 29028
+  to 29288. RAM unchanged. Cortex-M4 at -O2: 320 bytes.
+- Instantiating: 8 values on the C stack while an expression is computed.
+
+### Checks
+
+- The official tests of the proposal (WebAssembly/extended-const,
+  `global`, `data`, `elem`): 287 pass, 79 failed before. CI takes them at
+  a fixed commit beside the 2.0 suite, so every configuration that runs
+  the suite runs them (`extended-const-*.json`).
+- The 2.0 suite: 27437 checks pass, in every configuration of
+  `tools/check.sh`.
+- wasm-rtos-dylink: a library built with `-mextended-const`, and a program
+  with the WASI SDK's `libc.so`, run (its decision 6).
