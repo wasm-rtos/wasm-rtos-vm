@@ -239,6 +239,9 @@ extern const char wm_yielded[];          /* a call stopped: a host function yiel
 
 uint32_t    wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);   /* after a trap: module, index */
 const char* wm_func_name(const WmModule* module, uint32_t index, uint32_t* length);
+uint32_t    wm_frames(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max); /* a suspended call: module, index */
+void        wm_set_profile(const WmProfile* profile);   /* host functions made after it count calls and time */
+int         wm_host_function_counts(const WmFunc* func, uint32_t* calls, uint64_t* time);
 ```
 
 ### Snapshots

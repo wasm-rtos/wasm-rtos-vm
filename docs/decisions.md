@@ -3008,3 +3008,63 @@ imports, 43 in its test). `funcs`, 4 bytes a function, stays.
 | 4 | Snapshots: frames by instance and index, the format unchanged (an old snapshot loads) | `wm_snapshot.c` | done |
 | 5 | Tests of their own: an export asked for twice is one object, a table's element and `ref.func` the same one; the objects an instance makes counted | `test/funcs.c` | done |
 | 6 | Boards: ESP32, Black Pill, speed and the heap of a task; the Uno's size | board tests | to do |
+
+## 34. A host may count its functions' calls
+
+**Decided and built (2026-12-04).** Found running an Arduino display
+library unmodified on an ESP32: a screen fill took seconds, and nothing
+said where. The user: «делай сначала профилировщик».
+
+### Problem
+
+A program that is slow on a board can be slow in its own code, in the
+host functions it calls (the kernel, a driver, the board's port), or in
+how often it calls them. The engine counted none of it on a board:
+`WM_PROFILE` is a desktop build that counts records for tuning the loops,
+and fuel counts instructions per task, not where they go.
+
+### Decision
+
+- **Counted host functions**: `wm_set_profile(&profile)`, with the
+  host's clock (`now`, in its own units: processor cycles). Host functions
+  made after it are made counted: their block starts with the host's
+  function and user, the profile and two counts, and the function's object
+  calls through one more function that reads the clock before and after.
+  `wm_host_function_counts(func, &calls, &time)` reads them. Time in wasm
+  that a host function calls back into counts as its own.
+- **The loops are not touched**: a counted function is one call deeper;
+  nothing is tested per instruction or per call. A host that never calls
+  `wm_set_profile` links none of it (as decision 29's register loop).
+  `wm_set_profile(NULL)` stops counting the functions made next; those
+  made counted stay so, and are freed as such.
+- **Where a suspended call stands**: `wm_frames(runtime, out, max)`, the
+  functions it is in, innermost first, as `wm_trace` gives a trap's
+  (`WmTraceFrame`, decision 33): a host samples where programs spend their
+  instructions by reading it when a slice ends.
+
+### Why
+
+- Measured on the board, not guessed: the kernel's profile (wasm-rtos
+  decision 22) on an ESP32 drawing to an ST7735 found 74.5 us in each
+  call of the bus and a third of the program's time in the Arduino core's
+  own `SPIClass::device()`, which no guess had named.
+- Zero cost where it is not wanted, as every part added by a call.
+
+### Instead
+
+- **A test per host call in both loops** (a counter when a profile is
+  set): every program pays a branch at every host call.
+- **The host wraps its functions itself**: three makers (the kernel's
+  tables, the devices', WASI's) would each need it, and the vm's own
+  WASI could not.
+- **Sampling only**: says where wasm is, not how long a host function
+  takes or how often it is called.
+
+### Checks
+
+- `test/profile.c` (both loops, AddressSanitizer): a function made before
+  the profile counts nothing, one made under it counts 1000 calls of 10
+  units each; a call stopped by fuel stands in `inner` called from `run`,
+  named from the name section, and nowhere once it ends; a counted and a
+  plain function freed after the profile went. Broken on purpose (calls
+  not counted): it fails.

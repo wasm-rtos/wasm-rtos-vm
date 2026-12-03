@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A host may count its functions' calls** (decision 34): host functions
+  made after `wm_set_profile` count their calls and the time in them on the
+  host's clock (`wm_host_function_counts`); `wm_frames` names the functions
+  a suspended call stands in, for sampling where programs spend their
+  instructions. The loops are not touched, and a host that never profiles
+  links none of it.
+
 - **A call within an instance needs no object of the function** (decision
   33): a function has an object in its instance only once it is a value
   (a table's element, `ref.func`, an export, the start function), made
