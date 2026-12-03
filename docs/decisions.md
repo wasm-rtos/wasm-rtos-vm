@@ -2823,3 +2823,183 @@ program with the C library loaded, on any loader.
   `tools/check.sh`.
 - wasm-rtos-dylink: a library built with `-mextended-const`, and a program
   with the WASI SDK's `libc.so`, run (its decision 6).
+
+## 33. A call within an instance needs no object of the function
+
+**Decided and built (2026-12-03), boards not yet run.** Found measuring WASI as a .wasm
+module (wasm-rtos decision 21): what an instance costs is mostly an
+object for each of its functions. The user: «да делай замер и бумагу».
+
+### Problem
+
+An instance makes a `WmFunc` for every function of its module
+(`make_own_funcs`, `own_funcs`): its instance, code, type, slots, 24
+bytes on a Cortex-M4, and a pointer to it in `funcs`, 4 more. Every
+call goes through it (`callee = inst->funcs[index]`), and a frame keeps
+the caller's (`WmFrame.func`), from which a return gets its instance
+and code back, as snapshots and traces do.
+
+Most of these objects are never used as objects. A call within an
+instance only needs the callee's code and slots, which are its module's,
+and the instance it is already in. An object is needed only where a
+function leaves its instance: an export, a table element, `ref.func`.
+Measured on a copy with a flag set at each call (2026-12-03):
+
+| Module | Functions | Called in its test | Exported | In tables | Objects now, a Cortex-M4 |
+|---|---|---|---|---|---|
+| `arduino_core` (wasm-rtos-tests) | 133 | 87 | 1 | 23 | 3192 B |
+| `arduino_neopixel` | 109 | 66 | 1 | 17 | 2616 B |
+| `fs_tar_read` | 94 | 64 | 1 | 5 | 2256 B |
+| `fs_readdir` | 86 | 51 | 1 | 4 | 2064 B |
+| `proc_spawn_argv` | 63 | 30 | 1 | 4 | 1512 B |
+| `task_output` | 57 | 28 | 1 | 4 | 1368 B |
+| wasi-sdk `libc.so` (dylink) | 1284 | 43 | 1188 | 33 | 30816 B |
+
+Each instance pays it: every task, every process of a program (the
+module is shared, the objects are not), every library in every program
+that links it (wasm-rtos-dylink), and again after each swap.
+
+### Decision
+
+**A function has an object in an instance only where it leaves it.**
+
+- **A call to a function of the same instance** takes what it needs
+  from the module: its code (`m->codes`), its slots (in `WmCode`, next
+  to its locals'), and stays in the instance it is in. In the register
+  loop the predecoded record says it already (a call of an own function
+  is a record of its own, chosen when predecoded): no work at run time.
+  In place, the index says it (`index >= m->func_imports`), one
+  comparison.
+- **A call to an import** goes through `inst->funcs[index]` as now: a
+  host function, or another instance's object, whose instance the call
+  moves into.
+- **Objects made the first time a function is a value**
+  (`wm_instance_func`): an element of a table (an active segment when
+  the instance is made, `table.init`), `ref.func`, a global's initial
+  value, an export asked for (`wm_instance_export`), the start function.
+  It is kept in `funcs` and given again: a function is one value however
+  it was reached, as WebAssembly says of a function instance. Short of
+  heap the instruction traps ("exhaustion"), as `table.grow` may.
+- **A frame keeps the caller's instance and code** (`WmFrame.inst`,
+  `WmFrame.code`) instead of its function object: a return takes them
+  back with two loads instead of three, and the call writes the
+  instance, one store more. What the loops load of an instance (its
+  bytes, its memory and size) is loaded again only when a call or a
+  return moves to another one: within an instance it stays. So do a suspended call (`saved`), a host
+  function's caller and a trap's place. A frame is 4 bytes larger on a
+  Cortex-M4: a task starts with about 32 (`WM_STACK_START`), 128 bytes.
+- **Snapshots** number functions across the group as now, an index in
+  its instance: a frame's number is its instance's base plus its index,
+  from its code (`code - m->codes`). A frame running another instance's
+  code through an import was numbered by that import before; now by
+  the function in its own instance, which the group holds. The format
+  does not change: a snapshot written before loads after (an import's
+  number gives its target's code and instance).
+- **Code images** written before are refused (the build's tag counts
+  the records and their handlers) and written again.
+- **`wm_trace`** gives an instance and an index (`WmTraceFrame`) instead
+  of function objects, and `wm_func_name` names a module's function by
+  its index. The kernel's trace (`os.c`) changes with it. The engine has
+  no release yet: the old form goes.
+
+What it saves, a Cortex-M4, each instance: 24 bytes for each function
+that does not leave it. The table's programs: `arduino_core` 3192 to
+576 bytes, `task_output` 1368 to 120; `libc.so` in each program that
+links it 30816 to under 2 KB (its table's 33, the exports the program
+imports, 43 in its test). `funcs`, 4 bytes a function, stays.
+
+### Why
+
+- **RAM where it is shortest, for everything**: a task, a process, a
+  library and a module of services all pay it, and a library the most:
+  with objects only where functions leave, a large library (a C library,
+  graphics) costs a program what it uses of it.
+- **No work in the hot loop**: the register loop decides when it
+  predecodes; in place, one comparison more.
+- **The engines that compile WebAssembly do the same**: a call within a
+  module passes the instance along, and an object for a function is made
+  only when it is referenced (it is in a table, exported).
+
+### Instead
+
+- **Objects made at the first call**: a check for a missing object on
+  every call in both loops, an allocation inside the loop, and it saves
+  only what is never called (`arduino_core` 46 functions of 133, here
+  all but 24).
+- **One object per function for the whole module, shared by its
+  instances**: saves only where a module has several instances; a
+  frame must keep the instance anyway.
+- **As now**: a program of 50 to 130 functions pays 1.2 to 3.2 KB of
+  objects in each task, a C library linked dynamically 30 KB in each
+  program.
+
+### Built
+
+- `WmCode` keeps its type's slots; the running function is its code and
+  instance everywhere a `WmFunc` stood for it: frames, a suspended call,
+  a host function's caller, a trap, the code cache's pins, the memory's
+  users. `wm_instance_func` makes an object the first time a function is
+  a value; `own_funcs` goes, an instance keeps only its imports' stubs.
+- The register loop: a record of its own for a call within the
+  instance (`R_CALL_OWN`, the index among the module's own functions).
+  The loop in place: `call` compares the index with the imports.
+- `wm_trace` gives `WmTraceFrame` (module, index), `wm_func_name` takes
+  them; `wm_instance_export` takes the instance unqualified, as it may
+  make the export's object. The kernel's trace (`os.c`) changes with it.
+- Found on the way, there before: a snapshot read short of heap where
+  its frames are checked (`walk`) said "does not fit" instead of
+  "exhaustion", so a task coming back from swap ended instead of waiting
+  (the kernel's `task_swap`, its limits moved by this change).
+
+### Checks
+
+- `tools/check.sh`, all of it: the spec suite (27724 passed), every
+  build of it (predecoded, in place, swapped, paged, code moved, images,
+  32-bit, as on chips), snapshots between builds, linking and kept
+  memories under AddressSanitizer, the fuzz finds; the kernel's tests
+  with its trace changed, 92 plain, 92 paged, 90 sanitized.
+  wasm-rtos-dylink's test, 94 (89 with UBSan).
+- An instance, measured on a computer (64-bit, the program's memory
+  aside): `arduino_core` 6064 bytes less, `fs_tar_read` 4880,
+  `task_output` 2880; a module of 48 functions (WASI as a .wasm,
+  wasm-rtos decision 21) 3360 to 800.
+- Speed on a computer, best of several: fib(35) in place 132 to 127 ms,
+  predecoded 133 to 124; through `call_indirect` the same. CoreMark in
+  place 815 and 812 to 925 and 927 (+13%: the instance's loads stay
+  where they were), predecoded 3565 to 3572.
+- Flash: AVR, the Uno's build (`WM_TINY`) 29288 to 29858 bytes (+570:
+  the objects made when needed, errors carried out of segments), the
+  full build 36964 to about 37230. A Uno program saves 14 bytes of RAM a
+  function (`WmFunc` on AVR) that is never a value.
+- `test/funcs.c` (in `check.sh`, both loops, AddressSanitizer): an
+  export asked for twice is one object and nothing is made the second
+  time, a table's element and `ref.func` of it the same object, `ref.func`
+  of a function never a value makes one once, a call within the
+  instance; every byte back. Broken on purpose (objects not kept): four
+  of its eight checks fail.
+- ESP32 (esp32dev), the kernel's board checks, the same board, code
+  images in the store as at main (the first run after a build writes
+  them again: its heap and queue numbers are those of code still in
+  RAM): 27 of 27 both, nothing leaked. CoreMark 22.87 to 22.96, fib(24)
+  168 to 156 ms, 500 round trips through queues 33 ms both; 23 programs
+  at once took 215512 bytes of heap, now 208276 (315 bytes less each); a
+  task swapped out frees 15260 bytes, 15524 before. Built first with the
+  instance compared at every call in the register loop: CoreMark 22.46;
+  a call within the instance now goes straight in.
+- Black Pill (STM32F411, the engine's heap of 104 KiB), main then this,
+  the same board: 25 of 25 both, nothing leaked. CoreMark 10.91 to
+  10.97, fib(24) 319 to 291 ms, 500 round trips 70 ms both; 12 programs
+  at once where 11 fitted (8655 bytes of heap each, 8933 before); a task
+  swapped out frees 15280 bytes, 15544 before.
+- The Uno: its build measured (above), the board not run.
+
+### Steps
+
+| # | What | Where | Status |
+|---|---|---|---|
+| 1 | The paper (this), the measurements | docs | done |
+| 2 | Frames with instance and code, calls of own functions from the module, objects where functions leave; spec tests, snapshots, speed on the Mac | source | done |
+| 3 | `wm_trace`, `wm_func_name`; the kernel's trace | `wm_instance.c`, wasm-rtos `os.c` | done |
+| 4 | Snapshots: frames by instance and index, the format unchanged (an old snapshot loads) | `wm_snapshot.c` | done |
+| 5 | Tests of their own: an export asked for twice is one object, a table's element and `ref.func` the same one; the objects an instance makes counted | `test/funcs.c` | done |
+| 6 | Boards: ESP32, Black Pill, speed and the heap of a task; the Uno's size | board tests | to do |

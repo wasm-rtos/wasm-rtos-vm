@@ -550,6 +550,9 @@ typedef struct WmCode
     };
     /* At most 0x7FFF: a longer function is not predecoded. */
     uint16_t record_cells;
+    /* Its type's, here as every call needs them (decision 33): a call within an instance has no WmFunc. */
+    uint16_t param_slots;
+    uint16_t result_slots;
     /* For the code cache's CLOCK: called since the hand last passed; pinned (a count): on a call stack, or being made. */
     uint8_t used;
     uint8_t pinned;
@@ -912,10 +915,14 @@ struct WmInstance
     /* Its store: its memory, made or kept, is the store's. */
     WmOwned owned;
     WmModule* module;
+    /*
+     * Each function's object: an import's (a host's, another instance's, or
+     * its stub); an own function's only once it is a value (decision 33:
+     * wm_instance_func), NULL before. A call within the instance needs none.
+     */
     WmFunc** funcs;
-    /* The module's own functions, then a stub for each function import nothing was linked to. */
-    WmFunc* own_funcs;
-    uint32_t own_func_count;
+    /* A stub for each function import nothing was linked to. */
+    WmFunc* stubs;
     WmGlobal** globals;
     WmGlobal* own_globals;
     WmTable** tables;
@@ -926,18 +933,21 @@ struct WmInstance
     uint8_t started;
 };
 
+/* A caller's frame: where it goes on, and the function it runs, its code in an instance (decision 33). */
 typedef struct WmFrame
 {
     const uint8_t* pc;
     const WmSide* st;
     uint32_t* fp;
-    WmFunc* func;
+    WmCode* code;
+    WmInstance* inst;
 } WmFrame;
 
 /* A host function's caller, kept while the host calls back in (wm_call), so the code cache leaves its records. */
 typedef struct WmNest
 {
-    WmFunc* caller;
+    WmCode* caller;
+    WmInstance* caller_inst;
     struct WmNest* up;
 } WmNest;
 
@@ -947,7 +957,9 @@ typedef struct WmSuspended
     WmFunc* entry;
     uint32_t* base;
     uint32_t entry_depth;
-    WmFunc* func;
+    /* The function it stopped in: its code, in its instance. */
+    WmCode* code;
+    WmInstance* inst;
     const uint8_t* pc;
     const WmSide* st;
     uint32_t* fp;
@@ -1004,12 +1016,14 @@ struct WmRuntime
      * memory.grow, init, copy or fill, which may make frames); the callers
      * of outer ones, while calls nest.
      */
-    WmFunc* caller;
+    WmCode* caller;
+    WmInstance* caller_inst;
     WmNest* nest;
 #endif
 #if WM_HAS_TRACE
     /* Where the last trap was: its function, with frames[0..trap_depth) the calls it was in. */
-    WmFunc* trap_func;
+    WmCode* trap_code;
+    WmInstance* trap_inst;
     uint32_t trap_depth;
 #endif
 };
@@ -1043,7 +1057,7 @@ void wm_fast_predecode(WmModule* module);
  * except for functions on a call stack. Making room happens only outside
  * the fast loop, where every running function is known.
  */
-WmResult wm_code_load(WmFunc* func);
+WmResult wm_code_load(WmModule* m, WmCode* code);
 WmResult wm_code_make(WmModule* module, WmCode* code, const WmSide* side);
 WmResult wm_code_side(const WmModule* module, uint32_t index, WmSide** out);
 #if WM_PREDECODE
@@ -1082,8 +1096,8 @@ extern const char wm_fuel_short[];
 typedef struct WmFast
 {
     void (*predecode)(WmModule* module);
-    WmResult (*run)(WmRuntime* rt, WmFunc* func, int resume);
-    WmResult (*load)(WmFunc* func);
+    WmResult (*run)(WmRuntime* rt, WmCode* code, WmInstance* inst, int resume);
+    WmResult (*load)(WmModule* m, WmCode* code);
     WmResult (*side)(WmModule* module, WmCode* code, WmTail** out);
     uint32_t (*sides_before)(const WmModule* module, const WmCode* code, uint32_t offset);
     int (*place_at_cell)(const WmModule* module, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next);
@@ -1156,7 +1170,9 @@ int wm_types_equal(const uint8_t* a, uint32_t a_count, const uint8_t* b, uint32_
 /* Program bytes (read with WM_RD8) against bytes in RAM. */
 int wm_bytes_equal(const uint8_t* program, uint32_t program_count, const uint8_t* ram, uint32_t ram_count);
 int wm_func_has_type(const WmFunc* f, const WmType* t);
-WmResult wm_execute(WmRuntime* runtime, WmFunc* func, int resume);
+WmResult wm_execute(WmRuntime* runtime, WmCode* code, WmInstance* inst, int resume);
+/* The object of function index of inst (decision 33), made the first time it is a value; NULL short of memory. */
+WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
 /*
  * Room for slots of stack and frames calls deep (decision 27): each doubled
  * until it holds them, within its limit. The stack moves, and so do the

@@ -730,15 +730,16 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
 #define TRAP(e)                                                                                                \
     do                                                                                                         \
     {                                                                                                          \
-        rt->trap_func = func;                                                                                  \
+        rt->trap_code = (WmCode*)code;                                                                         \
+        rt->trap_inst = inst;                                                                                  \
         rt->trap_depth = rt->depth;                                                                            \
         return (e);                                                                                            \
     } while (0)
-#define TRACE_CLEAR() (rt->trap_func = NULL)
+#define TRACE_CLEAR() (rt->trap_code = NULL)
 #define TRAP_AFTER_HOST(e)                                                                                     \
     do                                                                                                         \
     {                                                                                                          \
-        if (!rt->trap_func)                                                                                    \
+        if (!rt->trap_code)                                                                                    \
             TRAP(e);                                                                                           \
         return (e);                                                                                            \
     } while (0)
@@ -865,17 +866,17 @@ static void profile_start(void)
  * records found no room after the cache let go what it could. Any other
  * error ends the call.
  */
-static WmResult code_or_alone(WmRuntime* rt, WmFunc* func)
+static WmResult code_or_alone(WmRuntime* rt, WmCode* code, WmInstance* inst)
 {
     WmTail* tail;
     WmResult result;
-    if (func->code->records || rt->makes_code)
+    if (code->records || rt->makes_code)
     {
-        result = wm_fast->load(func);
+        result = wm_fast->load(inst->module, code);
         if (!result || strncmp(result, "exhaustion", 10) != 0)
             return result;
     }
-    if ((result = wm_fast->side(func->instance->module, func->code, &tail)))
+    if ((result = wm_fast->side(inst->module, code, &tail)))
         return result;
     return wm_code_alone;
 }
@@ -892,14 +893,14 @@ static WmResult code_or_alone(WmRuntime* rt, WmFunc* func)
  */
 static WmResult grow_for_call(WmRuntime* rt)
 {
-    const WmFunc* f = rt->saved.func;
-    size_t need = (size_t)(rt->saved.sp - rt->stack) + f->code->max_stack;
-    int short_stack = rt->saved.sp + f->code->max_stack > rt->stack_end;
+    const WmCode* c = rt->saved.code;
+    size_t need = (size_t)(rt->saved.sp - rt->stack) + c->max_stack;
+    int short_stack = rt->saved.sp + c->max_stack > rt->stack_end;
     if (need > rt->stack_limit || rt->depth > rt->frames_limit || (short_stack && rt->nesting > 1u))
         return WM_ERR_EXHAUSTION("exhaustion: call stack exhausted");
     if ((short_stack || rt->depth > rt->max_frames) && wm_stack_room(rt, need, rt->depth))
         return wm_memory_wait;
-    zero_slots(rt->saved.fp + f->param_slots, f->code->local_slots);
+    zero_slots(rt->saved.fp + c->param_slots, c->local_slots);
     return NULL;
 }
 
@@ -908,14 +909,15 @@ static WmResult grow_for_call(WmRuntime* rt)
  * it stays there, as a call the register loop stopped for room, and waits
  * (wm_memory_wait, decision 26); resumed, it is grown for and tries again.
  */
-static WmResult wait_at_start(WmRuntime* rt, WmFunc* f)
+static WmResult wait_at_start(WmRuntime* rt, WmCode* code, WmInstance* inst)
 {
     rt->saved.entry_depth = rt->depth;
-    rt->saved.func = f;
+    rt->saved.code = code;
+    rt->saved.inst = inst;
     rt->saved.pc = NULL;
     rt->saved.st = NULL;
     rt->saved.fp = rt->sp;
-    rt->saved.sp = rt->sp + f->param_slots + f->code->local_slots;
+    rt->saved.sp = rt->sp + code->param_slots + code->local_slots;
     rt->saved.inplace = 0;
     rt->suspended = 1;
     return wm_memory_wait;

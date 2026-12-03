@@ -32,7 +32,7 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
   still runs fast. Written once to flash or PSRAM as a code image, the
   decoded code runs from there with no RAM at all (CoreMark 3% slower on
   an ESP32), and RAM holds copies of the hot functions only.
-- **Small.** On an ATmega328P (Uno): 35.9 KB of flash and 188 B of static
+- **Small.** On an ATmega328P (Uno): 37.3 KB of flash and 190 B of static
   RAM for the whole standard; less without the parts a program does not
   need. Values live in 32-bit slots, so stacks stay small on 8- and 32-bit
   chips.
@@ -95,10 +95,10 @@ Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh`; 1 KB is 1000 bytes
 
 | Build | Flash | RAM |
 |---|---|---|
-| WebAssembly 2.0, extended constant expressions | 37.0 KB | 190 B |
-| without i64 and reference types | 33.2 KB | 190 B |
-| without validation | 33.1 KB | 190 B |
-| `WM_TINY`: without validation, i64 and reference types | 29.3 KB | 190 B |
+| WebAssembly 2.0, extended constant expressions | 37.3 KB | 190 B |
+| without i64 and reference types | 33.7 KB | 190 B |
+| without validation | 33.5 KB | 190 B |
+| `WM_TINY`: without validation, i64 and reference types | 29.9 KB | 190 B |
 
 ## Examples
 
@@ -183,7 +183,7 @@ WmResult  wm_instance_new(WmInstance** out, WmStore* store, WmModule* module, Wm
                           WmResolver resolver, void* context);   /* runtime NULL: start later */
 WmResult  wm_instance_start(WmInstance* instance, WmRuntime* runtime);
 void      wm_instance_free(WmInstance* instance);
-WmResult  wm_instance_export(const WmInstance* instance, const char* name, uint32_t length, WmExtern* out);
+WmResult  wm_instance_export(WmInstance* instance, const char* name, uint32_t length, WmExtern* out);
 WmMemory* wm_instance_memory(const WmInstance* instance);
 ```
 
@@ -237,8 +237,8 @@ WmResult wm_trap(WmRuntime* runtime, WmResult trap);         /* from a host func
 extern const char wm_fuel_exhausted[];   /* a call stopped: out of fuel */
 extern const char wm_yielded[];          /* a call stopped: a host function yielded */
 
-uint32_t    wm_trace(const WmRuntime* runtime, WmFunc** out, uint32_t max);   /* after a trap: the calls */
-const char* wm_func_name(const WmFunc* func, uint32_t* length);
+uint32_t    wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);   /* after a trap: module, index */
+const char* wm_func_name(const WmModule* module, uint32_t index, uint32_t* length);
 ```
 
 ### Snapshots

@@ -101,14 +101,14 @@ void wm_code_remove_module(WmModule* m)
 }
 
 /* Pinning counts (decision 18): the area compacts inside code that pinned the stacks already. */
-static void pin_func(const WmFunc* f, uint8_t on)
+static void pin_code(WmCode* code, uint8_t on)
 {
-    if (f && f->code)
+    if (code)
     {
         if (on)
-            ++f->code->pinned;
+            ++code->pinned;
         else
-            --f->code->pinned;
+            --code->pinned;
     }
 }
 
@@ -118,14 +118,14 @@ static void pin_stacks(uint8_t on)
     for (WmRuntime* rt = wm_runtimes(); rt; rt = rt->next)
     {
         for (uint32_t i = 0; i < rt->depth; ++i)
-            pin_func(rt->frames[i].func, on);
+            pin_code(rt->frames[i].code, on);
         if (rt->suspended)
-            pin_func(rt->saved.func, on);
+            pin_code(rt->saved.code, on);
         if (rt->nesting)
         {
-            pin_func(rt->caller, on);
+            pin_code(rt->caller, on);
             for (const WmNest* n = rt->nest; n; n = n->up)
-                pin_func(n->caller, on);
+                pin_code(n->caller, on);
         }
     }
 }
@@ -826,10 +826,8 @@ WmResult wm_code_make(WmModule* m, WmCode* code, const WmSide* side)
     return result;
 }
 
-WmResult wm_code_load(WmFunc* func)
+WmResult wm_code_load(WmModule* m, WmCode* code)
 {
-    WmModule* m = func->instance->module;
-    WmCode* code = func->code;
     WmResult result;
     if (code->records)
         return NULL;

@@ -105,7 +105,7 @@ static uint64_t memory_hash(WmInstance* inst)
     return h;
 }
 
-static uint64_t globals_hash(const WmInstance* inst)
+static uint64_t globals_hash(WmInstance* inst)
 {
     uint64_t h = 0xCBF29CE484222325ull;
     for (uint32_t e = 0; e < inst->module->export_count; ++e)

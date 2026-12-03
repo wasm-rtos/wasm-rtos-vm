@@ -1209,6 +1209,8 @@ static void read_code(Loader* l, Reader* r, uint32_t index, Validator* v)
     }
     code->local_count = total;
     code->local_slots = slots - type->param_slots;
+    code->param_slots = (uint16_t)type->param_slots;
+    code->result_slots = (uint16_t)type->result_slots;
     code->body = body.p;
     code->side = m->side_count;
     if (l->again)
@@ -1262,7 +1264,7 @@ static void read_types(Loader* l, Reader* r)
             if (r->error)
                 return;
             /*
-             * A function's slots fit the 16 bits its WmFunc keeps them in, checked in every build:
+             * A function's slots fit the 16 bits its WmFunc and WmCode keep them in, checked in every build:
              * WebAssembly sets no limit (JavaScript's is 1000 values).
              */
             if ((slots = slots_of(types, n)) > WM_MAX_SLOTS)

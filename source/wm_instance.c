@@ -52,7 +52,14 @@ static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_
                     value |= (WmConst)WM_RD8(p++) << (8u * i);
                 break;
             case WM_OP_REF_NULL: ++p; break;
-            case WM_OP_REF_FUNC: value = (uintptr_t)instance->funcs[wm_leb_u32(&p)]; break;
+            case WM_OP_REF_FUNC:
+            {
+                WmFunc* f = wm_instance_func(instance, wm_leb_u32(&p));
+                if (!f)
+                    return E_MEMORY;
+                value = (uintptr_t)f;
+                break;
+            }
             case WM_OP_GLOBAL_GET: value = (WmConst)instance->globals[wm_leb_u32(&p)]->value; break;
             case WM_OP_I32_ADD: case WM_OP_I32_SUB: case WM_OP_I32_MUL:
             case WM_OP_I64_ADD: case WM_OP_I64_SUB: case WM_OP_I64_MUL:
@@ -188,15 +195,22 @@ static WmResult link_imports(WmInstance* inst, WmResolver resolver, void* contex
     return NULL;
 }
 
-static uintptr_t elem_item(WmInstance* inst, const WmElemSegment* s, const uint8_t** p)
+/* A segment's next element: a function's object is made the first time it is one (decision 33). */
+static WmResult elem_item(WmInstance* inst, const WmElemSegment* s, const uint8_t** p, uintptr_t* out)
 {
+    WmFunc* f;
     if (s->expressions)
     {
         uint64_t value = 0;
-        wm_eval_const(inst, *p, &value, p);
-        return (uintptr_t)value;
+        WmResult result = wm_eval_const(inst, *p, &value, p);
+        *out = (uintptr_t)value;
+        /* Only want of memory fails it: a module not validated gets 0 for what is not a constant, as before. */
+        return result && !strncmp(result, "exhaustion", 10) ? result : NULL;
     }
-    return (uintptr_t)inst->funcs[wm_leb_u32(p)];
+    if (!(f = wm_instance_func(inst, wm_leb_u32(p))))
+        return E_MEMORY;
+    *out = (uintptr_t)f;
+    return NULL;
 }
 
 /* table.init's work, also for active segments while instantiating. */
@@ -207,13 +221,16 @@ WmResult wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint3
     const WmElemSegment* s = &inst->module->elems[segment];
     uint32_t size = inst->elem_dropped[segment] ? 0 : s->count;
     const uint8_t* p = s->items;
+    uintptr_t item;
+    WmResult result = NULL;
     if (wm_out_of_bounds(src, count, size) || wm_out_of_bounds(dst, count, table->size))
         return WM_ERR_TRAP("trap: out of bounds table access");
-    for (uint32_t i = 0; i < src; ++i)
-        elem_item(inst, s, &p);
-    for (uint32_t i = 0; i < count; ++i)
-        table->elems[dst + i] = elem_item(inst, s, &p);
-    return NULL;
+    for (uint32_t i = 0; i < src && !result; ++i)
+        result = elem_item(inst, s, &p, &item);
+    for (uint32_t i = 0; i < count && !result; ++i)
+        if (!(result = elem_item(inst, s, &p, &item)))
+            table->elems[dst + i] = item;
+    return result;
 }
 
 static WmResult initialize(WmInstance* inst, int kept_memory)
@@ -266,38 +283,47 @@ static WmResult initialize(WmInstance* inst, int kept_memory)
     return NULL;
 }
 
-/*
- * The functions of this instance: the module's own, then a stub for each
- * function import still unlinked, which traps until something links it
- * (wm_instance_link_function). A linked import uses its target and takes no room here.
- */
-static WmResult make_own_funcs(WmInstance* inst)
+/* A function's object in inst: its type, its code unless it is an import's stub (which traps until linked). */
+static WmFunc* func_init(WmFunc* f, WmInstance* inst, uint32_t index)
 {
     const WmModule* m = inst->module;
-    uint32_t own = m->func_count - m->func_imports;
-    uint32_t count = own;
-    for (uint32_t i = 0; i < m->func_imports; ++i)
+    f->instance = inst;
+    set_signature(f, WM_TYPE(m, m->func_types[index]));
+    if (index >= m->func_imports)
+        f->code = &m->codes[index - m->func_imports];
+    return inst->funcs[index] = f;
+}
+
+/*
+ * A stub for each function import still unlinked, which traps until
+ * something links it (wm_instance_link_function). A linked import uses its
+ * target and takes no room here; the instance's own functions have no object
+ * until one is a value (wm_instance_func).
+ */
+static WmResult make_stubs(WmInstance* inst)
+{
+    uint32_t imports = inst->module->func_imports, count = 0;
+    for (uint32_t i = 0; i < imports; ++i)
         count += inst->funcs[i] == NULL;
-    inst->own_funcs = (WmFunc*)wm_store_calloc(inst->owned.store, count + 1u, sizeof(WmFunc));
-    if (!inst->own_funcs)
+    if (count && !(inst->stubs = (WmFunc*)wm_store_calloc(inst->owned.store, count, sizeof(WmFunc))))
         return E_MEMORY;
-    inst->own_func_count = count;
-    count = 0;
-    for (uint32_t k = 0; k < m->func_count; ++k)
-    {
-        /* The own functions are k = 0 .. own - 1, the imports after them. */
-        uint32_t i = k < own ? m->func_imports + k : k - own;
-        WmFunc* f;
-        if (inst->funcs[i])
-            continue;
-        f = &inst->own_funcs[count++];
-        f->instance = inst;
-        set_signature(f, WM_TYPE(m, m->func_types[i]));
-        if (i >= m->func_imports)
-            f->code = &m->codes[i - m->func_imports];
-        inst->funcs[i] = f;
-    }
+    for (uint32_t i = 0, k = 0; i < imports; ++i)
+        if (!inst->funcs[i])
+            func_init(&inst->stubs[k++], inst, i);
     return NULL;
+}
+
+/*
+ * A function's object (decision 33): what a table, ref.func, an export or a
+ * host holds of it. One for each function of an instance, so a function is
+ * the same value however it was reached; calls within the instance use none.
+ */
+WmFunc* wm_instance_func(WmInstance* inst, uint32_t index)
+{
+    WmFunc* f = inst->funcs[index];
+    if (!f && (f = (WmFunc*)wm_store_calloc(inst->owned.store, 1, sizeof(WmFunc))))
+        func_init(f, inst, index);
+    return f;
 }
 
 /* An instance of m in store; with kept a memory of the store from an earlier instance: its own, or the one it imports. */
@@ -330,7 +356,7 @@ static WmResult instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRun
         return E_MEMORY;
     }
 
-    if ((result = link_imports(inst, resolver, context, kept)) || (result = make_own_funcs(inst)))
+    if ((result = link_imports(inst, resolver, context, kept)) || (result = make_stubs(inst)))
     {
         wm_instance_free(inst);
         return result;
@@ -440,10 +466,13 @@ WmResult wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule*
 
 WmResult wm_instance_start(WmInstance* inst, WmRuntime* runtime)
 {
+    WmFunc* start;
     if (inst->module->start == WM_NONE || inst->started)
         return NULL;
+    if (!(start = wm_instance_func(inst, inst->module->start)))
+        return E_MEMORY;
     inst->started = 1;
-    return wm_call(runtime, inst->funcs[inst->module->start], NULL, NULL);
+    return wm_call(runtime, start, NULL, NULL);
 }
 
 void wm_instance_free(WmInstance* inst)
@@ -456,8 +485,11 @@ void wm_instance_free(WmInstance* inst)
     if (inst->own_tables)
         for (uint32_t i = 0; i < inst->module->table_count - inst->module->table_imports; ++i)
             wm_free(inst->own_tables[i].elems);
+    if (inst->funcs)
+        for (uint32_t i = inst->module->func_imports; i < inst->module->func_count; ++i)
+            wm_free(inst->funcs[i]);
     wm_free(inst->funcs);
-    wm_free(inst->own_funcs);
+    wm_free(inst->stubs);
     wm_free(inst->globals);
     wm_free(inst->own_globals);
     wm_free(inst->tables);
@@ -470,7 +502,7 @@ void wm_instance_free(WmInstance* inst)
         wm_module_instance_gone(module);
 }
 
-WmResult wm_instance_export(const WmInstance* inst, const char* name, uint32_t length, WmExtern* out)
+WmResult wm_instance_export(WmInstance* inst, const char* name, uint32_t length, WmExtern* out)
 {
     const WmModule* m = inst->module;
     for (uint32_t i = 0; i < m->export_count; ++i)
@@ -481,7 +513,10 @@ WmResult wm_instance_export(const WmInstance* inst, const char* name, uint32_t l
         out->kind = e->kind;
         switch (e->kind)
         {
-            case WM_EXTERN_FUNC: out->as.func = inst->funcs[e->index]; break;
+            case WM_EXTERN_FUNC:
+                if (!(out->as.func = wm_instance_func(inst, e->index)))
+                    return E_MEMORY;
+                break;
             case WM_EXTERN_TABLE: out->as.table = inst->tables[e->index]; break;
             case WM_EXTERN_MEMORY: out->as.memory = inst->memory; break;
             case WM_EXTERN_GLOBAL: out->as.global = inst->globals[e->index]; break;
@@ -980,6 +1015,7 @@ static WmResult finish(WmRuntime* rt, WmFunc* f, uint32_t at, uint32_t depth, Wm
     if (rt->nesting && rt->nest)
     {
         rt->caller = rt->nest->caller;
+        rt->caller_inst = rt->nest->caller_inst;
         rt->nest = rt->nest->up;
     }
 #endif
@@ -1027,12 +1063,13 @@ WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* resul
         memcpy(base, args, f->param_slots * 4u);
     }
 #if WM_HAS_TRACE
-    rt->trap_func = NULL;
+    rt->trap_code = NULL;
 #endif
 #if WM_TRACKS_CALLERS
     if (rt->nesting)
     {
         nest.caller = rt->caller;
+        nest.caller_inst = rt->caller_inst;
         nest.up = rt->nest;
         rt->nest = &nest;
     }
@@ -1054,7 +1091,7 @@ WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* resul
         rt->yielding = 0;
     }
     else if (f->code)
-        result = wm_execute(rt, f, 0);
+        result = wm_execute(rt, f->code, f->instance, 0);
     else
         result = WM_ERR_TRAP("trap: unlinked import");
     return finish(rt, f, at, depth, result, results);
@@ -1065,17 +1102,17 @@ WmResult wm_resume(WmRuntime* rt, uint32_t* results)
     if (!rt->suspended)
         return WM_ERR_TRAP("trap: nothing to resume");
 #if WM_HAS_TRACE
-    rt->trap_func = NULL;
+    rt->trap_code = NULL;
 #endif
     /* Every instance with a call on the stack may run again, and change its memory. */
-    WM_MEMORY_CHANGES(rt->saved.func->instance->memory);
+    WM_MEMORY_CHANGES(rt->saved.inst->memory);
     for (uint32_t i = 0; i < rt->depth; ++i)
-        if (rt->frames[i].func)
-            WM_MEMORY_CHANGES(rt->frames[i].func->instance->memory);
+        if (rt->frames[i].inst)
+            WM_MEMORY_CHANGES(rt->frames[i].inst->memory);
     ++rt->nesting;
     {
         /* The call's base after it: the stack may have moved (decision 27). */
-        WmResult result = wm_execute(rt, NULL, 1);
+        WmResult result = wm_execute(rt, NULL, NULL, 1);
         return finish(rt, rt->saved.entry, (uint32_t)(rt->saved.base - rt->stack), rt->saved.entry_depth, result,
                       results);
     }
@@ -1101,17 +1138,28 @@ static int name_leb(const uint8_t** p, const uint8_t* end, uint32_t* out)
 }
 #endif
 
-uint32_t wm_trace(const WmRuntime* rt, WmFunc** out, uint32_t max)
+#if WM_HAS_TRACE
+/* A function of the trace: its module, and its index there. */
+static WmTraceFrame trace_frame(const WmCode* code, const WmInstance* inst)
+{
+    WmTraceFrame f;
+    f.module = inst->module;
+    f.index = inst->module->func_imports + (uint32_t)(code - inst->module->codes);
+    return f;
+}
+#endif
+
+uint32_t wm_trace(const WmRuntime* rt, WmTraceFrame* out, uint32_t max)
 {
 #if WM_HAS_TRACE
     uint32_t count = 1;
-    if (!rt->trap_func)
+    if (!rt->trap_code)
         return 0;
     if (max)
-        out[0] = rt->trap_func;
+        out[0] = trace_frame(rt->trap_code, rt->trap_inst);
     for (uint32_t i = rt->trap_depth; i-- > 0; ++count)
         if (count < max)
-            out[count] = rt->frames[i].func;
+            out[count] = trace_frame(rt->frames[i].code, rt->frames[i].inst);
     return count;
 #else
     (void)rt, (void)out, (void)max;
@@ -1120,17 +1168,13 @@ uint32_t wm_trace(const WmRuntime* rt, WmFunc** out, uint32_t max)
 }
 
 /* Custom sections are not validated: the name section is read with every bound checked. */
-const char* wm_func_name(const WmFunc* f, uint32_t* length)
+const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
 {
 #if WM_HAS_TRACE
-    const WmModule* m;
     const uint8_t* p;
     const uint8_t* end;
-    uint32_t index;
-    if (!f || !f->code || !f->instance || !f->instance->module->names)
+    if (!m || !m->names)
         return NULL;
-    m = f->instance->module;
-    index = (uint32_t)(f->code - m->codes) + m->func_imports;
     p = m->bytes + m->names;
     end = p + m->names_size;
     while (p < end)
@@ -1163,7 +1207,7 @@ const char* wm_func_name(const WmFunc* f, uint32_t* length)
         p = next;
     }
 #else
-    (void)f, (void)length;
+    (void)m, (void)index, (void)length;
 #endif
     return NULL;
 }
