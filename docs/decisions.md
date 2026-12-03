@@ -2883,11 +2883,14 @@ that links it (wasm-rtos-dylink), and again after each swap.
 - **A frame keeps the caller's instance and code** (`WmFrame.inst`,
   `WmFrame.code`) instead of its function object: a return takes them
   back with two loads instead of three, and the call writes the
-  instance, one store more. What the loops load of an instance (its
-  bytes, its memory and size) is loaded again only when a call or a
-  return moves to another one: within an instance it stays. So do a suspended call (`saved`), a host
+  instance, one store more. So do a suspended call (`saved`), a host
   function's caller and a trap's place. A frame is 4 bytes larger on a
-  Cortex-M4: a task starts with about 32 (`WM_STACK_START`), 128 bytes.
+  Cortex-M4: a task starts with 16 (`WM_STACK_START` / 32), 64 bytes.
+- **What the loops load of an instance** (its bytes, its memory and
+  size) is loaded again only when a call moves to another one, and in
+  place when a return does; the register loop's return loads it always,
+  as before: a test there cost every record an instruction on x86, the
+  compiler no longer giving each its own dispatch.
 - **Snapshots** number functions across the group as now, an index in
   its instance: a frame's number is its instance's base plus its index,
   from its code (`code - m->codes`). A frame running another instance's
@@ -2980,14 +2983,17 @@ imports, 43 in its test). `funcs`, 4 bytes a function, stays.
 - ESP32 (esp32dev), the kernel's board checks, the same board, code
   images in the store as at main (the first run after a build writes
   them again: its heap and queue numbers are those of code still in
-  RAM): 27 of 27 both, nothing leaked. CoreMark 22.87 to 22.96, fib(24)
-  168 to 156 ms, 500 round trips through queues 33 ms both; 23 programs
-  at once took 215512 bytes of heap, now 208276 (315 bytes less each); a
-  task swapped out frees 15260 bytes, 15524 before. Built first with the
-  instance compared at every call in the register loop: CoreMark 22.46;
-  a call within the instance now goes straight in.
-- Black Pill (STM32F411, the engine's heap of 104 KiB), main then this,
-  the same board: 25 of 25 both, nothing leaked. CoreMark 10.91 to
+  RAM): 27 of 27 both, nothing leaked. CoreMark 22.87 to 22.85, fib(24)
+  168 to 160 ms, 500 round trips through queues 33 and 34 ms; 23
+  programs at once took 215512 bytes of heap, now 208276 (315 bytes less
+  each); a task swapped out frees 15260 bytes, 15524 before. On the way:
+  the instance compared at every call in the register loop, CoreMark
+  22.46; a call within the instance straight in and the return testing
+  for a change, 22.96 and fib 156 ms, but 3.9 percent more instructions
+  on x86 in CI's count; as built, +0.75 there.
+- Black Pill (STM32F411, the engine's heap of 104 KiB), main then this
+  (its return testing for a change, the step before as built), the same
+  board: 25 of 25 both, nothing leaked. CoreMark 10.91 to
   10.97, fib(24) 319 to 291 ms, 500 round trips 70 ms both; 12 programs
   at once where 11 fitted (8655 bytes of heap each, 8933 before); a task
   swapped out frees 15280 bytes, 15544 before.
