@@ -2991,10 +2991,9 @@ imports, 43 in its test). `funcs`, 4 bytes a function, stays.
   22.46; a call within the instance straight in and the return testing
   for a change, 22.96 and fib 156 ms, but 3.9 percent more instructions
   on x86 in CI's count; as built, +0.75 there.
-- Black Pill (STM32F411, the engine's heap of 104 KiB), main then this
-  (its return testing for a change, the step before as built), the same
-  board: 25 of 25 both, nothing leaked. CoreMark 10.91 to
-  10.97, fib(24) 319 to 291 ms, 500 round trips 70 ms both; 12 programs
+- Black Pill (STM32F411, the engine's heap of 104 KiB), main then this,
+  the same board: 25 of 25 both, nothing leaked. CoreMark 10.91 to
+  11.18, fib(24) 319 to 307 ms, 500 round trips 70 ms both; 12 programs
   at once where 11 fitted (8655 bytes of heap each, 8933 before); a task
   swapped out frees 15280 bytes, 15544 before.
 - The Uno: its build measured (above), the board not run.
