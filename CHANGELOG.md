@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Every access of a paged memory goes through the TLB** (decision 30,
+  later): the accesses without a record of their own in the register loop
+  (bytes, halves, `i64`) and every access of the loop in place looked a
+  paged memory's frame up through the memory functions each time; they
+  now use the TLB and fill it on a miss. An Arduino sketch on an ESP32
+  (its memory paged): host instructions of a `digitalWrite` 1213 -> 868
+  million for a million calls on a computer.
+
 - **No room at load slows one function, not its module** (decision 21,
   later): a function whose records find no room while the module is
   predecoded runs in place by itself, from side table entries the module

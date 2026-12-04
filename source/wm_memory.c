@@ -826,6 +826,22 @@ WmResult wm_page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t 
     return NULL;
 }
 
+/*
+ * wm_page_fault for a frame that needs no reading: one in the pager's
+ * storage or on its way back is left to the memory functions (the loop
+ * in place reads it as it always has), so this never starts a read.
+ */
+WmResult wm_page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write)
+{
+    uint64_t end = (uint64_t)address + offset + size;
+    if (end > WM_MEMORY_SIZE(memory))
+        return E_OOB;
+    for (uint32_t i = (address + offset) >> WM_FRAME_LOG2; memory->marks && i <= (uint32_t)(end - 1u) >> WM_FRAME_LOG2; ++i)
+        if (frame_out(memory->frames[i]) || (memory->marks[i] & WM_MARK_LOADING))
+            return wm_page_emulate;
+    return wm_page_fault(tlb, memory, address, offset, size, write);
+}
+
 /* ---- Taking frames out of RAM ---- */
 
 
