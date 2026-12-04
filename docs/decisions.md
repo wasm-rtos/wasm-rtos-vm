@@ -1633,6 +1633,17 @@ place: 1.37 µs an instruction against 0.05 in CoreMark.
 - **At a call** its records are made as for any function the cache let
   go; if they cannot be, for any reason, the call goes on in place as
   in point 1 (`wm_code_load` answers "exhaustion" for it).
+- **Refused there too, it runs in place for good**, as HotSpot leaves a
+  method it could not compile (`unchecked` 2). Trying at every call
+  translated `printf_core` almost to its end and gave it up, 16 times
+  at the start of graphicstest on an ESP32: 3.3 s. Waiting for memory
+  to come back instead was measured and turned down: the engine frees
+  something thousands of times a run, so "freed since" tried every
+  time; "the code cache gave a chunk back" tried twice (1.2 s) for a
+  counter and a test at every call. A function that did not fit at
+  load nor at a call is too large for this heap; the others keep point
+  1's way. graphicstest to its end 30.7 → 27.3 s, its wasm 10.7 → 7.5
+  s; +4 bytes on a Cortex-M4.
 
 Measured on an ESP32 (graphicstest, the time of the first fill and the
 example to its end):

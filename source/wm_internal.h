@@ -559,7 +559,7 @@ typedef struct WmCode
     /* fast points into the code image: nothing to free, not counted in the cache. */
     uint8_t mapped;
 #if WM_PREDECODE
-    /* Its records found no room when the module was predecoded: made at a call, it runs in place while they do not fit. */
+    /* Its records found no room when the module was predecoded (1): tried at its next call; 2: refused there too, in place for good. */
     uint8_t unchecked;
 #endif
     /* What the loop in place needs to run part or all of it (wm_reg_side), or NULL. */
