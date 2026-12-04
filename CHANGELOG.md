@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The engine's shared header, readable** (no change in the code built:
+  every object file the same): how a build is made (its settings, the
+  platform's attributes, how errors read) moved from `wm_internal.h` to
+  `wm_config.h`; `wm_internal.h` keeps the structures and the functions
+  the files offer each other, in sections that name the files behind them,
+  with the few declarations that were at its end under their topics.
+  `docs/internals.md` opens with a table of the files and their topics.
+
 - **Every access of a paged memory goes through the TLB** (decision 30,
   later): the accesses without a record of their own in the register loop
   (bytes, halves, `i64`) and every access of the loop in place looked a
