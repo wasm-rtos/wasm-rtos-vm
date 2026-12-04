@@ -11,7 +11,7 @@
  * Answers are "ok [type:value ...]" or "error <message>". Values are bit
  * patterns in decimal; references are "null", or a number for externref.
  */
-#include "../source/wm.h"
+#include "../include/wm.h"
 #include "../source/wm_internal.h"
 
 #include <stdio.h>

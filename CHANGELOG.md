@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **What a host includes, apart** (the paths change, nothing else): `wm.h`,
+  `wm_wasi.h` and `wm_heap.h` moved to `include/`, which is all a host
+  adds to its include path (`-I include`); `source/` is the engine, built
+  and never included, its own headers (`wm_internal.h`, `wm_config.h`,
+  `wm_defs.def`) with it. A host that included `source/wm.h` includes
+  `include/wm.h`.
+
 - **Paging in a file of its own, and fewer conditions in the middle of the
   code** (no change in behavior): `wm_paging.c` holds paged memory (frames,
   the TLB, the pager, taking frames out of RAM) under one `WM_HAS_MMU`,

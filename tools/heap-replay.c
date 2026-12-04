@@ -13,7 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "../source/wm_heap.h"
+#include "../include/wm_heap.h"
 
 typedef struct Op
 {

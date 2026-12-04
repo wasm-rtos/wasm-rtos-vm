@@ -4,7 +4,7 @@
  * one block or paged; a range outside it is EFAULT or a trap, as each call
  * has always answered.
  */
-#include "wm_wasi.h"
+#include "../include/wm_wasi.h"
 
 #include <stdlib.h>
 #include <string.h>

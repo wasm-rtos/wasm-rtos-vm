@@ -6,13 +6,15 @@ was tried and not kept: [experiments.md](experiments.md).
 
 ## Files
 
-Each file opens with its topic. What they share is `source/wm_internal.h`,
-in sections that name the files behind them; how a build is made (its
-settings, the platform's attributes) is `source/wm_config.h`.
+Each file opens with its topic. What a host uses is in `include/`; the
+engine is `source/`, whose files share `source/wm_internal.h`, in sections
+that name the files behind them, and how a build is made (its settings,
+the platform's attributes) in `source/wm_config.h`. Nothing in `source/`
+is a host's to include.
 
 | File | Topic |
 |---|---|
-| `wm.h` | what a host uses |
+| `include/wm.h` | what a host uses |
 | `wm_config.h` | how a build is made: optional parts, speed against size, errors, flash on AVR |
 | `wm_internal.h` | the structures and functions the engine's files share |
 | `wm_defs.def` | every instruction, described once (decision 22) |
@@ -27,8 +29,8 @@ settings, the platform's attributes) is `source/wm_config.h`.
 | `wm_translate.c` | predecoding: a function written as records |
 | `wm_code.c` | the code cache, its area and code images |
 | `wm_snapshot.c` | snapshots of a suspended call |
-| `wm_heap.c`, `wm_heap.h` | a heap of the engine's own (TLSF) |
-| `wm_wasi.c`, `wm_wasi.h` | WASI without files |
+| `wm_heap.c`, `include/wm_heap.h` | a heap of the engine's own (TLSF) |
+| `wm_wasi.c`, `include/wm_wasi.h` | WASI without files |
 
 ## Loading
 

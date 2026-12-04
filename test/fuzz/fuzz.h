@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../source/wm.h"
+#include "../../include/wm.h"
 #include "../../source/wm_internal.h"
 
 #ifdef __APPLE__
