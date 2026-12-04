@@ -308,6 +308,40 @@ int main(int argc, char** argv)
         test_instance_free(g_inst);
         wm_module_free(module);
     }
+    /* No room for any records while the module loads: it still runs predecoded, its functions in place until they fit. */
+    f = fopen(argc > 1 ? argv[1] : "test/code.wasm", "rb");
+    size = f ? (uint32_t)fread(bytes, 1, sizeof(bytes), f) : 0;
+    if (f)
+        fclose(f);
+    module = NULL;
+    g_inst = NULL;
+    g_refusing = 1;
+    check(size && !wm_module_load(&module, NULL, bytes, size) && !wm_instance_new(&g_inst, test_store(), module, rt, resolve, NULL),
+          "instantiate with no room for records");
+    if (g_inst)
+    {
+        WmFunc* fib = export_func(g_inst, "fib");
+        Run usual, run;
+        check(wm_module_predecoded(module) == NULL, "a module short of room at load still runs predecoded");
+        run_whole(rt, REFUSED, fib, 15, &run);
+        check(wm_code_cache_bytes() == 0, "fib(15), still no room: in place, no records");
+        check(!run_whole(rt, USUAL, fib, 15, &usual) && wm_code_cache_bytes() > 0, "fib(15), room again: its records made");
+        same(&usual, &run, "fib(15) in place and from its records");
+        check(!run_sliced(&rt, USUAL, 0, fib, 15, &usual), "fib(15) in slices");
+        wm_code_cache_trim(0);
+        check(!run_sliced(&rt, REFUSED, 1, fib, 15, &run), "fib(15) in slices through snapshots, no room");
+        same(&usual, &run, "fib(15) in place through snapshots, its entries kept by the module");
+        {
+            WmFunc* square = export_func(g_inst, "square");
+            check(!run_whole(rt, USUAL, square, 9, &usual), "square(9)");
+            wm_code_cache_trim(0);
+            run_whole(rt, REFUSED, square, 9, &run);
+            same(&usual, &run, "square(9), without branches, in place");
+        }
+        test_instance_free(g_inst);
+        wm_module_free(module);
+    }
+    g_refusing = 0;
     wm_runtime_free(rt);
     wm_host_function_free(g_back);
     {

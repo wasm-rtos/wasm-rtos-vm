@@ -1244,7 +1244,10 @@ static WmResult reg_side_make(WmModule* m, WmCode* code)
     WmResult result;
     if (!tail)
         return E_MEMORY;
-    if ((result = wm_code_side(m, (uint32_t)(code - m->codes), &tail->side)))
+    /* Its entries kept in the module's table (wm_fast_predecode): used there. */
+    if (code->unchecked)
+        tail->side = m->side + code->side;
+    else if ((result = wm_code_side(m, (uint32_t)(code - m->codes), &tail->side)))
     {
         wm_free(tail);
         return result;
@@ -1271,12 +1274,15 @@ WmResult wm_reg_side(WmModule* m, WmCode* code, WmTail** out)
     return result;
 }
 
-void wm_reg_tail_free(WmTail* tail)
+void wm_reg_tail_free(WmCode* code)
 {
-    if (!tail)
+    if (!code->tail)
         return;
-    wm_free(tail->side);
-    wm_free(tail);
+    /* Entries in the module's table are the module's. */
+    if (!code->unchecked)
+        wm_free(code->tail->side);
+    wm_free(code->tail);
+    code->tail = NULL;
 }
 
 /* Reading the records' map (reg_map): byte at of the cells after the records. */

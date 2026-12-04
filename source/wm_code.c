@@ -55,8 +55,7 @@ static void wm_code_drop(WmCode* code)
 {
 #if WM_PREDECODE
     /* A function that ran in place by itself has a tail without records (decision 21). */
-    wm_reg_tail_free(code->tail);
-    code->tail = NULL;
+    wm_reg_tail_free(code);
 #endif
     if (!code->records)
         return;
@@ -182,8 +181,7 @@ static int make_room(void)
         for (uint32_t i = 0; i < defined(m); ++i)
             if (m->codes[i].tail && !m->codes[i].pinned)
             {
-                wm_reg_tail_free(m->codes[i].tail);
-                m->codes[i].tail = NULL;
+                wm_reg_tail_free(&m->codes[i]);
                 return 1;
             }
     return evict_one();
@@ -833,8 +831,9 @@ WmResult wm_code_load(WmModule* m, WmCode* code)
         return NULL;
     if (!WM_RUNS_FAST(m))
         return WM_ERR_TRAP("trap: a call into code that is not predecoded");
-    if ((result = wm_code_make(m, code, NULL)))
-        return result;
+    /* One not checked at load (wm_fast_predecode) keeps its entries, and runs in place when its records cannot be made. */
+    if ((result = wm_code_make(m, code, code->unchecked ? m->side + code->side : NULL)))
+        return code->unchecked ? E_MEMORY : result;
     code->used = 1;
     if (code->mapped)
         return NULL;
@@ -888,8 +887,7 @@ size_t wm_code_cache_trim(size_t keep)
             {
                 if (m->codes[i].mapped)
                     wm_code_drop(&m->codes[i]);
-                wm_reg_tail_free(m->codes[i].tail);
-                m->codes[i].tail = NULL;
+                wm_reg_tail_free(&m->codes[i]);
             }
     pin_stacks(0);
     return g_bytes;

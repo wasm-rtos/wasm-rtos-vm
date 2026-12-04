@@ -1606,6 +1606,51 @@ kernel, as everywhere else.
 | 6 | The kernel's line, a kernel test with an idle task | wasm-rtos, tests |
 | 7 | Black Pill CoreMark at 104 KB, ESP32 unchanged, experiments.md | port |
 
+### Later (2026-12-04): no room at load is the function's too
+
+The case "Instead" turned down came back by another door. Predecoding
+a module makes every function's records once at load to see that they
+can be made (`wm_fast_predecode`), and "exhaustion" there set the
+module's result: the whole module ran in place for good. On an ESP32
+an Arduino sketch (Adafruit ST7735 graphicstest) asks for 128 KiB of
+memory, made in frames when the heap has no such block; the heap left
+had no 22 KB run for `printf_core`'s records, so every function ran in
+place: 1.37 µs an instruction against 0.05 in CoreMark.
+
+- **"Exhaustion" at load marks the function, not the module**
+  (`WmCode.unchecked`, a byte in padding on 32 and 64 bits, not there
+  without `WM_PREDECODE`); the module stays predecoded. Other errors at
+  load still settle the module: they are about the module or the
+  build, not the heap of the moment.
+- **Its side table entries stay in the module's table**, counted from
+  the function's first as `wm_code_side` gives them: its tail points
+  there (`wm_reg_tail_free` leaves them), and its records are made from
+  them. So it runs in place, and its records are tried at a call, with
+  no heap for entries and no validating again: on that ESP32 the heap
+  left had 10 KB in one piece, and making them again needed 16 KB. The
+  module's table is kept only when a function is marked, as a module in
+  place keeps it.
+- **At a call** its records are made as for any function the cache let
+  go; if they cannot be, for any reason, the call goes on in place as
+  in point 1 (`wm_code_load` answers "exhaustion" for it).
+
+Measured on an ESP32 (graphicstest, the time of the first fill and the
+example to its end):
+
+| | First fill | Example, about |
+|---|---:|---:|
+| Before | 321 ms | 52 s |
+| Now | 133 ms | 28 s |
+| Before, with a compressed page store | 329 ms | 76 s |
+| Now, with it | 147 ms | 34 s |
+
+A loop of fills alone: 1.37 µs → 0.18 µs an instruction. Board checks
+27/27, CoreMark 22.37 (22.35 before). Size: Cortex-M4 -Os +152 B,
+Xtensa -O2 +324 B, AVR the same (37 428 B). Check: `test/inplace.c`,
+a module loaded with records refused runs predecoded, its functions in
+place while refused (whole, in slices through snapshots, one without
+branches), from their records once they fit: the same results and fuel.
+
 ## 22. One description of WebAssembly's instructions
 
 **Decided (2026-11-23).** The user: «пусть все опкоды и тд все что

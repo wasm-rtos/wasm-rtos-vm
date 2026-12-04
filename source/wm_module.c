@@ -1808,6 +1808,9 @@ void wm_fast_predecode(WmModule* m)
     for (uint32_t i = 0; !predecoded && !m->image && i < defined; ++i)
     {
         predecoded = wm_code_make(m, &m->codes[i], m->side + m->codes[i].side);
+        /* No room for its records now: the function's, not the module's; it runs in place while they find none (decision 21). */
+        if (predecoded && !strncmp(predecoded, "exhaustion", 10))
+            m->codes[i].unchecked = 1, predecoded = NULL;
         wm_area_free(m->codes[i].own);
         m->codes[i].records = NULL;
         m->codes[i].record_cells = 0;
@@ -1815,9 +1818,27 @@ void wm_fast_predecode(WmModule* m)
     m->predecode_result = predecoded;
     if (!predecoded)
     {
-        /* Records are made again from the function's entries, made again too (wm_code_side): only their count stays. */
-        wm_free(m->side);
-        m->side = NULL;
+        /*
+         * Records are made again from the function's entries, made again too
+         * (wm_code_side): only their count stays. A function without room
+         * for its records keeps its entries here instead, counted from its
+         * own first as wm_code_side gives them, so it runs in place, and its
+         * records are made, with no heap for them (decision 21).
+         */
+        int kept = 0;
+        for (uint32_t i = 0; i < defined; ++i)
+            if (m->codes[i].unchecked)
+            {
+                uint32_t end = i + 1u < defined ? m->codes[i + 1u].side : m->side_count;
+                for (uint32_t s = m->codes[i].side; s < end; ++s)
+                    m->side[s].st = (wm_side_t)(m->side[s].st - m->codes[i].side);
+                kept = 1;
+            }
+        if (!kept)
+        {
+            wm_free(m->side);
+            m->side = NULL;
+        }
         wm_code_add_module(m);
     }
 }
