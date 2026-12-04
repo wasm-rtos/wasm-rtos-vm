@@ -23,6 +23,7 @@ WmInstance
 WmMemory
 WmModule
 WmPager
+WmProfile
 WmResolver
 WmResult
 WmRuntime
@@ -32,6 +33,7 @@ WmStore
 WmStoreGrowing
 WmTable
 WmTraceFrame
+uint32_t
 wm_allocate
 wm_call
 wm_call_depth
@@ -46,6 +48,7 @@ wm_fast_add
 wm_frame_get
 wm_frame_put
 wm_frame_size
+wm_frames
 wm_func_equal
 wm_func_name
 wm_func_type
@@ -55,6 +58,7 @@ wm_global_get
 wm_global_new
 wm_global_set
 wm_global_type
+wm_host_function_counts
 wm_host_function_free
 wm_host_function_new
 wm_instance_export
@@ -115,6 +119,7 @@ wm_set_frame_pool
 wm_set_fuel
 wm_set_makes_code
 wm_set_pager
+wm_set_profile
 wm_set_store_growing
 wm_snapshot_read
 wm_snapshot_write

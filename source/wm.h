@@ -597,6 +597,24 @@ WmResult wm_yield(WmRuntime* runtime);
  */
 WmResult wm_trap(WmRuntime* runtime, WmResult trap);
 
+/*
+ * Profiling (decision 34): host functions made after this count their
+ * calls and the time spent in them, read on now, the host's clock in its
+ * own units (processor cycles, say), before and after each call; time in
+ * wasm a host function calls back into counts as its own. NULL, the
+ * default: functions are made as before, and none of it is linked without
+ * the call. The loops are not touched: a counted function is one call
+ * deeper. The profile must outlive the functions made under it.
+ */
+typedef struct WmProfile
+{
+    void* context;
+    uint32_t (*now)(void* context);
+} WmProfile;
+void wm_set_profile(const WmProfile* profile);
+/* A host function's calls and time since it was made, 1; 0 for one made without a profile. */
+int wm_host_function_counts(const WmFunc* func, uint32_t* calls, uint64_t* time);
+
 /* A function a trace names: its module, and its index in the module's function index space. */
 typedef struct WmTraceFrame
 {
@@ -609,6 +627,13 @@ typedef struct WmTraceFrame
  * until the runtime's next call. Always 0 without WM_HAS_TRACE.
  */
 uint32_t wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);
+/*
+ * The functions a suspended call stands in now (fuel ran out, it yielded,
+ * it waits), innermost first, as wm_trace gives a trap's: how many there
+ * are, the first max of them in out; 0 when nothing is suspended. A
+ * profiler samples where programs spend their instructions with it.
+ */
+uint32_t wm_frames(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);
 /* The name of function index of module in its name section, length bytes, not terminated; NULL if it has none. */
 const char* wm_func_name(const WmModule* module, uint32_t index, uint32_t* length);
 

@@ -528,13 +528,58 @@ WmResult wm_instance_export(WmInstance* inst, const char* name, uint32_t length,
 
 WmMemory* wm_instance_memory(const WmInstance* inst) { return inst->memory; }
 
+/* A host function counted for a profile (decision 34): the host's own, then its counts. */
+typedef struct WmCounted
+{
+    WmHostFunction host;
+    void* user;
+    const WmProfile* profile;
+    uint32_t calls;
+    uint64_t time;
+} WmCounted;
+
+static const WmProfile* g_profile;
+/* The call that counts, set by the first wm_set_profile: a host that never profiles links none of it. */
+static WmHostFunction g_counted_call;
+
+static WmResult counted_call(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+{
+    WmCounted* c = (WmCounted*)user;
+    uint32_t start = c->profile->now(c->profile->context);
+    WmResult result = c->host(rt, c->user, slots, memory);
+    c->time += (uint32_t)(c->profile->now(c->profile->context) - start);
+    ++c->calls;
+    return result;
+}
+
+void wm_set_profile(const WmProfile* profile)
+{
+    /* NULL stops counting the functions made next; those made counted stay so, and are freed as such. */
+    g_profile = profile;
+    if (profile)
+        g_counted_call = counted_call;
+}
+
+int wm_host_function_counts(const WmFunc* f, uint32_t* calls, uint64_t* time)
+{
+    const WmCounted* c;
+    if (!f || !g_counted_call || f->host != g_counted_call)
+        return 0;
+    c = (const WmCounted*)f->user;
+    *calls = c->calls;
+    *time = c->time;
+    return 1;
+}
+
 WmFunc* wm_host_function_new(const uint8_t* params, uint32_t param_count, const uint8_t* results,
                              uint32_t result_count, WmHostFunction function, void* user)
 {
-    /* The function, its type and the type's bytes in one block; at most WM_MAX_SLOTS, as a module's types. */
-    WmFunc* f = param_count > WM_MAX_SLOTS / 2u || result_count > WM_MAX_SLOTS / 2u
-                    ? NULL
-                    : (WmFunc*)wm_calloc(1, sizeof(WmFunc) + sizeof(WmType) + param_count + result_count);
+    /* Its counts first when profiled, then the function, its type and the type's bytes, in one block. */
+    size_t counted = g_profile ? sizeof(WmCounted) : 0u;
+    uint8_t* block = param_count > WM_MAX_SLOTS / 2u || result_count > WM_MAX_SLOTS / 2u
+                         ? NULL
+                         : (uint8_t*)wm_calloc(1, counted + sizeof(WmFunc) + sizeof(WmType) + param_count + result_count);
+    WmFunc* f = block ? (WmFunc*)(block + counted) : NULL;
     WmType* t;
     uint8_t* types;
     if (!f)
@@ -557,10 +602,23 @@ WmFunc* wm_host_function_new(const uint8_t* params, uint32_t param_count, const 
     set_signature(f, t);
     f->host = function;
     f->user = user;
+    if (counted)
+    {
+        WmCounted* c = (WmCounted*)block;
+        c->host = function;
+        c->user = user;
+        c->profile = g_profile;
+        f->host = g_counted_call;
+        f->user = c;
+    }
     return f;
 }
 
-void wm_host_function_free(WmFunc* f) { wm_free(f); }
+void wm_host_function_free(WmFunc* f)
+{
+    /* A counted one's block starts at its counts. */
+    wm_free(f && g_counted_call && f->host == g_counted_call ? (void*)f->user : (void*)f);
+}
 
 void wm_func_type(const WmFunc* f, const uint8_t** params, uint32_t* param_count, const uint8_t** results,
                   uint32_t* result_count)
@@ -1138,8 +1196,7 @@ static int name_leb(const uint8_t** p, const uint8_t* end, uint32_t* out)
 }
 #endif
 
-#if WM_HAS_TRACE
-/* A function of the trace: its module, and its index there. */
+/* A function a trace or a sample names: its module, and its index there. */
 static WmTraceFrame trace_frame(const WmCode* code, const WmInstance* inst)
 {
     WmTraceFrame f;
@@ -1147,7 +1204,19 @@ static WmTraceFrame trace_frame(const WmCode* code, const WmInstance* inst)
     f.index = inst->module->func_imports + (uint32_t)(code - inst->module->codes);
     return f;
 }
-#endif
+
+uint32_t wm_frames(const WmRuntime* rt, WmTraceFrame* out, uint32_t max)
+{
+    uint32_t count = 1;
+    if (!rt->suspended || !rt->saved.code)
+        return 0;
+    if (max)
+        out[0] = trace_frame(rt->saved.code, rt->saved.inst);
+    for (uint32_t i = rt->depth; i-- > 0; ++count)
+        if (count < max)
+            out[count] = trace_frame(rt->frames[i].code, rt->frames[i].inst);
+    return count;
+}
 
 uint32_t wm_trace(const WmRuntime* rt, WmTraceFrame* out, uint32_t max)
 {

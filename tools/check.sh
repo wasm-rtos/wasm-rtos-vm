@@ -120,6 +120,11 @@ for mode in "" -DWM_PREDECODE=0; do
 done
 cc -std=gnu99 -O1 -g -fsanitize=address,undefined source/*.c test/host_objects.c -lm -o $B/host_objects || exit 1
 $B/host_objects >/dev/null && echo "host globals and tables: ok" || { echo "host globals and tables: FAIL"; $B/host_objects | grep FAIL; fail=1; }
+# Profiling (decision 34): counted host functions, the frames of a suspended call.
+for flags in "" "-DWM_PREDECODE=0"; do
+    cc -std=gnu99 -O1 -g -fsanitize=address,undefined $flags source/*.c test/profile.c -lm -o $B/profile || exit 1
+    $B/profile >/dev/null && echo "profiling: ok $flags" || { echo "profiling: FAIL $flags"; $B/profile | grep FAIL; fail=1; }
+done
 # Function objects (decision 33): one for each function of an instance, made when it is first a value.
 for flags in "" "-DWM_PREDECODE=0"; do
     cc -std=gnu99 -O1 -g -fsanitize=address,undefined $flags source/*.c test/funcs.c -lm -o $B/funcs || exit 1
