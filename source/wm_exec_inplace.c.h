@@ -60,14 +60,8 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
     near.offset = UINT32_MAX;
     WmTail* tail = NULL;
     WmResult result = NULL;
-#endif
-#if WM_PREDECODE
     if (WM_RUNS_FAST((resume ? rt->saved.inst : start_inst)->module))
     {
-#if !WM_PREDECODE
-        WmResult result = NULL;
-#endif
-#if WM_PREDECODE
         /*
          * In a function that runs in place by itself: its side table stayed
          * with it, pinned on the stack. When the runtime may make records and
@@ -93,7 +87,6 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
             mixed = 1;
             goto in_place;
         }
-#endif
         /* Back after waiting for memory at a callee's start (wm_memory_wait): room for it again, then its code. */
         if (resume && !rt->saved.pc && !rt->saved.inplace)
             result = wm_stack_stop;
@@ -108,9 +101,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
                            : result;
             result = wm_fast->run(rt, start_code, start_inst, resume);
         }
-#if WM_PREDECODE
     fast_checked:
-#endif
         for (;;)
         {
             /* A call the register loop stopped for room (decision 27): grown, it starts as a call of code it lacked. */
@@ -165,7 +156,6 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
                 }
                 rt->saved.pc = (const uint8_t*)(const void*)rt->saved.code->records;
             }
-#if WM_PREDECODE
             else if (result == wm_fuel_short)
             {
                 /* Stopped at a segment's SEG, its frame the stack machine's: the loop in place counts what fuel is left. */
@@ -201,14 +191,11 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
                 resume = 1;
                 goto in_place;
             }
-#endif
             else
                 return result;
             result = wm_fast->run(rt, NULL, NULL, 1);
         }
     }
-#endif
-#if WM_PREDECODE
 in_place:;
 #endif
     uint32_t entry_depth = rt->depth;

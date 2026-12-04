@@ -166,10 +166,8 @@ static int is_branch(uint8_t op)
     return op == WM_OP_IF || op == WM_OP_ELSE || op == WM_OP_BR || op == WM_OP_BR_IF || op == WM_OP_BR_TABLE;
 }
 
-#if WM_PREDECODE
 typedef struct RegFind RegFind;
 static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find);
-#endif
 
 WmResult wm_predecode(WmModule* m, WmCode* code, const WmSide* side)
 {

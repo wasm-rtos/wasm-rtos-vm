@@ -19,7 +19,8 @@ settings, the platform's attributes) is `source/wm_config.h`.
 | `wm_module.c` | decoding and validating a module |
 | `wm_instance.c` | instances, the objects they share, host functions, runtimes and calls |
 | `wm_store.c` | stores: the owner of what a process makes |
-| `wm_memory.c` | linear memory: one block, or paged in frames |
+| `wm_memory.c` | linear memory: made, grown, read and written; one block, or through paging |
+| `wm_paging.c` | paged memory: frames, the TLB, the pager, taking frames out of RAM (added by `wm_paging_add`) |
 | `wm_exec.c` | running code: what both loops share, and the call between them |
 | `wm_exec_inplace.c.h` | the loop over the module's own bytes |
 | `wm_exec_fast.c.h` | the register loop over predecoded records |

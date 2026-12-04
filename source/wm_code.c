@@ -53,10 +53,8 @@ void wm_code_free(void* ptr)
 
 static void wm_code_drop(WmCode* code)
 {
-#if WM_PREDECODE
     /* A function that ran in place by itself has a tail without records (decision 21). */
     wm_reg_tail_free(code);
-#endif
     if (!code->records)
         return;
     if (!code->mapped)

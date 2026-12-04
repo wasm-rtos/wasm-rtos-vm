@@ -14,7 +14,7 @@
 #include <stddef.h>
 #include <string.h>
 
-/* ---- Limits and bounds------------------------------------------------------------------------------------------- */
+/* ---- Limits and bounds ------------------------------------------------------------------------------------------- */
 
 #define WM_NONE 0xFFFFFFFFu
 
@@ -28,7 +28,7 @@ static inline int wm_out_of_bounds(uint32_t start, uint32_t count, wm_size size)
     return count > size || start > size - count;
 }
 
-/* ---- The engine's allocations, and what a store is charged (wm_instance.c, wm_store.c)--------------------------- */
+/* ---- The engine's allocations, and what a store is charged (wm_instance.c, wm_store.c) --------------------------- */
 
 struct WmStore;
 #if WM_HAS_ALLOCATOR
@@ -66,7 +66,7 @@ extern struct WmStore* wm_charge;
  */
 int wm_store_may_grow(struct WmStore* store, uint8_t kind, size_t more);
 
-/* ---- A module's bytes: numbers, opcodes, blocks (wm_exec.c, wm_module.c)----------------------------------------- */
+/* ---- A module's bytes: numbers, opcodes, blocks (wm_exec.c, wm_module.c) ----------------------------------------- */
 
 /*
  * LEB128 numbers of a validated (or trusted) module, read and stepped over:
@@ -110,7 +110,7 @@ enum
 #define WM_ELSE 0x05
 #define WM_FUNCTION 0x00
 
-/* ---- A module: types, the side table, its functions' code (wm_module.c, wm_translate.c)-------------------------- */
+/* ---- A module: types, the side table, its functions' code (wm_module.c, wm_translate.c) -------------------------- */
 
 /* Side entry fields: 16 bits on AVR, where programs stay below 64 KiB, saving half the RAM. */
 #ifdef __AVR__
@@ -301,7 +301,7 @@ typedef struct WmDataSegment
     uint32_t size;
 } WmDataSegment;
 
-/* ---- Stores: what a process makes (wm_store.c)------------------------------------------------------------------- */
+/* ---- Stores: what a process makes (wm_store.c) ------------------------------------------------------------------- */
 
 /*
  * A store (decision 25): what a process made, freed with it. Each kind of
@@ -343,7 +343,7 @@ struct WmStore
 void wm_store_link(struct WmStore* store, size_t list, WmOwned* object);
 void wm_store_unlink(WmOwned* object, size_t list);
 
-/* ---- The module (wm_module.c)------------------------------------------------------------------------------------ */
+/* ---- The module (wm_module.c) ------------------------------------------------------------------------------------ */
 
 struct WmModule
 {
@@ -415,7 +415,7 @@ int wm_func_has_type(const WmFunc* f, const WmType* t);
 /* The module's last instance went: its owner is told (it may free it). */
 void wm_module_instance_gone(WmModule* module);
 
-/* ---- What instances hold: functions, globals, tables, memories (wm_instance.c, wm_memory.c)---------------------- */
+/* ---- What instances hold: functions, globals, tables, memories (wm_instance.c, wm_memory.c) ---------------------- */
 
 struct WmFunc
 {
@@ -515,7 +515,7 @@ struct WmMemory
 #define WM_MEMORY_CHANGES(m) ((void)0)
 #endif
 
-/* ---- Paged memory: frames, the TLB, the pager (wm_memory.c)------------------------------------------------------ */
+/* ---- Paged memory: frames, the TLB, the pager (wm_paging.c) ----------------------------------------------------- */
 
 #if WM_HAS_MMU
 #define WM_FRAME (1u << WM_FRAME_LOG2)
@@ -608,8 +608,10 @@ WmResult wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t l
 
 /* A memory's size in bytes. */
 #define WM_MEMORY_SIZE(mem) ((wm_size)(mem)->pages << (mem)->page_log2)
+/* An access outside a memory, as the memory functions answer it. */
+#define E_OOB WM_ERR_TRAP("trap: out of bounds memory access")
 
-/* ---- Instances and runtimes, and running them (wm_instance.c, wm_exec.c)----------------------------------------- */
+/* ---- Instances and runtimes, and running them (wm_instance.c, wm_exec.c) ----------------------------------------- */
 
 struct WmInstance
 {
@@ -750,7 +752,7 @@ WmResult wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames);
 WmRuntime* wm_runtimes(void);
 #endif
 
-/* ---- The numeric instructions (wm_exec.c)------------------------------------------------------------------------ */
+/* ---- The numeric instructions (wm_exec.c) ------------------------------------------------------------------------ */
 
 /*
  * The numeric instructions 0x45-0xC4, one byte each: bits 0-1 the operand
@@ -765,7 +767,7 @@ WmRuntime* wm_runtimes(void);
 #define WM_NUM_WIDE 8u
 extern const uint8_t wm_numeric[128];
 
-/* ---- Predecoding, the register loop and the code cache (wm_translate.c, wm_exec_fast.c.h, wm_code.c)------------- */
+/* ---- Predecoding, the register loop and the code cache (wm_translate.c, wm_exec_fast.c.h, wm_code.c) ------------- */
 
 /* Predecoding: the handlers' addresses, writing a function's records, and positions both ways. */
 /* Each handler's offset from the first, by kind; NULL when they span more than 16 bits can reach. */
@@ -889,7 +891,7 @@ extern const char wm_code_alone[];
 extern const char wm_code_back[];
 WmResult wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
 
-/* ---- Shared helpers---------------------------------------------------------------------------------------------- */
+/* ---- Shared helpers ---------------------------------------------------------------------------------------------- */
 
 /* CRC-32 (the polynomial of zlib and Ethernet) of data added to crc; start from 0xFFFFFFFF and invert at the end. */
 uint32_t wm_crc32(uint32_t crc, const void* data, uint32_t size);

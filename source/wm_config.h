@@ -13,7 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* ---- Sizes of memories------------------------------------------------------------------------------------------- */
+/* ---- Sizes of memories ------------------------------------------------------------------------------------------- */
 
 /* An implementation limit: memories bigger than this grow no further (memory.grow returns -1). */
 /*
@@ -32,7 +32,7 @@ typedef uint32_t wm_size;
 #define WM_MAX_PAGES WM_PAGE_LIMIT
 #endif
 
-/* ---- What the engine has: optional parts, checks, traces, the allocator------------------------------------------ */
+/* ---- What the engine has: optional parts, checks, traces, the allocator ------------------------------------------ */
 
 /*
  * WM_TINY: the smallest engine that runs most programs, for chips like an
@@ -142,7 +142,7 @@ typedef uint32_t wm_size;
 #error "WM_STORE_BYTES needs WM_HAS_ALLOCATOR"
 #endif
 
-/* ---- Speed against size, and the attributes the code is built with----------------------------------------------- */
+/* ---- Speed against size, and the attributes the code is built with ----------------------------------------------- */
 
 /*
  * Speed against size. WM_INLINE_OPS builds the per-type numeric functions
@@ -217,7 +217,7 @@ typedef uint32_t wm_size;
 #define WM_OP static __attribute__((noinline))
 #endif
 
-/* ---- How errors read--------------------------------------------------------------------------------------------- */
+/* ---- How errors read --------------------------------------------------------------------------------------------- */
 
 /*
  * Error messages. Terse errors (the default on AVR, where string constants
@@ -255,7 +255,7 @@ extern const char wm_error_unsupported[];
 /* The heap had no room: the one error every part of the engine gives for it. */
 #define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
 
-/* ---- Tables and programs in flash (AVR)-------------------------------------------------------------------------- */
+/* ---- Tables and programs in flash (AVR) -------------------------------------------------------------------------- */
 
 /* Read-only tables: in flash on AVR, read with WM_ROM8 and WM_ROM32. */
 #ifdef __AVR__
@@ -277,14 +277,14 @@ extern const char wm_error_unsupported[];
 #define WM_RD8(p) (*(const uint8_t*)(p))
 #endif
 
-/* ---- References-------------------------------------------------------------------------------------------------- */
+/* ---- References -------------------------------------------------------------------------------------------------- */
 
 /* Slots of a reference: as wide as a pointer. */
 #ifndef WM_REF_SLOTS
 #define WM_REF_SLOTS ((uint32_t)((sizeof(uintptr_t) + 3u) / 4u))
 #endif
 
-/* ---- Predecoded code, paged memory and runtimes' stacks---------------------------------------------------------- */
+/* ---- Predecoded code, paged memory and runtimes' stacks ---------------------------------------------------------- */
 
 /*
  * Predecoding (WM_PREDECODE): at its first call a function is also written

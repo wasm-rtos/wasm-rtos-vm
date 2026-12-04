@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Paging in a file of its own, and fewer conditions in the middle of the
+  code** (no change in behavior): `wm_paging.c` holds paged memory (frames,
+  the TLB, the pager, taking frames out of RAM) under one `WM_HAS_MMU`,
+  with its stubs for builds without it; `wm_memory.c` keeps memory itself
+  (210 lines), reaching paging only through `wm_paging` at its seams, and
+  `wm_memory_pin` joined the other memory functions there. Conditions that
+  repeated the one around them (`#if WM_PREDECODE` inside `#if
+  WM_PREDECODE`, an `#if !WM_PREDECODE` there that never compiled) and two
+  blocks of one condition in a row are gone: 21 lines, the same object
+  code in every build. The section headings of `wm_internal.h` and
+  `wm_config.h` have their space back. ESP32 firmware 12 bytes larger
+  (two files' alignment), RAM the same; without paging the same size.
+
 - **The engine's shared header, readable** (no change in the code built:
   every object file the same): how a build is made (its settings, the
   platform's attributes, how errors read) moved from `wm_internal.h` to
