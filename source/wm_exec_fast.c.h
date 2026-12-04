@@ -19,14 +19,6 @@ static const char wm_stack_stop[] = "stack short";
 const char wm_fuel_short[] = "fuel short of a segment";
 
 #if WM_HAS_MMU
-/* The host address of size bytes at ea of a paged memory, through the TLB, or NULL (as the fast loop's). */
-static WM_ALWAYS_INLINE uint8_t* tlb_host(const WmTlb* tlb, uint32_t ea, uint32_t size, uint32_t space, int store)
-{
-    const WmTlbEntry* e = &tlb->entries[(ea >> WM_FRAME_LOG2) & (WM_TLB_ENTRIES - 1u)];
-    uint32_t want = (ea & (WM_FRAME_MASK | (size - 1u))) | (space << 3);
-    return (store ? e->wtag : e->tag) == want ? (uint8_t*)((uintptr_t)ea + e->addend) : NULL;
-}
-
 /*
  * The register loop stopped at an access of a paged memory the TLB did not
  * have (rt->fault_*, the record at saved.pc): make the frame and fill the
@@ -495,7 +487,7 @@ access:
     {
         /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
         rt->caller = code, rt->caller_inst = inst;
-        if (__builtin_expect(!paged_access(inst->memory, op, offset, sp, &trap), 0))
+        if (__builtin_expect(!paged_access(rt->tlb, inst->memory, op, offset, sp, &trap), 0))
         {
             /* No heap for the frame: the record (r_access's two cells or r_access_far's three) runs again (decision 26). */
             if (!strncmp(trap, "exhaustion", 10))

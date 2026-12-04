@@ -462,7 +462,7 @@ in_place:;
                 /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
                 rt->caller = code, rt->caller_inst = inst;
                 {
-                    uint32_t* moved = paged_access(inst->memory, WM_OP_I32_LOAD, offset, sp, &trap);
+                    uint32_t* moved = paged_access(rt->tlb, inst->memory, WM_OP_I32_LOAD, offset, sp, &trap);
                     if (__builtin_expect(!moved, 0))
                         WAIT_OR_TRAP(trap);
                     sp = moved;
@@ -490,7 +490,7 @@ in_place:;
                 /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
                 rt->caller = code, rt->caller_inst = inst;
                 {
-                    uint32_t* moved = paged_access(inst->memory, WM_OP_I32_STORE, offset, sp, &trap);
+                    uint32_t* moved = paged_access(rt->tlb, inst->memory, WM_OP_I32_STORE, offset, sp, &trap);
                     if (__builtin_expect(!moved, 0))
                         WAIT_OR_TRAP(trap);
                     sp = moved;
@@ -737,7 +737,7 @@ in_place:;
                     /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
                     rt->caller = code, rt->caller_inst = inst;
                     {
-                        uint32_t* moved = paged_access(inst->memory, op, offset, sp, &trap);
+                        uint32_t* moved = paged_access(rt->tlb, inst->memory, op, offset, sp, &trap);
                         if (__builtin_expect(!moved, 0))
                             WAIT_OR_TRAP(trap);
                         sp = moved;

@@ -881,6 +881,8 @@ void wm_tlb_init(WmTlb* tlb);
  * (unaligned, across frames, no address space number), or a trap.
  */
 WmResult wm_page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
+/* The same for a frame already in RAM or untouched; wm_page_emulate for one in storage or being read, which it leaves. */
+WmResult wm_page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
 extern const char wm_page_emulate[];
 /* One byte of a memory, reading an untouched frame as zero. */
 uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);

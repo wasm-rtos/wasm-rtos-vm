@@ -188,19 +188,32 @@ static WM_IMM void store_bytes(uint8_t* p, uint64_t v, uint8_t size)
 }
 
 #if WM_HAS_MMU
+/* The host address of size bytes at ea of a paged memory, through the TLB, or NULL (as the fast loop's). */
+static WM_ALWAYS_INLINE uint8_t* tlb_host(const WmTlb* tlb, uint32_t ea, uint32_t size, uint32_t space, int store)
+{
+    const WmTlbEntry* e = &tlb->entries[(ea >> WM_FRAME_LOG2) & (WM_TLB_ENTRIES - 1u)];
+    uint32_t want = (ea & (WM_FRAME_MASK | (size - 1u))) | (space << 3);
+    return (store ? e->wtag : e->tag) == want ? (uint8_t*)((uintptr_t)ea + e->addend) : NULL;
+}
+
 /*
- * A memory access through the memory functions, for paged memory off the
- * fast path (unaligned, across frames, or no TLB to cache it). sp is before
- * the access; the result is sp after it, or NULL with *trap set.
+ * An access of a paged memory off the register loop's own records (the
+ * loop in place, and the register loop's other accesses): through the TLB,
+ * filled once on a miss, else through the memory functions (unaligned,
+ * across frames, no address space number). sp is before the access; the
+ * result is sp after it, or NULL with *trap set.
  */
-static uint32_t* paged_access(WmMemory* memory, uint8_t op, uint32_t offset, uint32_t* sp, WmResult* trap)
+static WM_NOINLINE uint32_t* paged_access(WmTlb* tlb, WmMemory* memory, uint8_t op, uint32_t offset, uint32_t* sp,
+                                          WmResult* trap)
 {
     uint8_t d = WM_ROM8(ACCESS + (op - WM_FIRST_ACCESS));
     uint8_t size = (uint8_t)(1u << (d & 3u));
+    int store = op >= WM_OP_I32_STORE;
     uint8_t bytes[8];
+    uint8_t* host;
     uint64_t value = 0;
     uint64_t ea;
-    if (op >= WM_OP_I32_STORE)
+    if (store)
     {
         if (d & 8u)
         {
@@ -216,14 +229,24 @@ static uint32_t* paged_access(WmMemory* memory, uint8_t op, uint32_t offset, uin
         *trap = T_OOB_MEMORY;
         return NULL;
     }
-    if (op >= WM_OP_I32_STORE)
+    /* Filled on a miss and looked up again, once. */
+    for (int filled = 0;; filled = 1)
+        if ((host = tlb_host(tlb, (uint32_t)ea, size, memory->space, store)) || filled ||
+            wm_page_fill(tlb, memory, *sp, offset, size, store))
+            break;
+    if (store)
     {
         for (uint32_t i = 0; i < size; ++i)
             bytes[i] = (uint8_t)(value >> (8u * i));
-        *trap = wm_memory_write(memory, (uint32_t)ea, bytes, size);
-        return *trap ? NULL : sp;
+        if (host)
+            memcpy(host, bytes, size);
+        else
+            *trap = wm_memory_write(memory, (uint32_t)ea, bytes, size);
+        return host || !*trap ? sp : NULL;
     }
-    if ((*trap = wm_memory_read(memory, (uint32_t)ea, bytes, size)))
+    if (host)
+        memcpy(bytes, host, size);
+    else if ((*trap = wm_memory_read(memory, (uint32_t)ea, bytes, size)))
         return NULL;
     for (uint32_t i = 0; i < size; ++i)
         value |= (uint64_t)bytes[i] << (8u * i);

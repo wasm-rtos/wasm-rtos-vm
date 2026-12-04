@@ -2747,6 +2747,37 @@ A host without it gets a memory in one block or none.
   the kernel's tests without it only `guest_buffer_frames` failed: its heap
   has no block for the program's memory, which is the case paging is for.
 
+### Later (2026-12-04): every access of a paged memory goes through the TLB
+
+The register loop's own loads and stores of `i32` find a paged memory's
+frame in the TLB (decision 4's 10%); the other accesses (bytes and
+halves, `i64`, the ones without a record of their own, `r_access`) and
+every access of the loop in place went through the memory functions each
+time (`paged_access`: `wm_memory_read` and a copy), and never filled the
+TLB. Arduino code is full of them: on an ESP32 a sketch's memory (128
+KiB, no such block) is paged, and its `digitalWrite` took 10.45 µs
+where a memory in one block took 5.95.
+
+`paged_access` now looks in the TLB first and fills it once on a miss
+(`wm_page_fill`: `wm_page_fault`, as a record's fault does, for a frame
+that needs no reading); what the TLB cannot hold (unaligned, across
+frames, an uncached space) and a frame in the pager's storage or being
+read go on through the memory functions, as before: a first version that
+filled those too started a read the loop in place then waited for at
+once (the kernel's `page_store` test, sanitized, caught it). The loops
+are not touched but for passing the runtime's TLB.
+
+| A paged memory | Before | After |
+|---|---:|---:|
+| Computer, a sketch's `digitalWrite`, host instructions | 1213 million | 868 million |
+| Computer, a byte of `SPI.transfer` | 711 million | 462 million |
+| ESP32, `digitalWrite` / `digitalRead` / an SPI byte | 10.45 / 9.15 / 5.9 µs | 9.55 / 8.65 / 5.5 µs |
+
+A memory in one block is not touched: CoreMark on a computer the same
+(6.49 host instructions a fuel unit), on an ESP32 from flash 19.97 →
+20.27 (with the loop in IRAM 22.37 → 21.95, its layout; decision 5).
+`wm_exec.c` and `wm_memory.c`: Cortex-M4 +312 bytes, Xtensa +262; AVR has no paging.
+
 ## 31. Whoever keeps code images is told of every module
 
 **Decided and built (2026-12-02).** The user, on whether a loader's
