@@ -811,8 +811,6 @@ static const char* const g_record_names[WM_R_COUNT] = {
 #define WM_REC(NAME, name) #name,
 #include "wm_defs.def"
 };
-#endif
-#if WM_PREDECODE
 static uint64_t g_profile_records[WM_R_COUNT];
 /* The previous record's kind first, WM_R_COUNT for none yet. */
 static uint64_t g_profile_pairs[WM_R_COUNT + 1u][WM_R_COUNT];

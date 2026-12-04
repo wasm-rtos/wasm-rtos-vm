@@ -533,7 +533,6 @@ static WmResult to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, co
     }
     if (result)
         return result;
-#if WM_PREDECODE
     {
         /* A segment's start is its SEG; anywhere else (the top frame only) the loop in place goes on. */
         WmTail* tail;
@@ -553,7 +552,6 @@ static WmResult to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, co
         *inplace = 1;
         return NULL;
     }
-#endif
 }
 #endif
 
