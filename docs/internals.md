@@ -4,6 +4,31 @@ For people who change the engine. Using it needs only the
 [README](../README.md). Why it is so: [decisions.md](decisions.md); what
 was tried and not kept: [experiments.md](experiments.md).
 
+## Files
+
+Each file opens with its topic. What they share is `source/wm_internal.h`,
+in sections that name the files behind them; how a build is made (its
+settings, the platform's attributes) is `source/wm_config.h`.
+
+| File | Topic |
+|---|---|
+| `wm.h` | what a host uses |
+| `wm_config.h` | how a build is made: optional parts, speed against size, errors, flash on AVR |
+| `wm_internal.h` | the structures and functions the engine's files share |
+| `wm_defs.def` | every instruction, described once (decision 22) |
+| `wm_module.c` | decoding and validating a module |
+| `wm_instance.c` | instances, the objects they share, host functions, runtimes and calls |
+| `wm_store.c` | stores: the owner of what a process makes |
+| `wm_memory.c` | linear memory: one block, or paged in frames |
+| `wm_exec.c` | running code: what both loops share, and the call between them |
+| `wm_exec_inplace.c.h` | the loop over the module's own bytes |
+| `wm_exec_fast.c.h` | the register loop over predecoded records |
+| `wm_translate.c` | predecoding: a function written as records |
+| `wm_code.c` | the code cache, its area and code images |
+| `wm_snapshot.c` | snapshots of a suspended call |
+| `wm_heap.c`, `wm_heap.h` | a heap of the engine's own (TLSF) |
+| `wm_wasi.c`, `wm_wasi.h` | WASI without files |
+
 ## Loading
 
 Loading decodes and validates the whole module once and builds a side
