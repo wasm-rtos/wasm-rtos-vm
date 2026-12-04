@@ -7,7 +7,9 @@
   predecoded runs in place by itself, from side table entries the module
   keeps for it, until they fit; the module stays predecoded. Before, the
   whole module ran in place for good: an Arduino sketch on an ESP32 short
-  of heap, 1.37 µs an instruction against 0.18 now.
+  of heap, 1.37 µs an instruction against 0.18 now. Refused at a call
+  too, such a function runs in place for good instead of translating
+  again at every call (an Arduino example on an ESP32: 30.7 → 27.3 s).
 
 - **A host may count its functions' calls** (decision 34): host functions
   made after `wm_set_profile` count their calls and the time in them on the

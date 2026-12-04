@@ -831,9 +831,20 @@ WmResult wm_code_load(WmModule* m, WmCode* code)
         return NULL;
     if (!WM_RUNS_FAST(m))
         return WM_ERR_TRAP("trap: a call into code that is not predecoded");
-    /* One not checked at load (wm_fast_predecode) keeps its entries, and runs in place when its records cannot be made. */
+    /*
+     * One not checked at load (wm_fast_predecode) keeps its entries, and runs
+     * in place when its records cannot be made; refused at a call too, it
+     * runs in place for good, as HotSpot leaves a method it could not compile.
+     */
+    if (code->unchecked == 2)
+        return E_MEMORY;
     if ((result = wm_code_make(m, code, code->unchecked ? m->side + code->side : NULL)))
-        return code->unchecked ? E_MEMORY : result;
+    {
+        if (!code->unchecked)
+            return result;
+        code->unchecked = 2;
+        return E_MEMORY;
+    }
     code->used = 1;
     if (code->mapped)
         return NULL;

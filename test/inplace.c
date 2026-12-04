@@ -321,16 +321,19 @@ int main(int argc, char** argv)
     if (g_inst)
     {
         WmFunc* fib = export_func(g_inst, "fib");
-        Run usual, run;
+        Run usual, sliced, run;
         check(wm_module_predecoded(module) == NULL, "a module short of room at load still runs predecoded");
-        run_whole(rt, REFUSED, fib, 15, &run);
-        check(wm_code_cache_bytes() == 0, "fib(15), still no room: in place, no records");
-        check(!run_whole(rt, USUAL, fib, 15, &usual) && wm_code_cache_bytes() > 0, "fib(15), room again: its records made");
-        same(&usual, &run, "fib(15) in place and from its records");
-        check(!run_sliced(&rt, USUAL, 0, fib, 15, &usual), "fib(15) in slices");
+        check(!run_whole(rt, USUAL, fib, 15, &usual) && wm_code_cache_bytes() > 0, "fib(15), room at its call: its records made");
+        check(!run_sliced(&rt, USUAL, 0, fib, 15, &sliced), "fib(15) in slices");
         wm_code_cache_trim(0);
-        check(!run_sliced(&rt, REFUSED, 1, fib, 15, &run), "fib(15) in slices through snapshots, no room");
-        same(&usual, &run, "fib(15) in place through snapshots, its entries kept by the module");
+        run_whole(rt, REFUSED, fib, 15, &run);
+        check(wm_code_cache_bytes() == 0, "fib(15), no room at its call either: in place");
+        same(&usual, &run, "fib(15) in place, from the entries the module kept");
+        check(!run_whole(rt, USUAL, fib, 15, &run) && wm_code_cache_bytes() == 0, "fib(15), room again: in place for good");
+        same(&usual, &run, "fib(15) in place for good");
+        check(!run_sliced(&rt, USUAL, 1, fib, 15, &run) && wm_code_cache_bytes() == 0,
+              "fib(15) in slices through snapshots: in place for good");
+        same(&sliced, &run, "fib(15) in place through snapshots");
         {
             WmFunc* square = export_func(g_inst, "square");
             check(!run_whole(rt, USUAL, square, 9, &usual), "square(9)");
