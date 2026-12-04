@@ -558,6 +558,10 @@ typedef struct WmCode
     uint8_t pinned;
     /* fast points into the code image: nothing to free, not counted in the cache. */
     uint8_t mapped;
+#if WM_PREDECODE
+    /* Its records found no room when the module was predecoded: made at a call, it runs in place while they do not fit. */
+    uint8_t unchecked;
+#endif
     /* What the loop in place needs to run part or all of it (wm_reg_side), or NULL. */
     WmTail* tail;
 } WmCode;
@@ -1073,7 +1077,7 @@ WmResult wm_code_heights(const WmModule* module, uint32_t index, uint16_t* heigh
 uint32_t wm_reg_sides_before(const WmModule* module, const WmCode* code, uint32_t offset);
 /* What the loop in place needs to run part or all of a function (decision 21): its side table, in its tail. */
 WmResult wm_reg_side(WmModule* module, WmCode* code, WmTail** out);
-void wm_reg_tail_free(WmTail* tail);
+void wm_reg_tail_free(WmCode* code);
 /*
  * Places from the map after a function's records (decision 28), without
  * heap: the segment whose SEG is at cell; the place at offset. 1 when there

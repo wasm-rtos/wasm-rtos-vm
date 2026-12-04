@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **No room at load slows one function, not its module** (decision 21,
+  later): a function whose records find no room while the module is
+  predecoded runs in place by itself, from side table entries the module
+  keeps for it, until they fit; the module stays predecoded. Before, the
+  whole module ran in place for good: an Arduino sketch on an ESP32 short
+  of heap, 1.37 µs an instruction against 0.18 now.
+
 - **A host may count its functions' calls** (decision 34): host functions
   made after `wm_set_profile` count their calls and the time in them on the
   host's clock (`wm_host_function_counts`); `wm_frames` names the functions
