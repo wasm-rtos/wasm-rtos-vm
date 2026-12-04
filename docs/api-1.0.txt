@@ -1,6 +1,6 @@
 # The public API at 1.0, by header (tools/check-api.py). Names are only added.
 
-# source/wm.h
+# include/wm.h
 WM_EXTERNREF
 WM_EXTERN_FUNC
 WM_EXTERN_GLOBAL
@@ -143,7 +143,7 @@ wm_trap
 wm_type_slots
 wm_yield
 
-# source/wm_wasi.h
+# include/wm_wasi.h
 WmResult
 WmWasiHost
 uint32_t
@@ -162,7 +162,7 @@ wm_dylink_instance
 wm_dylink_load
 wm_module_is_dylink
 
-# source/wm_heap.h
+# include/wm_heap.h
 WmHeap
 WmHeapStats
 wm_heap_allocator

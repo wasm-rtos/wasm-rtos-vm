@@ -8,7 +8,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include "../source/wm.h"
+#include "../include/wm.h"
 
 static int g_failures;
 

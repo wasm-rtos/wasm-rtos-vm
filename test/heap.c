@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../source/wm_heap.h"
+#include "../include/wm_heap.h"
 #include "test.h"
 
 static unsigned g_seed = 12345;

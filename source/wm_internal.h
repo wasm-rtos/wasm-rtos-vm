@@ -8,7 +8,7 @@
 #ifndef WM_INTERNAL_H
 #define WM_INTERNAL_H
 
-#include "wm.h"
+#include "../include/wm.h"
 #include "wm_config.h"
 
 #include <stddef.h>

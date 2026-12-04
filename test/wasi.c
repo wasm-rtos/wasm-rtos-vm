@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "test.h"
-#include "../source/wm_wasi.h"
+#include "../include/wm_wasi.h"
 
 static char g_out[64];
 static uint32_t g_out_length, g_slept;

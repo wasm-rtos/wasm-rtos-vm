@@ -9,7 +9,7 @@ mcu="${1:-atmega328p}"
 shift || true
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-"$AVR_BIN/avr-gcc" -mmcu="$mcu" -Os -std=gnu99 -ffunction-sections -fdata-sections -Isource "$@" \
+"$AVR_BIN/avr-gcc" -mmcu="$mcu" -Os -std=gnu99 -ffunction-sections -fdata-sections -Iinclude "$@" \
     -Wl,--gc-sections tools/avr/size-main.c source/wm_*.c -o "$out/wm.elf"
 "$AVR_BIN/avr-size" "$out/wm.elf" | awk 'NR == 2 { printf "flash %d  ram %d (data %d, bss %d)\n", $1 + $2, $2 + $3, $2, $3 }'
 if [ -n "${SYMBOLS:-}" ]; then

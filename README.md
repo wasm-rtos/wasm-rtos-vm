@@ -57,11 +57,13 @@ How these work inside: [docs/internals.md](docs/internals.md).
 
 ## Building
 
-Add the files of `source/` to your project; there is nothing to configure
-or generate:
+Two folders: `include/` is all a host includes (`wm.h`, and `wm_wasi.h`,
+`wm_heap.h` when it uses them); `source/` is the engine itself, built and
+never included. Add them to your project; there is nothing to configure or
+generate:
 
 ```sh
-cc -std=gnu99 -O2 your_main.c source/*.c -lm
+cc -std=gnu99 -O2 -I include your_main.c source/*.c -lm
 ```
 
 On Arduino and ESP-IDF build the engine's files with `-fjump-tables

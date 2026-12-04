@@ -5,7 +5,7 @@
  * before runs in place for good, and has no code image.
  */
 #include <stdio.h>
-#include "../source/wm.h"
+#include "../include/wm.h"
 
 /* The store this program's objects are made in (decision 25): one for the whole run. */
 static WmStore* test_store(void)

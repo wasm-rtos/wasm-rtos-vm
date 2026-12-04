@@ -10,12 +10,12 @@
  * its data would be. The last block of the heap is a sentinel of size 0
  * that is never free.
  */
-#include "wm_heap.h"
+#include "../include/wm_heap.h"
 
 #include <stdint.h>
 #include <string.h>
 
-#include "wm.h"
+#include "../include/wm.h"
 
 #ifndef WM_HEAP_MAX_LOG2
 /* 4 GiB, 16 MiB on 32-bit chips, 32 KiB where size_t has 16 bits (AVR). */
