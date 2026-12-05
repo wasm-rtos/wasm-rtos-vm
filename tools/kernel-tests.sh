@@ -19,13 +19,7 @@ EXTRA_CFLAGS="${CFLAGS:-}"
 TIMEOUT="${TIMEOUT:-300}"
 out="$VM/build/kernel-tests${CFLAGS:+-paged}${SANITIZE:+-sanitized}"
 rm -rf "$out"
-mkdir -p "$out/kernel/vm" "$out/tests"
-for f in "$KERNEL"/*.c "$KERNEL"/*.h; do ln -s "$f" "$out/kernel/"; done
-ln -s "$KERNEL/include" "$out/kernel/include"
-# The devices (the kernel's hw/ submodule, its decision 14).
-ln -s "$KERNEL/hw" "$out/kernel/hw"
-ln -s "$VM/source" "$out/kernel/vm/source"
-ln -s "$VM/include" "$out/kernel/vm/include"
+mkdir -p "$out/tests"
 cp -R "$TESTS_DIR"/. "$out/tests/"
 
 names=("$@")
@@ -33,10 +27,10 @@ if [ "${#names[@]}" -eq 0 ]; then
     for dir in "$out"/tests/*/; do names+=("$(basename "$dir")"); done
 fi
 common=(-std=c11 -O1 -g ${SANITIZE:+-fsanitize=address,undefined} -w -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L
-        $EXTRA_CFLAGS -I"$out/kernel" -I"$VM/include")
+        $EXTRA_CFLAGS -I"$KERNEL/include" -I"$KERNEL/hw/include" -I"$VM/include" -I"$KERNEL/source")
 jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 
-# The kernel, its devices and the engine built once for each set of a test's
+# The kernel, its devices (its hw/ submodule) and this engine built once for each set of a test's
 # flags (most tests have none), every file on its own, in parallel; a test then
 # builds its main.c and links. Prints the objects' directory, or fails.
 objects_for() {
@@ -45,8 +39,8 @@ objects_for() {
     if [ ! -f "$at/done" ]; then
         mkdir -p "$at"
         {
-            for f in "$out"/kernel/*.c; do echo "$f $at/k_$(basename "$f" .c).o"; done
-            for f in "$out"/kernel/hw/*.c; do echo "$f $at/h_$(basename "$f" .c).o"; done
+            for f in "$KERNEL"/source/*.c; do echo "$f $at/k_$(basename "$f" .c).o"; done
+            for f in "$KERNEL"/hw/source/*.c; do echo "$f $at/h_$(basename "$f" .c).o"; done
             for f in "$VM"/source/wm_*.c; do echo "$f $at/v_$(basename "$f" .c).o"; done
         } >"$at/list"
         # The compiler and its flags first; xargs adds a source and its object last.
