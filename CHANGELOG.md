@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **One topic per file** (code moved word for word, no change in
+  behavior; the loops' machine code the same on Mac and Xtensa):
+  `wm_instance.c` keeps instances and the objects they share; runtimes (a
+  call's stack and frames, fuel, calling and resuming, the trace of a
+  trap) moved to `wm_runtime.c`, the engine's allocations and what a store
+  is charged to `wm_store.c`. Code images moved from `wm_code.c` to
+  `wm_code_image.c`; whether a module runs predecoded
+  (`wm_fast_predecode`, `wm_module_predecode`) from `wm_module.c` to
+  `wm_translate.c`; what a module says of itself — an import's type
+  (`wm_module_import_type`) and a function's name (`wm_func_name`) — to
+  `wm_module.c`. Uno 14 bytes larger (calls between files), within its
+  budget.
+
 - **What a host includes, apart** (the paths change, nothing else): `wm.h`,
   `wm_wasi.h` and `wm_heap.h` moved to `include/`, which is all a host
   adds to its include path (`-I include`); `source/` is the engine, built

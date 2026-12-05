@@ -1446,4 +1446,73 @@ WmResult wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp,
     return result;
 }
 
+
+/*
+ * Predecoding only speeds the module up. Whether every function can be
+ * predecoded is found when the first instance has its memory: each one is
+ * predecoded once (other modules' records go if there is no room) and its
+ * records let go, and the side table goes too. The records the module then
+ * runs on are made at each function's first call, from its side table
+ * entries made again (wm_code_side), and come and go with the code cache
+ * (wm_code.c). A module that cannot be predecoded, or without the memory to
+ * try, runs in place. Reached through wm_fast (decision 29).
+ */
+void wm_fast_predecode(WmModule* m)
+{
+    WmResult predecoded = NULL;
+    uint32_t defined = m->func_count - m->func_imports;
+    if (m->predecode_tried)
+        return;
+    m->predecode_tried = 1;
+    /* A code image was made from these functions: they can be (wm_code_image_map checked it). */
+    for (uint32_t i = 0; !predecoded && !m->image && i < defined; ++i)
+    {
+        predecoded = wm_code_make(m, &m->codes[i], m->side + m->codes[i].side);
+        /* No room for its records now: the function's, not the module's; it runs in place while they find none (decision 21). */
+        if (predecoded && !strncmp(predecoded, "exhaustion", 10))
+            m->codes[i].unchecked = 1, predecoded = NULL;
+        wm_area_free(m->codes[i].own);
+        m->codes[i].records = NULL;
+        m->codes[i].record_cells = 0;
+    }
+    m->predecode_result = predecoded;
+    if (!predecoded)
+    {
+        /*
+         * Records are made again from the function's entries, made again too
+         * (wm_code_side): only their count stays. A function without room
+         * for its records keeps its entries here instead, counted from its
+         * own first as wm_code_side gives them, so it runs in place, and its
+         * records are made, with no heap for them (decision 21).
+         */
+        int kept = 0;
+        for (uint32_t i = 0; i < defined; ++i)
+            if (m->codes[i].unchecked)
+            {
+                uint32_t end = i + 1u < defined ? m->codes[i + 1u].side : m->side_count;
+                for (uint32_t s = m->codes[i].side; s < end; ++s)
+                    m->side[s].st = (wm_side_t)(m->side[s].st - m->codes[i].side);
+                kept = 1;
+            }
+        if (!kept)
+        {
+            wm_free(m->side);
+            m->side = NULL;
+        }
+        wm_code_add_module(m);
+    }
+}
+
+/* Settled once, before the first instance: predecoded when the register loop was added by then, in place for good if not. */
+void wm_module_predecode(WmModule* m)
+{
+    if (wm_fast)
+        wm_fast->predecode(m);
+    else if (!m->predecode_tried)
+    {
+        m->predecode_tried = 1;
+        m->predecode_result = WM_ERR_UNSUPPORTED("unsupported: the register loop is not added (wm_fast_add)");
+    }
+}
+
 #endif

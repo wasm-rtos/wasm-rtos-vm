@@ -18,16 +18,18 @@ is a host's to include.
 | `wm_config.h` | how a build is made: optional parts, speed against size, errors, flash on AVR |
 | `wm_internal.h` | the structures and functions the engine's files share |
 | `wm_defs.def` | every instruction, described once (decision 22) |
-| `wm_module.c` | decoding and validating a module |
-| `wm_instance.c` | instances, the objects they share, host functions, runtimes and calls |
-| `wm_store.c` | stores: the owner of what a process makes |
+| `wm_module.c` | decoding and validating a module, and what it says of itself (imports, exports, names) |
+| `wm_instance.c` | instances and the objects they share: host functions, globals, tables |
+| `wm_runtime.c` | runtimes: a call's stack and frames, fuel, calling and resuming, the trace of a trap |
+| `wm_store.c` | stores: the owner of what a process makes, and the engine's allocations charged to it |
 | `wm_memory.c` | linear memory: made, grown, read and written; one block, or through paging |
 | `wm_paging.c` | paged memory: frames, the TLB, the pager, taking frames out of RAM (added by `wm_paging_add`) |
 | `wm_exec.c` | running code: what both loops share, and the call between them |
 | `wm_exec_inplace.c.h` | the loop over the module's own bytes |
 | `wm_exec_fast.c.h` | the register loop over predecoded records |
-| `wm_translate.c` | predecoding: a function written as records |
-| `wm_code.c` | the code cache, its area and code images |
+| `wm_translate.c` | predecoding: a function written as records, and whether a module runs on them |
+| `wm_code.c` | the code cache and its area |
+| `wm_code_image.c` | code images: a module's records written once, mapped where they lie |
 | `wm_snapshot.c` | snapshots of a suspended call |
 | `wm_heap.c`, `include/wm_heap.h` | a heap of the engine's own (TLSF) |
 | `wm_wasi.c`, `include/wm_wasi.h` | WASI without files |
