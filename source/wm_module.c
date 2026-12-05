@@ -1,5 +1,7 @@
 /*
- * Decoding and validation: everything a module needs before it can run.
+ * Decoding and validation: everything a module needs before it can run;
+ * then what a module says of itself (imports, exports, custom sections,
+ * function names).
  *
  * Errors are sticky: the reader keeps the first one, reads after it give
  * zeros, and the code checks once per section or instruction instead of
@@ -1786,78 +1788,6 @@ uint32_t wm_module_code_bytes(const WmModule* m)
     return (uint32_t)bytes;
 }
 
-#if WM_PREDECODE
-/*
- * Predecoding only speeds the module up. Whether every function can be
- * predecoded is found when the first instance has its memory: each one is
- * predecoded once (other modules' records go if there is no room) and its
- * records let go, and the side table goes too. The records the module then
- * runs on are made at each function's first call, from its side table
- * entries made again (wm_code_side), and come and go with the code cache
- * (wm_code.c). A module that cannot be predecoded, or without the memory to
- * try, runs in place. Reached through wm_fast (decision 29).
- */
-void wm_fast_predecode(WmModule* m)
-{
-    WmResult predecoded = NULL;
-    uint32_t defined = m->func_count - m->func_imports;
-    if (m->predecode_tried)
-        return;
-    m->predecode_tried = 1;
-    /* A code image was made from these functions: they can be (wm_code_image_map checked it). */
-    for (uint32_t i = 0; !predecoded && !m->image && i < defined; ++i)
-    {
-        predecoded = wm_code_make(m, &m->codes[i], m->side + m->codes[i].side);
-        /* No room for its records now: the function's, not the module's; it runs in place while they find none (decision 21). */
-        if (predecoded && !strncmp(predecoded, "exhaustion", 10))
-            m->codes[i].unchecked = 1, predecoded = NULL;
-        wm_area_free(m->codes[i].own);
-        m->codes[i].records = NULL;
-        m->codes[i].record_cells = 0;
-    }
-    m->predecode_result = predecoded;
-    if (!predecoded)
-    {
-        /*
-         * Records are made again from the function's entries, made again too
-         * (wm_code_side): only their count stays. A function without room
-         * for its records keeps its entries here instead, counted from its
-         * own first as wm_code_side gives them, so it runs in place, and its
-         * records are made, with no heap for them (decision 21).
-         */
-        int kept = 0;
-        for (uint32_t i = 0; i < defined; ++i)
-            if (m->codes[i].unchecked)
-            {
-                uint32_t end = i + 1u < defined ? m->codes[i + 1u].side : m->side_count;
-                for (uint32_t s = m->codes[i].side; s < end; ++s)
-                    m->side[s].st = (wm_side_t)(m->side[s].st - m->codes[i].side);
-                kept = 1;
-            }
-        if (!kept)
-        {
-            wm_free(m->side);
-            m->side = NULL;
-        }
-        wm_code_add_module(m);
-    }
-}
-#endif
-
-#if WM_PREDECODE
-/* Settled once, before the first instance: predecoded when the register loop was added by then, in place for good if not. */
-void wm_module_predecode(WmModule* m)
-{
-    if (wm_fast)
-        wm_fast->predecode(m);
-    else if (!m->predecode_tried)
-    {
-        m->predecode_tried = 1;
-        m->predecode_result = WM_ERR_UNSUPPORTED("unsupported: the register loop is not added (wm_fast_add)");
-    }
-}
-#endif
-
 /*
  * Function index (of the module's own) validated once more against a copy
  * of the module whose side table starts empty, up to stop if not NULL,
@@ -2008,6 +1938,25 @@ static void extern_type(const WmModule* m, uint8_t kind, uint32_t index, WmExter
     }
 }
 
+int wm_module_import_type(const WmModule* m, const char* name, const uint8_t** params, uint32_t* param_count,
+                          const uint8_t** results, uint32_t* result_count)
+{
+    for (uint32_t i = 0; i < m->import_count; ++i)
+    {
+        const WmImport* imp = &m->imports[i];
+        if (imp->kind == WM_EXTERN_FUNC && (const char*)imp->name == name)
+        {
+            const WmType* t = &m->types[m->func_types[imp->index]];
+            *params = t->params;
+            *param_count = t->param_count;
+            *results = t->results;
+            *result_count = t->result_count;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 uint32_t wm_module_imports(const WmModule* m, uint32_t index, WmExternType* out)
 {
     if (out && index < m->import_count)
@@ -2093,4 +2042,69 @@ uint32_t wm_module_custom_sections(const WmModule* m, const char* name, uint32_t
         }
     }
     return count;
+}
+
+#if WM_HAS_TRACE
+/* An unsigned LEB128 number of at most 32 bits that ends before end. */
+static int name_leb(const uint8_t** p, const uint8_t* end, uint32_t* out)
+{
+    uint32_t value = 0;
+    uint32_t shift = 0;
+    uint8_t byte;
+    do
+    {
+        if (*p >= end || shift > 28u)
+            return 0;
+        byte = WM_RD8((*p)++);
+        value |= (uint32_t)(byte & 0x7Fu) << shift;
+        shift += 7u;
+    } while (byte & 0x80u);
+    *out = value;
+    return 1;
+}
+#endif
+
+/* Custom sections are not validated: the name section is read with every bound checked. */
+const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
+{
+#if WM_HAS_TRACE
+    const uint8_t* p;
+    const uint8_t* end;
+    if (!m || !m->names)
+        return NULL;
+    p = m->bytes + m->names;
+    end = p + m->names_size;
+    while (p < end)
+    {
+        uint8_t id = WM_RD8(p++);
+        uint32_t size, count;
+        const uint8_t* next;
+        if (!name_leb(&p, end, &size) || size > (uint32_t)(end - p))
+            return NULL;
+        next = p + size;
+        /* Subsection 1: the function names, by index. */
+        if (id == 1u)
+        {
+            if (!name_leb(&p, next, &count))
+                return NULL;
+            while (count--)
+            {
+                uint32_t i, n;
+                if (!name_leb(&p, next, &i) || !name_leb(&p, next, &n) || n > (uint32_t)(next - p))
+                    return NULL;
+                if (i == index)
+                {
+                    *length = n;
+                    return (const char*)p;
+                }
+                p += n;
+            }
+            return NULL;
+        }
+        p = next;
+    }
+#else
+    (void)m, (void)index, (void)length;
+#endif
+    return NULL;
 }

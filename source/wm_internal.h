@@ -28,7 +28,7 @@ static inline int wm_out_of_bounds(uint32_t start, uint32_t count, wm_size size)
     return count > size || start > size - count;
 }
 
-/* ---- The engine's allocations, and what a store is charged (wm_instance.c, wm_store.c) --------------------------- */
+/* ---- The engine's allocations, and what a store is charged (wm_store.c) ------------------------------------------ */
 
 struct WmStore;
 #if WM_HAS_ALLOCATOR
@@ -611,7 +611,7 @@ WmResult wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t l
 /* An access outside a memory, as the memory functions answer it. */
 #define E_OOB WM_ERR_TRAP("trap: out of bounds memory access")
 
-/* ---- Instances and runtimes, and running them (wm_instance.c, wm_exec.c) ----------------------------------------- */
+/* ---- Instances and runtimes, and running them (wm_instance.c, wm_runtime.c, wm_exec.c) --------------------------- */
 
 struct WmInstance
 {

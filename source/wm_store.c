@@ -1,5 +1,7 @@
-/* Stores (decision 25): the owner of what a process makes. */
+/* Stores (decision 25): the owner of what a process makes, and the engine's allocations charged to it. */
 #include "wm_internal.h"
+
+#include <stdlib.h>
 
 WmStore* wm_store_new(void* host)
 {
@@ -162,3 +164,150 @@ void* wm_store_allocate(WmStore* store, void* ptr, size_t size)
     return wm_allocate(ptr, size);
 }
 #endif
+
+#if WM_HAS_ALLOCATOR
+static WmAllocator allocator;
+
+void wm_set_allocator(WmAllocator a) { allocator = a; }
+
+#if WM_STORE_BYTES
+static void* raw_realloc(void* ptr, size_t size)
+{
+    if (allocator)
+        return allocator(ptr, size ? size : 1u);
+    return ptr ? realloc(ptr, size) : malloc(size);
+}
+
+static void raw_free(void* ptr)
+{
+    if (allocator)
+        allocator(ptr, 0);
+    else
+        free(ptr);
+}
+
+/* Before every allocation: the store charged and the size, padded to keep the block aligned. */
+typedef union WmAllocHeader
+{
+    struct
+    {
+        WmStore* store;
+        size_t size;
+    } info;
+    long double align;
+    void* pointer;
+} WmAllocHeader;
+
+WmStore* wm_charge;
+
+static void charge(WmStore* store, size_t add, size_t take)
+{
+    if (!store)
+        return;
+    store->bytes = store->bytes + add - take;
+    if (store->bytes > store->peak)
+        store->peak = store->bytes;
+}
+
+void* wm_store_malloc(WmStore* store, size_t size)
+{
+    WmAllocHeader* h;
+    if (size > (size_t)-1 - sizeof(WmAllocHeader))
+        return NULL;
+    if (!(h = (WmAllocHeader*)raw_realloc(NULL, sizeof(WmAllocHeader) + size)))
+        return NULL;
+    h->info.store = store;
+    h->info.size = size;
+    charge(store, size, 0);
+    return h + 1;
+}
+
+void* wm_store_calloc(WmStore* store, size_t count, size_t size)
+{
+    void* p;
+    if (size && count > (size_t)-1 / size)
+        return NULL;
+    if ((p = wm_store_malloc(store, count * size)))
+        memset(p, 0, count * size);
+    return p;
+}
+
+void* wm_malloc(size_t size) { return wm_store_malloc(wm_charge, size); }
+
+void* wm_calloc(size_t count, size_t size) { return wm_store_calloc(wm_charge, count, size); }
+
+/* Grown or shrunk, an allocation stays charged to the store it was made for. */
+void* wm_realloc(void* ptr, size_t size)
+{
+    WmAllocHeader* h;
+    WmStore* store;
+    size_t old;
+    if (!ptr)
+        return wm_malloc(size);
+    h = (WmAllocHeader*)ptr - 1;
+    store = h->info.store;
+    old = h->info.size;
+    if (size > (size_t)-1 - sizeof(WmAllocHeader))
+        return NULL;
+    if (!(h = (WmAllocHeader*)raw_realloc(h, sizeof(WmAllocHeader) + size)))
+        return NULL;
+    h->info.size = size;
+    charge(store, size, old);
+    return h + 1;
+}
+
+void wm_free(void* ptr)
+{
+    WmAllocHeader* h;
+    WmStore* store;
+    if (!ptr)
+        return;
+    h = (WmAllocHeader*)ptr - 1;
+    store = h->info.store;
+    charge(store, 0, h->info.size);
+    raw_free(h);
+    /* A store freed with bytes still charged to it goes with the last of them. */
+    if (store && store->freed && store->bytes == 0)
+        wm_free(store);
+}
+#else
+void* wm_malloc(size_t size) { return allocator ? allocator(NULL, size ? size : 1u) : malloc(size); }
+
+void* wm_calloc(size_t count, size_t size)
+{
+    void* p;
+    if (!allocator)
+        return calloc(count, size);
+    if (size && count > (size_t)-1 / size)
+        return NULL;
+    size_t bytes = count * size;
+    p = allocator(NULL, bytes ? bytes : 1u);
+    if (p)
+        memset(p, 0, bytes);
+    return p;
+}
+
+void* wm_realloc(void* ptr, size_t size) { return allocator ? allocator(ptr, size ? size : 1u) : realloc(ptr, size); }
+
+void wm_free(void* ptr)
+{
+    if (!ptr)
+        return;
+    if (allocator)
+        allocator(ptr, 0);
+    else
+        free(ptr);
+}
+#endif
+
+#else
+void wm_set_allocator(WmAllocator a) { (void)a; }
+#endif
+
+void* wm_allocate(void* ptr, size_t size)
+{
+    if (size)
+        return wm_realloc(ptr, size);
+    wm_free(ptr);
+    return NULL;
+}
