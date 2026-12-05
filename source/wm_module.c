@@ -2044,64 +2044,41 @@ uint32_t wm_module_custom_sections(const WmModule* m, const char* name, uint32_t
     return count;
 }
 
-#if WM_HAS_TRACE
-/* An unsigned LEB128 number of at most 32 bits that ends before end. */
-static int name_leb(const uint8_t** p, const uint8_t* end, uint32_t* out)
-{
-    uint32_t value = 0;
-    uint32_t shift = 0;
-    uint8_t byte;
-    do
-    {
-        if (*p >= end || shift > 28u)
-            return 0;
-        byte = WM_RD8((*p)++);
-        value |= (uint32_t)(byte & 0x7Fu) << shift;
-        shift += 7u;
-    } while (byte & 0x80u);
-    *out = value;
-    return 1;
-}
-#endif
-
 /* Custom sections are not validated: the name section is read with every bound checked. */
 const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
 {
 #if WM_HAS_TRACE
-    const uint8_t* p;
-    const uint8_t* end;
+    Reader r = {NULL, NULL, NULL};
     if (!m || !m->names)
         return NULL;
-    p = m->bytes + m->names;
-    end = p + m->names_size;
-    while (p < end)
+    r.p = m->bytes + m->names;
+    r.end = r.p + m->names_size;
+    while (r.p < r.end)
     {
-        uint8_t id = WM_RD8(p++);
-        uint32_t size, count;
-        const uint8_t* next;
-        if (!name_leb(&p, end, &size) || size > (uint32_t)(end - p))
+        uint8_t id = read_u8(&r);
+        uint32_t size = read_u32(&r);
+        /* The subsection on its own, so nothing is read past it. */
+        Reader sub = {r.p, NULL, NULL};
+        sub.end = skip(&r, size) + size;
+        if (r.error)
             return NULL;
-        next = p + size;
         /* Subsection 1: the function names, by index. */
         if (id == 1u)
         {
-            if (!name_leb(&p, next, &count))
-                return NULL;
-            while (count--)
+            uint32_t count = read_u32(&sub);
+            while (count-- && !sub.error)
             {
-                uint32_t i, n;
-                if (!name_leb(&p, next, &i) || !name_leb(&p, next, &n) || n > (uint32_t)(next - p))
-                    return NULL;
-                if (i == index)
+                uint32_t i = read_u32(&sub);
+                uint32_t n = read_u32(&sub);
+                const char* name = (const char*)skip(&sub, n);
+                if (!sub.error && i == index)
                 {
                     *length = n;
-                    return (const char*)p;
+                    return name;
                 }
-                p += n;
             }
             return NULL;
         }
-        p = next;
     }
 #else
     (void)m, (void)index, (void)length;

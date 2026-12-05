@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **One reader of a module's numbers**: a function's name for a trace
+  (`wm_func_name`) is read with the module's own reader, every bound
+  checked as before; the second LEB128 reader it had is gone.
+
 - **One topic per file** (code moved word for word, no change in
   behavior; the loops' machine code the same on Mac and Xtensa):
   `wm_instance.c` keeps instances and the objects they share; runtimes (a
