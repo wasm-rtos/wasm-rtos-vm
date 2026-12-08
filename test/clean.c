@@ -65,7 +65,7 @@ static int block(void* context, uint32_t frames)
     return g_blocks;
 }
 
-static const WmPager g_pager = {NULL, reserve, room, write_frame, read_frame, drop, NULL, NULL, NULL, block};
+static const WmPager g_pager = {&wm_pager, NULL, reserve, room, write_frame, read_frame, drop, NULL, NULL, NULL, block};
 
 static WmInstance* g_paged_inst;
 static WmResult resolve(void* user, const char* module, uint32_t module_len, const char* name, uint32_t name_len,

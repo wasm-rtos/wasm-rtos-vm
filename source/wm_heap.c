@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "../include/wm.h"
+#include "wm_internal.h"
 
 #ifndef WM_HEAP_MAX_LOG2
 /* 4 GiB, 16 MiB on 32-bit chips, 32 KiB where size_t has 16 bits (AVR). */
@@ -503,12 +504,24 @@ int wm_heap_check(const WmHeap* h)
 
 static WmHeap* g_heap;
 
-void wm_heap_use(WmHeap* heap)
+/* Through the allocator's kind, which checks it comes first. */
+static WmResult heap_attach(const WmPart* part)
 {
+    static const WmAllocatorPart bottom = {&wm_allocator, wm_heap_allocator};
+    const WmHeapPart* own = (const WmHeapPart*)part;
+    WmHeap* heap = wm_heap_new(own->memory, own->bytes);
+    WmResult error;
+
+    if (!heap)
+        return WM_ERR_INVALID("invalid: the heap's memory is too small");
+    if ((error = wm_allocator.attach(&bottom.part)) != NULL)
+        return error;
     g_heap = heap;
-    wm_set_allocator(heap ? wm_heap_allocator : NULL);
-    wm_set_code_allocator(heap ? wm_heap_code_allocator : NULL);
+    wm_set_code_allocator(wm_heap_code_allocator);
+    return NULL;
 }
+
+const WmPartKind wm_heap = {"heap", heap_attach, NULL};
 
 WmHeap* wm_heap_current(void) { return g_heap; }
 

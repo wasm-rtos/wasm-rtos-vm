@@ -1,6 +1,7 @@
 # The public API at 1.0, by header (tools/check-api.py). Names are only added.
 
 # include/wm.h
+WM_COUNT
 WM_EXTERNREF
 WM_EXTERN_FUNC
 WM_EXTERN_GLOBAL
@@ -13,16 +14,24 @@ WM_I32
 WM_I64
 WM_STORE_BYTES
 WmAllocator
+WmAllocatorPart
 WmCodeImages
 WmExtern
 WmExternType
+WmFramePool
 WmFunc
 WmGlobal
 WmHostFunction
+WmHostImport
+WmHostImportFind
+WmHostImports
 WmInstance
 WmMemory
 WmModule
 WmPager
+WmPart
+WmPartKind
+WmPartList
 WmProfile
 WmResolver
 WmResult
@@ -31,6 +40,7 @@ WmSnapshotRead
 WmSnapshotWrite
 WmStore
 WmStoreGrowing
+WmStoreLimit
 WmTable
 WmTraceFrame
 uint32_t
@@ -44,7 +54,6 @@ wm_code_cache_trim
 wm_code_image_map
 wm_code_image_write
 wm_disable_fuel
-wm_fast_add
 wm_frame_get
 wm_frame_put
 wm_frame_size
@@ -61,6 +70,9 @@ wm_global_type
 wm_host_function_counts
 wm_host_function_free
 wm_host_function_new
+wm_host_function_shared
+wm_host_import_find
+wm_host_imports_resolve
 wm_instance_export
 wm_instance_free
 wm_instance_link_function
@@ -106,21 +118,19 @@ wm_module_predecoded
 wm_module_tables
 wm_pager_hand
 wm_pager_resident
-wm_paging_add
+wm_part_attach
+wm_part_detach
+wm_part_failed
+wm_parts_attach
+wm_parts_detach_all
 wm_resume
 wm_runtime_free
 wm_runtime_new
 wm_runtime_stack
 wm_runtime_stack_peak
-wm_set_allocator
-wm_set_code_allocator
-wm_set_code_images
-wm_set_frame_pool
 wm_set_fuel
 wm_set_makes_code
-wm_set_pager
-wm_set_profile
-wm_set_store_growing
+wm_signature
 wm_snapshot_read
 wm_snapshot_write
 wm_snapshot_write_state
@@ -152,18 +162,9 @@ wm_wasi_free
 wm_wasi_resolve
 wm_wasi_resolve_absent
 
-# source/wm_dylink.h
-WmDylink
-WmDylinkFind
-WmDylinkOptions
-WmResult
-wm_dylink_free
-wm_dylink_instance
-wm_dylink_load
-wm_module_is_dylink
-
 # include/wm_heap.h
 WmHeap
+WmHeapPart
 WmHeapStats
 wm_heap_allocator
 wm_heap_check
@@ -175,4 +176,3 @@ wm_heap_malloc_high
 wm_heap_new
 wm_heap_realloc
 wm_heap_stats
-wm_heap_use

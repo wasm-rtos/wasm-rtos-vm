@@ -18,20 +18,24 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
 - **Portable snapshots.** A stopped program is saved by its position in the
   module, not by host addresses: it continues in another build, on another
   chip, with other pointer sizes (`wm_snapshot_write`, `wm_snapshot_read`).
-- **Memory larger than RAM.** With paging added (`wm_paging_add()`, or a
+- **Memory larger than RAM.** With paging listed (`wm_paging`, or a
   pager; without it, about 6 KB less flash on a Cortex-M4 and every memory
   in one block), a software MMU pages programs' memory in
   frames (4 KiB by default) and a pager of the host's moves them to an SD
   card, SPI RAM, FRAM or flash and back, in the background if it can. A
   program sees nothing but time.
-- **Code as a cache.** With the fast loop added (`wm_fast_add()` at start;
-  a host that does not call it carries none of it, about 37 KB of flash on
+- **Code as a cache.** With the fast loop listed (`wm_fast`;
+  a host that does not list it carries none of it, about 37 KB of flash on
   a Cortex-M4, and runs every module in place), a function is decoded for
   it at its first call, and the decoded form is dropped again when memory runs short, so
   only the code that runs takes RAM, and a board too small for all of it
   still runs fast. Written once to flash or PSRAM as a code image, the
   decoded code runs from there with no RAM at all (CoreMark 3% slower on
   an ESP32), and RAM holds copies of the hot functions only.
+- **Built from parts.** A host lists what it is made of: the fast loop,
+  paging, tables of host functions, lists inside lists (a board, a set of
+  libraries); what no list names is not linked. Host functions are listed
+  by module, name and signature and made once for every module.
 - **Small.** On an ATmega328P (Uno): 37.3 KB of flash and 190 B of static
   RAM for the whole standard; less without the parts a program does not
   need. Values live in 32-bit slots, so stacks stay small on 8- and 32-bit
@@ -82,10 +86,10 @@ Defaults are chosen per processor; set any of them with `-D`.
 | `WM_HAS_REF_TYPES` | 1 | reference types and table instructions (`call_indirect` stays) |
 | `WM_HAS_VALIDATION` | 1 | check modules as the standard requires; 0 trusts them (smaller, faster to load) |
 | `WM_HAS_TRACE` | 1 (0 on AVR) | after a trap, the functions it was in, with names (`wm_trace`) |
-| `WM_HAS_ALLOCATOR` | 1 (0 on AVR) | allocations through `wm_set_allocator` |
-| `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop can be added (`wm_fast_add`): 2–3 times faster than in place, costs RAM for decoded code; linked only when added |
+| `WM_HAS_ALLOCATOR` | 1 (0 on AVR) | allocations through an allocator the host lists (`WmAllocatorPart`, `WmHeapPart`) |
+| `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop can be listed (`wm_fast`): 2–3 times faster than in place, costs RAM for decoded code; linked only when listed |
 | `WM_STACK_START` | 512 (0 on AVR) | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
-| `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536, when paging is added (`wm_paging_add`, linked only then); 0: memory always in one block, no paging built in |
+| `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |
 | `WM_TERSE_ERRORS` | 0 (1 on AVR) | errors keep only their kind (`"trap:"`), saving RAM for strings |
 | `WM_IRAM` | off | ESP32: the interpreter loop in IRAM (see [docs/internals.md](docs/internals.md#esp32)) |
 | `WM_MAX_PAGES` | 65536 (65535 with 32-bit pointers) | a memory grows no further than this many 64 KiB pages |
@@ -161,7 +165,7 @@ void*    wm_store_host(const WmStore* store);
 
 /* Asked before a store's memory or table is made or grows: what they would then hold. 0 refuses. */
 typedef int (*WmStoreGrowing)(void* host, WmStore* store, uint8_t kind, size_t bytes);
-void     wm_set_store_growing(WmStoreGrowing growing);
+typedef struct WmStoreLimit { WmPart part; WmStoreGrowing growing; } WmStoreLimit;   /* part wm_store_limit */
 ```
 
 ### Modules and instances
@@ -187,6 +191,44 @@ WmResult  wm_instance_start(WmInstance* instance, WmRuntime* runtime);
 void      wm_instance_free(WmInstance* instance);
 WmResult  wm_instance_export(WmInstance* instance, const char* name, uint32_t length, WmExtern* out);
 WmMemory* wm_instance_memory(const WmInstance* instance);
+```
+
+### Parts
+
+```c
+static const WmHostImport functions[] = { { "led", "v(i)", led }, { "millis", "i()", millis } };
+static const WmHostImports env = { &wm_host_imports, "env", functions, WM_COUNT(functions), NULL };
+static const WmPart* const parts[] = { &wm_fast, &wm_paging, &env.part };
+
+wm_parts_attach(parts, WM_COUNT(parts));   /* in order; an error undoes the call's parts */
+wm_instance_new(&inst, store, module, rt, wm_host_imports_resolve, module);
+```
+
+```c
+/* A part: a constant structure whose first field is its kind; nothing is copied, it stays while attached. */
+typedef const struct WmPartKind* WmPart;
+typedef struct WmPartKind { const char* name; WmResult (*attach)(const WmPart*); WmResult (*detach)(const WmPart*); } WmPartKind;
+
+WmResult       wm_parts_attach(const WmPart* const* parts, uint32_t count);
+WmResult       wm_part_attach(const WmPart* part);    /* later: seen by modules instantiated after it */
+WmResult       wm_part_detach(const WmPart* part);    /* one attached alone, whose kind can detach */
+void           wm_parts_detach_all(void);             /* the last first */
+const WmPart*  wm_part_failed(void);                  /* the part whose attach failed; (*part)->name its kind */
+
+extern const WmPart wm_fast, wm_paging;               /* the register loop, paging: kinds alone */
+typedef struct WmPartList { WmPart part; const WmPart* const* parts; uint32_t count; } WmPartList;   /* wm_part_list */
+typedef struct WmAllocatorPart { WmPart part; WmAllocator allocator; } WmAllocatorPart;  /* wm_allocator, wm_code_allocator */
+typedef struct WmHeapPart { WmPart part; void* memory; size_t bytes; } WmHeapPart;       /* wm_heap (wm_heap.h) */
+
+/* Host functions: signature "r(pp)", r and p one of i (i32), I (i64), f (f32), F (f64), v (no result). */
+typedef struct WmHostImport  { const char* name; const char* signature; WmHostFunction function; } WmHostImport;
+typedef struct WmHostImports { WmPart part; const char* module; const WmHostImport* functions; uint32_t count;
+                               WmHostImportFind find; } WmHostImports;   /* wm_host_imports, or _first: asked first */
+WmResult wm_host_import_find(const WmModule* program, const char* module, uint32_t module_length,
+                             const char* name, uint32_t name_length, WmFunc** out);
+WmResult wm_host_imports_resolve(void* program, const char* module, uint32_t module_length, const char* name,
+                                 uint32_t name_length, uint8_t kind, WmExtern* out);
+WmResult wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out);
 ```
 
 ### Host functions, globals, tables
@@ -242,7 +284,7 @@ extern const char wm_yielded[];          /* a call stopped: a host function yiel
 uint32_t    wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);   /* after a trap: module, index */
 const char* wm_func_name(const WmModule* module, uint32_t index, uint32_t* length);
 uint32_t    wm_frames(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max); /* a suspended call: module, index */
-void        wm_set_profile(const WmProfile* profile);   /* host functions made after it count calls and time */
+typedef struct WmProfile { WmPart part; void* context; uint32_t (*now)(void* context); } WmProfile;   /* wm_profile */
 int         wm_host_function_counts(const WmFunc* func, uint32_t* calls, uint64_t* time);
 ```
 
@@ -277,6 +319,7 @@ WmResult  wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int
 /* The host's storage for frames (SD card, SPI RAM, flash). Set before memories are made. */
 typedef struct WmPager
 {
+    WmPart part;   /* wm_pager */
     void* context;
     int      (*reserve)(void* context, int32_t frames);       /* room for that many more in storage: nonzero yes */
     int      (*room)(void* context, int again);               /* a frame comes into RAM: take one out first */
@@ -291,10 +334,9 @@ typedef struct WmPager
     int      (*block)(void* context, uint32_t frames);
 } WmPager;
 
-void     wm_set_pager(const WmPager* pager);
-/* Frames from one region set aside (NULL: from the heap), set with the pager: they never cut up the heap,
- * and a memory in one block is its frames in a row there. */
-void     wm_set_frame_pool(uint8_t* memory, uint32_t frames);
+/* Frames from one region set aside (not listed: from the heap), listed with the pager: they never cut up
+ * the heap, and a memory in one block is its frames in a row there. */
+typedef struct WmFramePool { WmPart part; uint8_t* memory; uint32_t frames; } WmFramePool;   /* wm_frame_pool */
 uint32_t wm_frame_size(void);                                  /* bytes of a frame, 4096 unless built otherwise */
 int      wm_pager_hand(WmMemory** memory, uint32_t* index);   /* the next frame to take out (CLOCK) */
 WmResult wm_memory_frame_take(WmMemory* memory, uint32_t index);
@@ -311,21 +353,22 @@ extern const char wm_memory_wait[];   /* a call stopped: no heap for its code; w
 
 ```c
 typedef void* (*WmAllocator)(void* ptr, size_t size);   /* realloc; size 0 frees */
-void   wm_set_allocator(WmAllocator allocator);         /* every allocation of the engine, from the host's heap */
+/* WmAllocatorPart, first in a list: every allocation of the engine from the host's heap (wm_code_allocator: code);
+ * WmHeapPart: the engine's own heap in memory the host gives, both allocators (wm_heap.h) */
 void   wm_code_cache_limit(size_t bytes);               /* RAM for decoded code; 0: as much as memory allows */
 
 /* Code images: a module's decoded code written once to storage the processor reads (flash, PSRAM), then run from there. */
 WmResult wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context);
 WmResult wm_code_image_map(WmModule* module, const void* image, uint32_t size);   /* 4-byte aligned */
 extern const char wm_code_image_invalid[];   /* another module or build, or damaged: write a new one */
-/* Whoever keeps images is told of every module loaded (map or note it) and freed (forget it); NULL: none. */
+/* Whoever keeps images is told of every module loaded (map or note it) and freed (forget it); not listed: none. */
 typedef struct WmCodeImages
 {
+    WmPart part;   /* wm_code_images */
     void* context;
     void (*loaded)(void* context, WmModule* module, const uint8_t* bytes, uint32_t size);
     void (*freed)(void* context, WmModule* module);
 } WmCodeImages;
-void     wm_set_code_images(const WmCodeImages* images);
 ```
 
 ### WASI without files (`wm_wasi.h`)

@@ -21,6 +21,18 @@ extern "C" {
 #endif
 
 typedef const char* WmResult;
+/* A part (decision 35, below): a structure whose first field is its kind. */
+typedef const struct WmPartKind* WmPart;
+
+typedef struct WmPartKind
+{
+    /* For errors: "fast loop", "host imports", "spi bus". */
+    const char* name;
+    /* part points to the first field of the kind's own structure. */
+    WmResult (*attach)(const WmPart* part);
+    /* NULL: attached until wm_parts_detach_all. */
+    WmResult (*detach)(const WmPart* part);
+} WmPartKind;
 
 typedef struct WmModule WmModule;
 typedef struct WmInstance WmInstance;
@@ -70,12 +82,12 @@ typedef struct WmExtern
 uint32_t wm_type_slots(uint8_t type);
 
 /*
- * Every allocation the engine makes goes through allocator when one is set
- * (NULL: the C library): it works as realloc, and a size of 0 frees ptr.
- * Set it before anything is created; a host can count memory with it.
+ * Every allocation the engine makes goes through allocator when one is
+ * listed (WmAllocatorPart, first in a host's list; none: the C library): it
+ * works as realloc, and a size of 0 frees ptr. A host can count memory
+ * with it.
  */
 typedef void* (*WmAllocator)(void* ptr, size_t size);
-void wm_set_allocator(WmAllocator allocator);
 /* Allocate as the engine does, through that allocator (as realloc; size 0 frees): for a host's linker, counted alike. */
 void* wm_allocate(void* ptr, size_t size);
 
@@ -97,16 +109,6 @@ uint32_t wm_module_code_bytes(const WmModule* module);
  * interpreter too large for them (as UBSan makes it). Worth a warning.
  */
 WmResult wm_module_predecoded(const WmModule* module);
-/*
- * The register loop (decision 29): a module whose first instance comes
- * after this call runs predecoded, two to three times faster than in place,
- * for RAM for its records (the code cache below). A host that never calls
- * it carries none of the loop, its translation or the cache (Cortex-M4:
- * about 37 KB of flash) and runs every module in place. Called at start,
- * before modules are instantiated; it stays. Unsupported where the engine
- * cannot have it (WM_PREDECODE 0, as on AVR).
- */
-WmResult wm_fast_add(void);
 
 /*
  * The code cache: a predecoded function's records are made when it is first
@@ -115,11 +117,10 @@ WmResult wm_fast_add(void);
  * wm_code_cache_trim. Functions on a call stack keep theirs. One cache for
  * every module and runtime, used from one thread at a time.
  *
- * The records come from allocator when one is set (NULL: the engine's, see
- * wm_set_allocator): a host that charges memory to its programs can leave
- * the cache, which they share, out of their accounts.
+ * The records come from the code allocator when one is listed
+ * (a WmAllocatorPart of kind wm_code_allocator; none: the engine's): a host that charges memory to its
+ * programs can leave the cache, which they share, out of their accounts.
  */
-void wm_set_code_allocator(WmAllocator allocator);
 /* Bytes of records the cache may hold before it drops some; 0 (the default): as many as memory allows. */
 void wm_code_cache_limit(size_t bytes);
 /* Bytes of records it holds. */
@@ -230,10 +231,16 @@ size_t wm_store_peak_bytes(const WmStore* store);
  * no: memory.grow and table.grow give -1, an instance or a memory is not
  * made ("exhaustion"). As the pager's reserve, the host decides how much a
  * program may have: what a program can grow by while it runs; what an
- * instance takes besides is fixed when it is made. NULL, the default: yes.
+ * instance takes besides is fixed when it is made. None listed: yes.
  */
 typedef int (*WmStoreGrowing)(void* host, WmStore* store, uint8_t kind, size_t bytes);
-void wm_set_store_growing(WmStoreGrowing growing);
+/* As a part (kind wm_store_limit): the host's answer; detached, yes again. */
+typedef struct WmStoreLimit
+{
+    WmPart part;
+    WmStoreGrowing growing;
+} WmStoreLimit;
+extern const WmPartKind wm_store_limit;
 /* As wm_allocate, charged to store: for a linker's own records, freed before the store or with wm_allocate. */
 void* wm_store_allocate(WmStore* store, void* ptr, size_t size);
 /*
@@ -266,8 +273,6 @@ uint32_t wm_module_instance_count(const WmModule* module);
  * tables, so it stays in the store until the store goes, or until
  * wm_instance_free.
  */
-WmResult wm_instance_new(WmInstance** out, WmStore* store, WmModule* module, WmRuntime* runtime,
-                         WmResolver resolver, void* context);
 WmResult wm_instance_new(WmInstance** out, WmStore* store, WmModule* module, WmRuntime* runtime,
                          WmResolver resolver, void* context);
 /*
@@ -306,6 +311,122 @@ typedef WmResult (*WmHostFunction)(WmRuntime* runtime, void* user, uint32_t* slo
 WmFunc* wm_host_function_new(const uint8_t* params, uint32_t param_count, const uint8_t* results,
                              uint32_t result_count, WmHostFunction function, void* user);
 void wm_host_function_free(WmFunc* func);
+
+/*
+ * Parts (decision 35): a system is a list of parts, each a kind that knows
+ * how to attach it and what it attaches; what no list names is not linked.
+ * The kernel and the devices add kinds of their own on top of the engine's.
+ *
+ * A part is a constant structure whose first field is its kind (WmPart); a
+ * part with nothing to say is the kind alone. A list is pointers to them:
+ *
+ *     static const WmHostImports env = { &wm_host_imports, "env", functions, WM_COUNT(functions), NULL };
+ *     static const WmPart* const parts[] = { &wm_fast, &wm_paging, &env.part };
+ *     wm_parts_attach(parts, WM_COUNT(parts));
+ *
+ * Attached in order; on an error the ones attached by that call are detached
+ * again, and wm_part_failed names the part. A part attached later
+ * (wm_part_attach) is seen by modules instantiated after it. Nothing is
+ * copied: a list and its parts stay while attached (static const, in
+ * flash). Not from an interrupt.
+ */
+
+#define WM_COUNT(array) ((uint32_t)(sizeof(array) / sizeof((array)[0])))
+
+WmResult wm_parts_attach(const WmPart* const* parts, uint32_t count);
+WmResult wm_part_attach(const WmPart* part);
+/* One attached alone (wm_part_attach), whose kind can detach. */
+WmResult wm_part_detach(const WmPart* part);
+/* Everything attached, the last first (a host's shutdown). */
+void wm_parts_detach_all(void);
+/* The part whose attach failed last (NULL: none); (*part)->name names its kind. */
+const WmPart* wm_part_failed(void);
+
+/* A list of parts as one part: a board, a set of libraries. Kind: wm_part_list. */
+typedef struct WmPartList
+{
+    WmPart part;
+    const WmPart* const* parts;
+    uint32_t count;
+} WmPartList;
+extern const WmPartKind wm_part_list;
+
+/*
+ * wm_fast, the register loop (decision 29): a module whose first instance
+ * comes after it runs predecoded, two to three times faster than in place,
+ * for RAM for its records (the code cache below). A host that does not
+ * list it carries none of the loop, its translation or the cache
+ * (Cortex-M4: about 37 KB of flash) and runs every module in place. It
+ * stays. Unsupported where the engine cannot have it (WM_PREDECODE 0, AVR).
+ *
+ * wm_paging (decision 30): a memory the heap has no block for is made or
+ * grows in frames anywhere in the heap, so it never needs a large free
+ * block, and a pager can move frames to storage (below). A host that does
+ * not list it, nor a pager or a frame pool, carries none of it (Cortex-M4:
+ * about 7 KB of flash). Unsupported where it is not built (WM_FRAME_SIZE 0,
+ * AVR).
+ */
+extern const WmPart wm_fast, wm_paging;
+
+/*
+ * Every allocation of the engine from the host's heap (kind wm_allocator),
+ * or its code's (wm_code_allocator): first in a list, before anything is
+ * made, as what was made before would be freed by another allocator.
+ */
+typedef struct WmAllocatorPart
+{
+    WmPart part;
+    WmAllocator allocator;
+} WmAllocatorPart;
+extern const WmPartKind wm_allocator, wm_code_allocator;
+
+/*
+ * Host imports: functions programs may import, by module and name, with
+ * their signature: one result letter or v, then the parameters in
+ * parentheses ("i(iI)": i i32, I i64, f f32, F f64). Each function is made
+ * once and shared by every module that imports it. A table names its
+ * module (NULL: any) and its functions, or finds them itself (find: several
+ * modules, versions); asked in the order attached, the first that has a
+ * name links it. With absent, find is asked again after every table found
+ * none: what it answers then (WASI: ENOSYS). Kind wm_host_imports, or
+ * wm_host_imports_first: asked before those attached earlier (the kernel's
+ * own interfaces, attached after a host's list).
+ */
+typedef struct WmHostImport
+{
+    const char* name;
+    const char* signature;
+    WmHostFunction function;
+} WmHostImport;
+
+typedef WmResult (*WmHostImportFind)(const WmModule* program, const char* module, uint32_t module_length,
+                                     const char* name, uint32_t name_length, int absent, WmFunc** out);
+
+typedef struct WmHostImports
+{
+    WmPart part;
+    const char* module;
+    const WmHostImport* functions;
+    uint32_t count;
+    WmHostImportFind find;
+} WmHostImports;
+extern const WmPartKind wm_host_imports, wm_host_imports_first;
+
+/*
+ * The function a program's import binds to: the attached tables', made
+ * once (NULL in *out when none has it). A host's own resolver calls it;
+ * a host with no other imports gives wm_host_imports_resolve, the module as
+ * its context: wm_instance_new(&i, store, module, rt, wm_host_imports_resolve, module).
+ */
+WmResult wm_host_import_find(const WmModule* program, const char* module, uint32_t module_length, const char* name,
+                             uint32_t name_length, WmFunc** out);
+WmResult wm_host_imports_resolve(void* program, const char* module, uint32_t module_length, const char* name,
+                                 uint32_t name_length, uint8_t kind, WmExtern* out);
+/* The function for signature and function, made once and shared (as tables' are). */
+WmResult wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out);
+/* A signature's types: 0, or -1 when it is not one (more than 16 parameters, a letter that is no type). */
+int wm_signature(const char* signature, uint8_t params[16], uint32_t* param_count, uint8_t* result,
+                 uint32_t* result_count);
 /*
  * Whether two functions are the same one: the same object, or an import
  * wm_instance_link_function bound and its target (the import is a copy of
@@ -336,16 +457,6 @@ WmResult wm_table_set(WmTable* table, uint32_t index, WmFunc* func);
 WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint8_t page_log2);
 void wm_memory_free(WmMemory* memory);
 uint32_t wm_memory_grow(WmMemory* memory, uint32_t delta);
-/*
- * Paging (decision 30): with it a memory the heap has no block for is made
- * or grows in frames anywhere in the heap, so it never needs a large free
- * block, and a pager can move frames to storage (below). A host that never
- * calls it, wm_set_pager or wm_set_frame_pool carries none of it (Cortex-M4:
- * about 7 KB of flash) and every memory is one block, or is not made. It
- * stays once added. Unsupported where it is not built (WM_FRAME_SIZE 0, as
- * on AVR).
- */
-WmResult wm_paging_add(void);
 /*
  * The memory's bytes in one block, and its size; NULL when it is paged (the
  * heap had no block that large), and then wm_memory_read and
@@ -386,6 +497,7 @@ uint32_t wm_memory_resident(const WmMemory* memory);
  */
 typedef struct WmPager
 {
+    WmPart part;   /* wm_pager */
     void* context;
     /* Room for frames more (fewer when negative) in storage: nonzero says yes. */
     int (*reserve)(void* context, int32_t frames);
@@ -432,18 +544,24 @@ typedef struct WmPager
      */
     int (*block)(void* context, uint32_t frames);
 } WmPager;
-/* The pager memories made from now on use, adding paging; NULL: none, memories stay in RAM. */
-void wm_set_pager(const WmPager* pager);
+/* As a part: the pager memories made from now on use, bringing in paging; detached, memories stay in RAM. */
+extern const WmPartKind wm_pager;
 /*
- * The region frames of memories with a pager come from: frames of
- * wm_frame_size() bytes each, as many as the host keeps in RAM for them
- * (NULL: frames from the heap); it adds paging. Set it with the pager, before memories are
- * made. Frames then never cut up the heap, and a memory in one block is its
- * frames in a row in the pool: the engine moves frames, between calls, to
- * make room for a block (not those of a memory a call in progress uses, nor
- * pinned ones).
+ * The region frames of memories with a pager come from (kind
+ * wm_frame_pool): frames of wm_frame_size() bytes each, as many as the
+ * host keeps in RAM for them (not listed: frames from the heap); it brings
+ * in paging. Listed with the pager, before memories are made. Frames then
+ * never cut up the heap, and a memory in one block is its frames in a row
+ * in the pool: the engine moves frames, between calls, to make room for a
+ * block (not those of a memory a call in progress uses, nor pinned ones).
  */
-void wm_set_frame_pool(uint8_t* memory, uint32_t frames);
+typedef struct WmFramePool
+{
+    WmPart part;
+    uint8_t* memory;
+    uint32_t frames;
+} WmFramePool;
+extern const WmPartKind wm_frame_pool;
 /* Paged memories with a pager, one after another from NULL. */
 WmMemory* wm_memory_next(WmMemory* after);
 /*
@@ -598,20 +716,21 @@ WmResult wm_yield(WmRuntime* runtime);
 WmResult wm_trap(WmRuntime* runtime, WmResult trap);
 
 /*
- * Profiling (decision 34): host functions made after this count their
- * calls and the time spent in them, read on now, the host's clock in its
- * own units (processor cycles, say), before and after each call; time in
- * wasm a host function calls back into counts as its own. NULL, the
- * default: functions are made as before, and none of it is linked without
- * the call. The loops are not touched: a counted function is one call
- * deeper. The profile must outlive the functions made under it.
+ * Profiling (decision 34), a part of kind wm_profile: host functions made
+ * after it count their calls and the time spent in them, read on now, the
+ * host's clock in its own units (processor cycles, say), before and after
+ * each call; time in wasm a host function calls back into counts as its
+ * own. Not listed: functions are made as before, and none of it is linked.
+ * The loops are not touched: a counted function is one call deeper. The
+ * profile must outlive the functions made under it.
  */
 typedef struct WmProfile
 {
+    WmPart part;
     void* context;
     uint32_t (*now)(void* context);
 } WmProfile;
-void wm_set_profile(const WmProfile* profile);
+extern const WmPartKind wm_profile;
 /* A host function's calls and time since it was made, 1; 0 for one made without a profile. */
 int wm_host_function_counts(const WmFunc* func, uint32_t* calls, uint64_t* time);
 
@@ -697,15 +816,16 @@ extern const char wm_code_image_invalid[];
  * is parsed, before any instance: the place to map its image or to note it
  * wants one; freed, before its records go, the place to forget it. Which
  * storage, which image and when to write one stay the host's.
- * NULL: no one is told (none set, the default).
+ * Not listed: no one is told.
  */
 typedef struct WmCodeImages
 {
+    WmPart part;   /* wm_code_images */
     void* context;
     void (*loaded)(void* context, WmModule* module, const uint8_t* bytes, uint32_t size);
     void (*freed)(void* context, WmModule* module);
 } WmCodeImages;
-void wm_set_code_images(const WmCodeImages* images);
+extern const WmPartKind wm_code_images;
 
 #ifdef __cplusplus
 }

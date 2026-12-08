@@ -35,7 +35,7 @@ int main(void)
 {
     static uint8_t bytes[1024];
     static const uint8_t param = WM_I32;
-    static const WmProfile profile = {NULL, now};
+    static const WmProfile profile = {&wm_profile, NULL, now};
     FILE* file = fopen("test/profile.wasm", "rb");
     uint32_t size = file ? (uint32_t)fread(bytes, 1, sizeof(bytes), file) : 0, calls = 0, arg = 1000;
     uint64_t time = 0;

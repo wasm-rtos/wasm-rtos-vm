@@ -879,7 +879,7 @@ int wm_fast_drop_one(void)
 }
 
 /* Memory paths call it in every build: the cache is there only with the register loop (decision 29). */
-int wm_code_drop_one(void) { return wm_fast ? wm_fast->drop_one() : 0; }
+int wm_code_drop_one(void) { return wm_fast_ops ? wm_fast_ops->drop_one() : 0; }
 
 size_t wm_code_cache_trim(size_t keep)
 {

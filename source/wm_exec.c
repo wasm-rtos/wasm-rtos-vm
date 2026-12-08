@@ -893,11 +893,11 @@ static WmResult code_or_alone(WmRuntime* rt, WmCode* code, WmInstance* inst)
     WmResult result;
     if (code->records || rt->makes_code)
     {
-        result = wm_fast->load(inst->module, code);
+        result = wm_fast_ops->load(inst->module, code);
         if (!result || strncmp(result, "exhaustion", 10) != 0)
             return result;
     }
-    if ((result = wm_fast->side(inst->module, code, &tail)))
+    if ((result = wm_fast_ops->side(inst->module, code, &tail)))
         return result;
     return wm_code_alone;
 }

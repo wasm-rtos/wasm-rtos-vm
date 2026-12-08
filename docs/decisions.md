@@ -3155,3 +3155,87 @@ and fuel counts instructions per task, not where they go.
   named from the name section, and nowhere once it ends; a counted and a
   plain function freed after the profile went. Broken on purpose (calls
   not counted): it fails.
+
+## 35. A system is a list of parts
+
+**Decided (2026-12-05), the engine's part built.** Before 1.0 the user
+wanted every piece to be one that can be put in or left out, native or a
+`.wasm`, "like Lego bricks", and did not like a function to call for each
+(«мне просто идея функции add не нравится»). Weighed: calls, build
+flags, linker sections, weak symbols, a WIT world, a manifest, services
+as tasks. Chosen: a list of parts — «реально лучше чем add».
+
+### Problem
+
+Every piece a host could add had a call of its own (`wm_fast_add`,
+`wm_paging_add`, `wm_set_allocator`, the kernel's and the devices' many
+more), spread over a host's start; and every host found its imports with
+a resolver of its own, comparing names by hand. The kernel had tables of
+host functions with signatures, the devices calls of the same shape, the
+Uno's example `name_is`: one thing, done in four places.
+
+### Decision
+
+- **A part** is a constant structure whose first field is its kind
+  (`WmPart`, a pointer to the `WmPartKind`); a part with nothing more to
+  say is the kind alone (`wm_fast`). The kind attaches it (`kind->attach`,
+  given the structure) and may detach it, so the code that attaches knows
+  no kind but the list, and a kind no list names is not linked. The kind
+  is a pointer, not a nested structure, so an initializer needs no second
+  braces: `{ &hw_pin, "led", 2, HW_GPIO_CAN_OUTPUT, 0 }`, the same in C
+  and in C++ (checked with clang, gcc for Xtensa, AVR and ARM under
+  `-Wall -Wextra -Werror`).
+- **First the list was of one structure for every part, `{ kind, what,
+  name, a, b }`, written by macros (`HW_PIN(...)`, `OS_CLOCK(...)`).** The
+  user turned that down before 1.0: «я хотел и от макросов таких
+  отказаться так же никто не делает». Ports and devices are typed
+  structures, as drivers are in kernels; the fields have names, and the
+  list is pointers to them. Nothing is copied: a part stays while it is
+  attached (`static const`, in flash).
+- **A host gives one list**: `wm_parts_attach(parts, count)`, pointers to
+  parts. In order; on an error the parts that call attached are detached
+  again, the last first, and `wm_part_failed()` names the part. A list may
+  hold a list (`WmPartList`): a board, a set of libraries.
+- **Later**: `wm_part_attach` and `wm_part_detach` while the engine runs;
+  what is attached later is seen by modules instantiated after it.
+  `wm_parts_detach_all` at shutdown, the last first.
+- **The engine's parts**: `wm_fast`, `wm_paging`, `WmAllocatorPart`
+  (first in a list: what was made before would be freed by another
+  allocator; kind `wm_allocator` or `wm_code_allocator`), `WmHeapPart`
+  (the engine's own heap in memory the host names, both allocators, first
+  in a list), `WmProfile`, `WmPager`, `WmFramePool`, `WmCodeImages`,
+  `WmStoreLimit`.
+- **Host imports**: tables (`WmHostImports`, kind `wm_host_imports` or
+  `wm_host_imports_first`) of `{ name, signature, function }` under a
+  module name, or with a `find` for several names and versions; asked in
+  the order attached, the first that has a name links it, and a `find` is
+  asked once more with `absent` after all found none (WASI: ENOSYS). Each
+  function is made once from its signature and shared by every module
+  (`wm_host_function_shared`), kept while a table is attached. A host
+  links by them with `wm_host_imports_resolve` (the module as its
+  context), or calls `wm_host_import_find` from a resolver of its own.
+- **The kernel and the devices** give kinds of their own on top (objects,
+  ports, buses, pins, file systems, loaders, `.wasm` providers): the same
+  list, one type, defined here because the engine is the lowest layer and
+  runs without them (the Uno).
+
+### Cost
+
+- Nothing per call: parts are attached once, imports bound when a module
+  is instantiated, and a call to a bound import is direct, as before.
+- Flash: the list and the parts are constants; RAM: one record per
+  attaching call and one per table (two pointers), none per part.
+- A resolver that falls back to the tables inside `wm_instance_new` cost
+  the Uno 22 bytes in every build; the host names
+  `wm_host_imports_resolve` instead, and a build that does not carries
+  none of it (the Uno: 29966 bytes, as before).
+
+### One model
+
+The functions that became parts (`wm_fast_add`, `wm_paging_add`,
+`wm_set_allocator`, `wm_set_code_allocator`, `wm_set_profile`,
+`wm_set_pager`, `wm_set_frame_pool`, `wm_set_code_images`,
+`wm_set_store_growing`, `wm_heap_use`) left the public headers once every host listed parts
+(the kernel, the devices, the tests, the examples, the boards): the
+user chose one model for 1.0 over keeping them as a lower layer. They
+stay inside the engine, where the kinds call them.

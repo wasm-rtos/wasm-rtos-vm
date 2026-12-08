@@ -582,7 +582,7 @@ uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
 /*
  * Paging is there once a host adds it (wm_paging_add, a pager or a frame
  * pool; decision 30): the memory functions reach paged memory only through
- * wm_paging, so a host that adds none links none of it, and every memory
+ * wm_paging_ops, so a host that adds none links none of it, and every memory
  * is one block. NULL until then (but in a WM_MEMORY_ALWAYS_PAGED build);
  * a memory is paged only after it is set, so a paged memory means it is.
  */
@@ -599,7 +599,7 @@ typedef struct WmPaging
     uint8_t (*byte)(WmMemory* memory, uint32_t address);
     WmResult (*pin)(WmMemory* memory, uint32_t address, uint32_t length, int delta);
 } WmPaging;
-extern const WmPaging* wm_paging;
+extern const WmPaging* wm_paging_ops;
 #endif
 
 /* memory.fill and memory.copy, one block or paged. */
@@ -733,6 +733,69 @@ struct WmRuntime
 
 WmResult wm_execute(WmRuntime* runtime, WmCode* code, WmInstance* inst, int resume);
 /* The object of function index of inst (decision 33), made the first time it is a value; NULL short of memory. */
+/* What the engine's parts attach (wm_part.c, decision 35): hosts list wm_fast, wm_paging, WmAllocatorPart, ... instead. */
+/*
+ * Decode and validate. The bytes must stay valid while the module is used.
+ * In store, the module is that store's alone and goes with it; with store
+ * NULL it is the engine's: any number of stores make instances of it, and
+ * whoever loaded it frees it after its last instance (wm_module_on_unused
+ * says when).
+ */
+WmResult wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
+void wm_module_free(WmModule* module);
+/* Bytes the module's code takes besides the module itself: side table, predecoded records, local offsets. */
+uint32_t wm_module_code_bytes(const WmModule* module);
+/*
+ * NULL when the module's functions run predecoded, the fast way (done when
+ * its first instance is made); otherwise why they run in place, two to
+ * three times slower: built without it, no memory for the records, or an
+ * interpreter too large for them (as UBSan makes it). Worth a warning.
+ */
+WmResult wm_module_predecoded(const WmModule* module);
+/*
+ * The register loop (decision 29): a module whose first instance comes
+ * after this call runs predecoded, two to three times faster than in place,
+ * for RAM for its records (the code cache below). A host that never calls
+ * it carries none of the loop, its translation or the cache (Cortex-M4:
+ * about 37 KB of flash) and runs every module in place. Called at start,
+ * before modules are instantiated; it stays. Unsupported where the engine
+ * cannot have it (WM_PREDECODE 0, as on AVR).
+ */
+WmResult wm_fast_add(void);
+/* In store (not NULL); page_log2 16 for 64 KiB pages, 0 for 1-byte pages (custom page sizes). */
+WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint8_t page_log2);
+void wm_memory_free(WmMemory* memory);
+uint32_t wm_memory_grow(WmMemory* memory, uint32_t delta);
+/*
+ * Paging (decision 30): with it a memory the heap has no block for is made
+ * or grows in frames anywhere in the heap, so it never needs a large free
+ * block, and a pager can move frames to storage (below). A host that never
+ * calls it, wm_set_pager or wm_set_frame_pool carries none of it (Cortex-M4:
+ * about 7 KB of flash) and every memory is one block, or is not made. It
+ * stays once added. Unsupported where it is not built (WM_FRAME_SIZE 0, as
+ * on AVR).
+ */
+WmResult wm_paging_add(void);
+/*
+ * The code cache: a predecoded function's records are made when it is first
+ * called and dropped when they are needed for room: when an allocation for
+ * records fails, when the cache is over its limit, or by
+ * wm_code_cache_trim. Functions on a call stack keep theirs. One cache for
+ * every module and runtime, used from one thread at a time.
+ *
+ * The records come from allocator when one is set (NULL: the engine's, see
+ * wm_set_allocator): a host that charges memory to its programs can leave
+ * the cache, which they share, out of their accounts.
+ */
+void wm_set_code_allocator(WmAllocator allocator);
+void wm_set_allocator(WmAllocator allocator);
+void wm_set_profile(const WmProfile* profile);
+/* What the parts of wm_part.c set (the kinds call them). */
+void wm_set_pager(const WmPager* pager);
+void wm_set_frame_pool(uint8_t* memory, uint32_t frames);
+void wm_set_code_images(const WmCodeImages* images);
+void wm_set_store_growing(WmStoreGrowing growing);
+
 WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
 /*
  * Room for slots of stack and frames calls deep (decision 27): each doubled
@@ -817,7 +880,7 @@ extern const char wm_fuel_short[];
 /*
  * The register loop is there once a host adds it (wm_fast_add, decision
  * 29): the rest of the engine reaches it, its translation and the code
- * cache only through wm_fast, so a host that does not add it carries none
+ * cache only through wm_fast_ops, so a host that does not add it carries none
  * of them and every module runs in place. NULL until then; a module runs
  * predecoded (WM_RUNS_FAST) only when it was set before its first instance.
  */
@@ -839,7 +902,7 @@ typedef struct WmFast
     WmResult (*page_fault)(WmRuntime* rt);
 #endif
 } WmFast;
-extern const WmFast* wm_fast;
+extern const WmFast* wm_fast_ops;
 #endif
 /* What a function's operand stack and locals hold at one of its instructions (wm_code_stack). */
 typedef struct WmCodeStack

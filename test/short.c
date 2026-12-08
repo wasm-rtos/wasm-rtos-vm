@@ -91,7 +91,7 @@ static void drop(void* context, uint32_t slot)
     g_slots[slot] = NULL;
 }
 
-static WmPager g_pager = {NULL, reserve, room, store, load, drop, NULL, NULL, NULL, NULL};
+static WmPager g_pager = {&wm_pager, NULL, reserve, room, store, load, drop, NULL, NULL, NULL, NULL};
 
 /* Every frame of memory in RAM goes to storage. */
 static void all_out(WmMemory* memory)

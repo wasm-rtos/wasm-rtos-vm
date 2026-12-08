@@ -1740,7 +1740,7 @@ void wm_module_free(WmModule* m)
     wm_store_unlink(&m->owned, WM_LIST(modules));
 #if WM_PREDECODE
     if (WM_RUNS_FAST(m))
-        wm_fast->remove_module(m);
+        wm_fast_ops->remove_module(m);
 #endif
     if (m->codes)
         for (uint32_t i = 0; i < m->func_count - m->func_imports; ++i)

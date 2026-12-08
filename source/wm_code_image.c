@@ -102,7 +102,7 @@ WmResult wm_code_image_map(WmModule* m, const void* image, uint32_t size)
     const uint32_t* trailer;
     const uint32_t* index;
     uint32_t defined_count = defined(m), cells;
-    if (m->image || (m->predecode_tried && m->predecode_result) || !wm_fast)
+    if (m->image || (m->predecode_tried && m->predecode_result) || !wm_fast_ops)
         return WM_ERR_UNSUPPORTED("unsupported: a code image of a module not predecoded, or already mapped");
     if (!wm_fast_handlers())
         return WM_ERR_UNSUPPORTED("unsupported: handlers too far apart for predecoding");

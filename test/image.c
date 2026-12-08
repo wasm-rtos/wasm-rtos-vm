@@ -276,7 +276,7 @@ int main(int argc, char** argv)
 
     {
         static const uint8_t junk[8] = {0, 'a', 's', 'm', 2, 0, 0, 0};
-        WmCodeImages images = {&g_code, images_loaded, images_freed};
+        WmCodeImages images = {&wm_code_images, &g_code, images_loaded, images_freed};
         wm_set_code_images(&images);
         check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == 1 && g_told == module && g_told_size == size,
               "told of a module loaded, with its bytes");

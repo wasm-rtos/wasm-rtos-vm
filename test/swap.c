@@ -207,7 +207,7 @@ static void end_write(uint32_t i, int tell)
         wm_memory_frame_stored(memory, index, NULL);
 }
 
-static WmPager g_pager = {NULL, reserve, room, store, load, drop, NULL, NULL, NULL};
+static WmPager g_pager = {&wm_pager, NULL, reserve, room, store, load, drop, NULL, NULL, NULL};
 
 /* A call that waits for frames: each time, the read ends and the call goes on. */
 static uint32_t call_waiting(WmRuntime* rt, WmInstance* inst, const char* name, uint32_t a)

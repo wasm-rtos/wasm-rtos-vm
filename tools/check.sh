@@ -125,6 +125,11 @@ for flags in "" "-DWM_PREDECODE=0"; do
     cc -std=gnu99 -O1 -g -fsanitize=address,undefined $flags source/*.c test/profile.c -lm -o $B/profile || exit 1
     $B/profile >/dev/null && echo "profiling: ok $flags" || { echo "profiling: FAIL $flags"; $B/profile | grep FAIL; fail=1; }
 done
+# Parts (decision 35): lists attached in order and undone on an error, host import tables a module links by.
+for flags in "" "-DWM_PREDECODE=0" "-DWM_TINY"; do
+    cc -std=gnu99 -O1 -g -fsanitize=address,undefined $flags source/*.c test/parts.c -lm -o $B/parts || exit 1
+    $B/parts >/dev/null && echo "parts: ok $flags" || { echo "parts: FAIL $flags"; $B/parts | grep FAIL; fail=1; }
+done
 # Function objects (decision 33): one for each function of an instance, made when it is first a value.
 for flags in "" "-DWM_PREDECODE=0"; do
     cc -std=gnu99 -O1 -g -fsanitize=address,undefined $flags source/*.c test/funcs.c -lm -o $B/funcs || exit 1

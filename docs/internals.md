@@ -21,9 +21,11 @@ is a host's to include.
 | `wm_module.c` | decoding and validating a module, and what it says of itself (imports, exports, names) |
 | `wm_instance.c` | instances and the objects they share: host functions, globals, tables |
 | `wm_runtime.c` | runtimes: a call's stack and frames, fuel, calling and resuming, the trace of a trap |
+| `wm_part.c` | parts: what is attached, lists of parts, the engine's own parts |
+| `wm_host_import.c` | host import tables: functions made once from a signature and shared, finding a program's imports |
 | `wm_store.c` | stores: the owner of what a process makes, and the engine's allocations charged to it |
 | `wm_memory.c` | linear memory: made, grown, read and written; one block, or through paging |
-| `wm_paging.c` | paged memory: frames, the TLB, the pager, taking frames out of RAM (added by `wm_paging_add`) |
+| `wm_paging.c` | paged memory: frames, the TLB, the pager, taking frames out of RAM (linked when `wm_paging` is listed) |
 | `wm_exec.c` | running code: what both loops share, and the call between them |
 | `wm_exec_inplace.c.h` | the loop over the module's own bytes |
 | `wm_exec_fast.c.h` | the register loop over predecoded records |
@@ -232,7 +234,7 @@ memory one block again when RAM has room: frames in RAM are copied, those
 in storage read back, and their RAM and slots go (as the kernel of an OS
 collapses small pages into a huge one).
 
-With a frame pool (`wm_set_frame_pool`, decision 6 in
+With a frame pool (`WmFramePool`, decision 6 in
 [decisions.md](decisions.md)) frames of memories with a pager come from a
 region set aside at the start, never from the heap, and a block is the
 memory's frames in a row in the pool. To make one, the engine picks a
