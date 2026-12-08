@@ -56,7 +56,7 @@ int main(void)
 {
     wm_fast_add();
     wm_paging_add();
-    static const WmPager pager = { NULL, reserve, room, write, read, drop, NULL, NULL, NULL, NULL };
+    static const WmPager pager = { &wm_pager, NULL, reserve, room, write, read, drop, NULL, NULL, NULL, NULL };
     WmMemory* memory;
     uint8_t byte = 0;
     uint32_t first = 0;

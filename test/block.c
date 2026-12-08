@@ -63,7 +63,7 @@ static int block(void* context, uint32_t frames)
     return wm_pager_resident() + frames <= g_block_budget;
 }
 
-static const WmPager g_pager = {NULL, reserve, room, write_frame, read_frame, drop, NULL, NULL, NULL, block};
+static const WmPager g_pager = {&wm_pager, NULL, reserve, room, write_frame, read_frame, drop, NULL, NULL, NULL, block};
 
 int main(int argc, char** argv)
 {

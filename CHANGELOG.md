@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Parts** (decision 35): a host lists what it is made of — a constant
+  structure per part whose first field is its kind (`WmPart`), the list
+  pointers to them, the same in C and C++, no macros —
+  `wm_parts_attach(parts, count)` with `wm_fast`, `wm_paging`,
+  `WmAllocatorPart`, `WmHeapPart`, `WmProfile`, `WmPager`, `WmFramePool`,
+  `WmCodeImages`, `WmStoreLimit`, tables of host functions
+  (`WmHostImports`) and lists of parts (`WmPartList`); each part's kind
+  attaches it, so what no list names is not linked. Nothing is copied: a
+  part stays while attached. An error undoes what its call attached and
+  names the part (`wm_part_failed`); parts attached later
+  (`wm_part_attach`) are seen by modules instantiated after them;
+  `wm_parts_detach_all` at shutdown. Host functions are listed by module,
+  name and signature, made once and shared (`wm_host_function_shared`),
+  and found for a module by `wm_host_import_find` or the resolver
+  `wm_host_imports_resolve`. The calls they replace (`wm_fast_add`,
+  `wm_paging_add`, `wm_set_allocator`, `wm_set_code_allocator`,
+  `wm_set_profile`, `wm_set_pager`, `wm_set_frame_pool`,
+  `wm_set_code_images`, `wm_set_store_growing`, `wm_heap_use`) are no
+  longer public: one model. The Uno: 29970 bytes (+4).
+
 - **One reader of a module's numbers**: a function's name for a trace
   (`wm_func_name`) is read with the module's own reader, every bound
   checked as before; the second LEB128 reader it had is gone.

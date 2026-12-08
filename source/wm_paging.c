@@ -1424,11 +1424,11 @@ static WmResult paged_fill(WmMemory* memory, uint32_t address, uint8_t value, ui
  */
 static const WmPaging g_paging = {paged_make, paged_release, paged_grow,  paged_resident, paged_pointer,
                                   paged_read, paged_write,   paged_fill,  wm_memory_byte, paged_pin};
-const WmPaging* wm_paging = WM_MEMORY_ALWAYS_PAGED ? &g_paging : NULL;
+const WmPaging* wm_paging_ops = WM_MEMORY_ALWAYS_PAGED ? &g_paging : NULL;
 
 WmResult wm_paging_add(void)
 {
-    wm_paging = &g_paging;
+    wm_paging_ops = &g_paging;
     return NULL;
 }
 

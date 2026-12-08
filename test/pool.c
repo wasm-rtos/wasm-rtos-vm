@@ -47,7 +47,7 @@ static WmResult read_frame(void* context, uint32_t slot, uint8_t* frame)
 
 static int block(void* context, uint32_t frames) { (void)context; return g_allow_blocks && wm_pager_resident() + frames <= POOL; }
 
-static const WmPager g_pager = {NULL, reserve, room, write_frame, read_frame, drop, NULL, NULL, NULL, block};
+static const WmPager g_pager = {&wm_pager, NULL, reserve, room, write_frame, read_frame, drop, NULL, NULL, NULL, block};
 
 /* A memory of so many frames, its byte pages the size of a frame. */
 static WmMemory* frames_memory(uint32_t frames)

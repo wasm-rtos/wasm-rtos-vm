@@ -1455,7 +1455,7 @@ WmResult wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp,
  * runs on are made at each function's first call, from its side table
  * entries made again (wm_code_side), and come and go with the code cache
  * (wm_code.c). A module that cannot be predecoded, or without the memory to
- * try, runs in place. Reached through wm_fast (decision 29).
+ * try, runs in place. Reached through wm_fast_ops (decision 29).
  */
 void wm_fast_predecode(WmModule* m)
 {
@@ -1506,8 +1506,8 @@ void wm_fast_predecode(WmModule* m)
 /* Settled once, before the first instance: predecoded when the register loop was added by then, in place for good if not. */
 void wm_module_predecode(WmModule* m)
 {
-    if (wm_fast)
-        wm_fast->predecode(m);
+    if (wm_fast_ops)
+        wm_fast_ops->predecode(m);
     else if (!m->predecode_tried)
     {
         m->predecode_tried = 1;

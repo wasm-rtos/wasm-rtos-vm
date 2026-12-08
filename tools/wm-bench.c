@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include "../include/wm.h"
+#include "../source/wm_internal.h" /* the engine's own tool: its parts' functions too */
 
 /* The store this program's objects are made in (decision 25): one for the whole run. */
 static WmStore* test_store(void)

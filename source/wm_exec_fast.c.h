@@ -756,11 +756,11 @@ static const WmFast g_fast = {wm_fast_predecode, run_fast,         wm_code_load,
                               page_fault,
 #endif
 };
-const WmFast* wm_fast;
+const WmFast* wm_fast_ops;
 
 WmResult wm_fast_add(void)
 {
-    wm_fast = &g_fast;
+    wm_fast_ops = &g_fast;
     return NULL;
 }
 #else

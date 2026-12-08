@@ -27,7 +27,7 @@ if [ "${#names[@]}" -eq 0 ]; then
     for dir in "$out"/tests/*/; do names+=("$(basename "$dir")"); done
 fi
 common=(-std=c11 -O1 -g ${SANITIZE:+-fsanitize=address,undefined} -w -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L
-        $EXTRA_CFLAGS -I"$KERNEL/include" -I"$KERNEL/hw/include" -I"$VM/include" -I"$KERNEL/source")
+        $EXTRA_CFLAGS -I"$KERNEL/include" -I"$KERNEL/hw/include" -I"$VM/include" -I"$KERNEL/source" -I"$KERNEL/hw/source")
 jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 
 # The kernel, its devices (its hw/ submodule) and this engine built once for each set of a test's

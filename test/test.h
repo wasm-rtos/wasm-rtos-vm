@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "../include/wm.h"
+/* The engine's own tests: what its parts attach too (wm_fast_add, wm_set_allocator, ...). */
+#include "../source/wm_internal.h"
 
 static int g_failures;
 

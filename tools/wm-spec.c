@@ -12,6 +12,7 @@
  * patterns in decimal; references are "null", or a number for externref.
  */
 #include "../include/wm.h"
+#include "../source/wm_internal.h" /* the engine's own tool: its parts' functions too */
 #include "../source/wm_internal.h"
 
 #include <stdio.h>
@@ -516,7 +517,7 @@ static void test_drop(void* context, uint32_t slot)
     g_slots[slot] = NULL;
 }
 
-static const WmPager g_test_pager = {NULL, test_reserve, test_room, test_write, test_read, test_drop};
+static const WmPager g_test_pager = {&wm_pager, NULL, test_reserve, test_room, test_write, test_read, test_drop};
 #endif
 
 int main(void)

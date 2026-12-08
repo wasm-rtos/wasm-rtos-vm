@@ -2,7 +2,7 @@
  * Linear memory: made, grown, freed, read and written. A memory is one
  * block when the heap has room for it; when it has not, and paging is added
  * (wm_paging_add), it is paged, and these functions go on through
- * wm_paging (wm_paging.c). The interpreter reaches a one-block memory
+ * wm_paging_ops (wm_paging.c). The interpreter reaches a one-block memory
  * directly and a paged one through the TLB (wm_exec.c); everything else
  * (segments, bulk instructions, snapshots, the host) goes through here.
  */
@@ -33,7 +33,7 @@ WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint
     mem->max_pages = max_pages;
     mem->page_log2 = page_log2;
 #if WM_HAS_MMU
-    if (wm_paging ? !wm_paging->make(mem, store, size)
+    if (wm_paging_ops ? !wm_paging_ops->make(mem, store, size)
                   : !(mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1)))
 #else
     if (!(mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1)))
@@ -52,8 +52,8 @@ void wm_memory_free(WmMemory* mem)
         return;
     wm_store_unlink(&mem->owned, WM_LIST(memories));
 #if WM_HAS_MMU
-    if (wm_paging)
-        wm_paging->release(mem);
+    if (wm_paging_ops)
+        wm_paging_ops->release(mem);
 #endif
     wm_free(mem->data);
     wm_free(mem);
@@ -72,7 +72,7 @@ uint32_t wm_memory_resident(const WmMemory* mem)
         return (uint32_t)WM_MEMORY_SIZE(mem);
 #if WM_HAS_MMU
     /* Paged: only with paging added. */
-    return wm_paging->resident(mem);
+    return wm_paging_ops->resident(mem);
 #else
     return 0;
 #endif
@@ -94,8 +94,8 @@ uint32_t wm_memory_grow(WmMemory* mem, uint32_t delta)
         return WM_NONE;
     WM_MEMORY_CHANGES(mem);
 #if WM_HAS_MMU
-    if (wm_paging)
-        return wm_paging->grow(mem, old, delta, pages, size);
+    if (wm_paging_ops)
+        return wm_paging_ops->grow(mem, old, delta, pages, size);
 #endif
     if (mem->data)
     {
@@ -125,7 +125,7 @@ WmResult wm_memory_pointer(WmMemory* memory, uint32_t address, uint32_t length, 
         return NULL;
     }
 #if WM_HAS_MMU
-    return wm_paging->pointer(memory, address, length, out);
+    return wm_paging_ops->pointer(memory, address, length, out);
 #else
     return NULL;
 #endif
@@ -145,7 +145,7 @@ WmResult wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t 
         return NULL;
     }
 #if WM_HAS_MMU
-    return wm_paging->read(memory, address, to, length);
+    return wm_paging_ops->read(memory, address, to, length);
 #else
     return NULL;
 #endif
@@ -165,7 +165,7 @@ WmResult wm_memory_write(WmMemory* memory, uint32_t address, const void* data, u
         return NULL;
     }
 #if WM_HAS_MMU
-    return wm_paging->write(memory, address, from, length);
+    return wm_paging_ops->write(memory, address, from, length);
 #else
     return NULL;
 #endif
@@ -182,7 +182,7 @@ WmResult wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint3
         return NULL;
     }
 #if WM_HAS_MMU
-    return wm_paging->fill(memory, address, value, length);
+    return wm_paging_ops->fill(memory, address, value, length);
 #else
     return NULL;
 #endif
@@ -220,7 +220,7 @@ WmResult wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int 
     if (!in_bounds(memory, address, length))
         return E_OOB;
     /* A block with a pager counts its pins too: it does not leave RAM while one is held. Marks are paging's. */
-    return memory->marks && length ? wm_paging->pin(memory, address, length, delta) : NULL;
+    return memory->marks && length ? wm_paging_ops->pin(memory, address, length, delta) : NULL;
 #else
     (void)memory, (void)address, (void)length, (void)delta;
     return NULL;

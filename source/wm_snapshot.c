@@ -333,7 +333,7 @@ static WmResult place_of(const WmRuntime* rt, WmCode* code, WmInstance* inst, co
 #if WM_PREDECODE
     /* A predecoded position is a record (its function on a stack keeps them): written as the instruction it stands for. */
     if (WM_RUNS_FAST(m))
-        return wm_fast->position(m, code, (const WmCell*)(const void*)pc, &out->offset, &out->side);
+        return wm_fast_ops->position(m, code, (const WmCell*)(const void*)pc, &out->offset, &out->side);
 #endif
     out->offset = (uint32_t)(pc - m->bytes);
     out->side = (uint32_t)(st - m->side);
@@ -519,14 +519,14 @@ static WmResult to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, co
     if (!WM_RUNS_FAST(m))
         return NULL;
     if (code->records || makes_code)
-        result = wm_fast->load(m, code);
+        result = wm_fast_ops->load(m, code);
     if (!(code->records || makes_code) || (result && !strncmp(result, "exhaustion", 10)))
     {
         /* Without records (decision 21): the function runs in place by itself, here too. */
         WmTail* tail;
-        if ((result = wm_fast->side(m, code, &tail)))
+        if ((result = wm_fast_ops->side(m, code, &tail)))
             return result;
-        *st = tail->side + wm_fast->sides_before(m, code, (uint32_t)(*pc - m->bytes));
+        *st = tail->side + wm_fast_ops->sides_before(m, code, (uint32_t)(*pc - m->bytes));
         if (inplace)
             *inplace = 2;
         return NULL;
@@ -538,7 +538,7 @@ static WmResult to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, co
         WmTail* tail;
         WmPlace e;
         uint32_t offset = (uint32_t)(*pc - m->bytes);
-        if (wm_fast->place_near(m, code, offset, &e, NULL) && !e.charge)
+        if (wm_fast_ops->place_near(m, code, offset, &e, NULL) && !e.charge)
         {
             *pc = (const uint8_t*)(const void*)(code->records + e.cell);
             *st = NULL;
@@ -546,9 +546,9 @@ static WmResult to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, co
         }
         if (!inplace)
             return wm_snapshot_invalid;
-        if ((result = wm_fast->side(m, code, &tail)))
+        if ((result = wm_fast_ops->side(m, code, &tail)))
             return result;
-        *st = tail->side + wm_fast->sides_before(m, code, offset);
+        *st = tail->side + wm_fast_ops->sides_before(m, code, offset);
         *inplace = 1;
         return NULL;
     }
@@ -612,8 +612,8 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
         const WmCode* code = saved->code;
         const WmCell* ip = (const WmCell*)(const void*)saved->pc;
         WmPlace e;
-        if ((ip->u32 & 0xFFFFu) == wm_fast->handlers()[WM_R_SEG] &&
-            wm_fast->place_at_cell(saved->inst->module, code, (uint32_t)(ip - code->records), &e, NULL))
+        if ((ip->u32 & 0xFFFFu) == wm_fast_ops->handlers()[WM_R_SEG] &&
+            wm_fast_ops->place_at_cell(saved->inst->module, code, (uint32_t)(ip - code->records), &e, NULL))
             stack_slots = (uint32_t)(saved->fp + e.top - rt->stack);
     }
 #endif
@@ -698,7 +698,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
             continue;
         }
 #if WM_HAS_MMU
-#define MEMORY_BYTE(AT) (data ? data[AT] : wm_paging->byte(memory, (uint32_t)(AT)))
+#define MEMORY_BYTE(AT) (data ? data[AT] : wm_paging_ops->byte(memory, (uint32_t)(AT)))
 #else
 #define MEMORY_BYTE(AT) (data[AT])
 #endif
