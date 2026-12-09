@@ -683,7 +683,7 @@ void wm_memory_frame_loaded(WmMemory* memory, uint32_t index, WmResult result)
 
 const char wm_page_emulate[] = "emulate the access";
 
-WmResult wm_page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write)
+static WmResult page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write)
 {
     uint64_t end = (uint64_t)address + offset + size;
     uint32_t ea = address + offset;
@@ -717,11 +717,11 @@ WmResult wm_page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t 
 }
 
 /*
- * wm_page_fault for a frame that needs no reading: one in the pager's
+ * page_fault for a frame that needs no reading: one in the pager's
  * storage or on its way back is left to the memory functions (the loop
  * in place reads it as it always has), so this never starts a read.
  */
-WmResult wm_page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write)
+static WmResult page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write)
 {
     uint64_t end = (uint64_t)address + offset + size;
     if (end > WM_MEMORY_SIZE(memory))
@@ -729,7 +729,7 @@ WmResult wm_page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t o
     for (uint32_t i = (address + offset) >> WM_FRAME_LOG2; memory->marks && i <= (uint32_t)(end - 1u) >> WM_FRAME_LOG2; ++i)
         if (frame_out(memory->frames[i]) || (memory->marks[i] & WM_MARK_LOADING))
             return wm_page_emulate;
-    return wm_page_fault(tlb, memory, address, offset, size, write);
+    return page_fault(tlb, memory, address, offset, size, write);
 }
 
 /* ---- Taking frames out of RAM ---- */
@@ -1422,8 +1422,8 @@ static WmResult paged_fill(WmMemory* memory, uint32_t address, uint8_t value, ui
  * these, so a host that adds none of them links none of it, and every
  * memory is one block from the heap.
  */
-static const WmPaging g_paging = {paged_make, paged_release, paged_grow,  paged_resident, paged_pointer,
-                                  paged_read, paged_write,   paged_fill,  wm_memory_byte, paged_pin};
+static const WmPaging g_paging = {paged_make, paged_release, paged_grow,  paged_resident, paged_pointer, paged_read,
+                                  paged_write, paged_fill,  wm_memory_byte, paged_pin,   page_fault,     page_fill};
 const WmPaging* wm_paging_ops = WM_MEMORY_ALWAYS_PAGED ? &g_paging : NULL;
 
 WmResult wm_paging_add(void)
