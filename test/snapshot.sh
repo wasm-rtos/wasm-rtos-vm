@@ -7,10 +7,10 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 CLANG="${WASM_CC:-/opt/homebrew/opt/llvm/bin/clang}"
 mkdir -p build
-cc -std=gnu99 -O2 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot || exit 1
+cc -std=c11 -O2 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot || exit 1
 other=(build/wm-snapshot)
 if command -v emcc >/dev/null && command -v node >/dev/null; then
-    emcc -std=gnu99 -O2 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 source/*.c tools/wm-snapshot.c \
+    emcc -std=c11 -O2 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 source/*.c tools/wm-snapshot.c \
         -o build/wm-snapshot32.js 2>/dev/null && other=(node build/wm-snapshot32.js)
 fi
 "$CLANG" --target=wasm32 -nostdlib -O2 -Wl,--no-entry -o build/sort.wasm test/sort.c || exit 1
@@ -33,12 +33,12 @@ check() # program function argument fuel
 check test/fuel.wasm fib 25 777777
 check build/sort.wasm run 20 1234567
 # Between a predecoding build and one that runs the bytes in place.
-cc -std=gnu99 -O2 -DWM_PREDECODE=0 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot-inplace || exit 1
+cc -std=c11 -O2 -DWM_PREDECODE=0 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot-inplace || exit 1
 other=(build/wm-snapshot-inplace)
 check test/fuel.wasm fib 25 333333
 check build/sort.wasm run 20 4567890
 # Between a memory in one block and a paged one.
-cc -std=gnu99 -O2 -DWM_MEMORY_ALWAYS_PAGED=1 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot-paged || exit 1
+cc -std=c11 -O2 -DWM_MEMORY_ALWAYS_PAGED=1 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot-paged || exit 1
 other=(build/wm-snapshot-paged)
 check test/fuel.wasm fib 25 555555
 check build/sort.wasm run 20 3456789

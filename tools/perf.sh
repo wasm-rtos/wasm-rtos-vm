@@ -25,7 +25,7 @@ per_instruction() {
     # shellcheck disable=SC2086
     local bench=tools/wm-bench.c
     [ -f "$1/tools/wm-bench.c" ] && bench="$1/tools/wm-bench.c"
-    cc -std=gnu99 -O2 $2 "$1"/source/*.c "$bench" -lm -o "$bin"
+    cc -std=c11 -O2 $2 "$1"/source/*.c "$bench" -lm -o "$bin"
     WM_BENCH_CLOCK_STEP=5000 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null \
         "$bin" "$wasm" 10000 > "$out/run.txt" 2> "$out/grind.txt"
     local machine wasm_count

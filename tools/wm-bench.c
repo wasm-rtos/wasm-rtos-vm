@@ -5,6 +5,8 @@
  *   wm-bench program.wasm [slice]      slice 0: no fuel
  *   WM_BENCH_CLOCK_STEP=ms             a clock that moves ms each call: the same run each time
  */
+/* clock_gettime and CLOCK_MONOTONIC are POSIX, not standard C. */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

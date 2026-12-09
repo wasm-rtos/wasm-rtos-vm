@@ -75,8 +75,7 @@ struct WmHeap
 
 #define LIST(h, fl, sl) ((h)->lists[(fl) * SL_COUNT + (sl)])
 
-/* The first level's bitmap is 32 bits. */
-typedef char wm_heap_fl_fits[FL_COUNT <= 32 ? 1 : -1];
+_Static_assert(FL_COUNT <= 32, "the first level's bitmap is 32 bits");
 
 static int fls_size(size_t x) /* the highest set bit, x > 0 */
 {

@@ -8,6 +8,8 @@
  *   tools/heap-replay [trace] [arena bytes] [rounds]
  *   tools/heap-replay [trace] min       the smallest arena the trace fits whole, by bisection
  */
+/* clock_gettime and CLOCK_MONOTONIC are POSIX, not standard C. */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

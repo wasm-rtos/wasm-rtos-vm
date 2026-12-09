@@ -459,7 +459,7 @@ in_place:;
 #endif
             TRAP(T_OOB_MEMORY);
         }
-        WM_MEMCPY(&value, mem + address + offset, 4);
+        memcpy(&value, mem + address + offset, 4);
         sp[-1] = value;
         continue;
     }
@@ -487,7 +487,7 @@ in_place:;
 #endif
             TRAP(T_OOB_MEMORY);
         }
-        WM_MEMCPY(mem + address + offset, &sp[-1], 4);
+        memcpy(mem + address + offset, &sp[-1], 4);
         sp -= 2;
         continue;
     }
@@ -669,7 +669,7 @@ in_place:;
                     if (n == 1u)
                         *sp = (uint32_t)g->value;
                     else
-                        WM_MEMCPY(sp, &g->value, 8);
+                        memcpy(sp, &g->value, 8);
                     sp += n;
                 }
                 else
@@ -678,7 +678,7 @@ in_place:;
                     if (n == 1u)
                         g->value = *sp;
                     else
-                        WM_MEMCPY(&g->value, sp, 8);
+                        memcpy(&g->value, sp, 8);
                 }
                 NEXT;
             }

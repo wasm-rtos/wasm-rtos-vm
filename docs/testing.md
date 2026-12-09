@@ -17,7 +17,7 @@ and the wasm-rtos kernel and tests next to this repository (see
 The official WebAssembly test suite (tag `wg-2.0`), 27437 checks:
 
 ```sh
-cc -std=gnu99 -O1 source/*.c tools/wm-spec.c -lm -o build/wm-spec
+cc -std=c11 -O1 source/*.c tools/wm-spec.c -lm -o build/wm-spec
 wast2json test.wast -o json/test.json     # for every .wast of the suite
 tools/spec.py build/wm-spec json/
 ```
@@ -46,7 +46,7 @@ trap after many resumes:
 
 ```sh
 wat2wasm test/fuel.wat -o test/fuel.wasm   # only after changing the .wat
-cc -std=gnu99 -O1 source/*.c test/fuel.c -lm -o build/fuel && build/fuel
+cc -std=c11 -O1 source/*.c test/fuel.c -lm -o build/fuel && build/fuel
 ```
 
 ## Memory, swapping and the code cache
@@ -98,7 +98,7 @@ memory).
   cache limit. Noise is a few percent: compare builds by turns.
 
 ```sh
-cc -std=gnu99 -O3 source/*.c tools/wm-bench.c -lm -o build/wm-bench
+cc -std=c11 -O3 source/*.c tools/wm-bench.c -lm -o build/wm-bench
 build/wm-bench build/coremark.wasm 0
 ```
 
@@ -127,7 +127,7 @@ exit it writes them to `$WM_PROFILE_FILE.<pid>`. `tools/profile.py` adds
 up any number of such files and prints the tables:
 
 ```sh
-cc -std=gnu99 -O1 -DWM_PROFILE=1 -DWM_FUSE=1 -DWM_NOP_RUNS=1 source/*.c tools/wm-bench.c -lm -o build/wm-bench-profile
+cc -std=c11 -O1 -DWM_PROFILE=1 -DWM_FUSE=1 -DWM_NOP_RUNS=1 source/*.c tools/wm-bench.c -lm -o build/wm-bench-profile
 WM_BENCH_CLOCK_STEP=5000 WM_PROFILE_FILE=build/prof/coremark build/wm-bench-profile build/coremark.wasm
 tools/profile.py build/prof/coremark.*
 ```
