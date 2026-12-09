@@ -39,6 +39,14 @@ echo "spec:          $(tail -1 <<<"$out")"
 [ $fail = 0 ] || grep -E '^(FAIL|     )' <<<"$out"
 EOF
 job <<'EOF'
+# Standard C alone: no builtin, attribute or computed goto, as a compiler without them builds the engine.
+std="-std=c11 -pedantic-errors -DWM_COMPUTED_GOTO=0 -DWM_HAS_BUILTIN(name)=0 -DWM_HAS_ATTRIBUTE(name)=0"
+cc $std -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c tools/wm-spec.c -lm -o $B/wm-spec-std || exit 1
+python3 tools/spec.py $B/wm-spec-std "$SPEC" >/dev/null && echo "spec (standard C): ok" || { echo "spec (standard C): FAIL"; fail=1; }
+cc $std -O1 -g -fsanitize=address,undefined source/*.c test/heap.c -lm -o $B/heap-std || exit 1
+$B/heap-std >/dev/null && echo "heap (standard C): ok" || { echo "heap (standard C): FAIL"; fail=1; }
+EOF
+job <<'EOF'
 out="$(tools/analyze.sh)" && echo "analyzer:      ok" || { echo "analyzer:      FAIL"; echo "$out"; fail=1; }
 EOF
 job <<'EOF'

@@ -70,6 +70,10 @@ generate:
 cc -std=gnu99 -O2 -I include your_main.c source/*.c -lm
 ```
 
+Any C compiler builds it: builtins and attributes are used where the
+compiler has them, and the interpreter's dispatch by computed goto where
+it speaks GNU C (a `switch` elsewhere).
+
 On Arduino and ESP-IDF build the engine's files with `-fjump-tables
 -ftree-switch-conversion` (their default turns the interpreter's `switch`
 into a chain of comparisons; about 20% faster).

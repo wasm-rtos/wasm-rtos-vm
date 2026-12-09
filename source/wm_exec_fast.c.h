@@ -172,7 +172,7 @@ WM_HOT static WmResult run_fast(WmRuntime* rt, WmCode* start_code, WmInstance* s
     {                                                                                                          \
         const WmCell* t_ = (T);                                                                                \
         uint32_t n_ = t_->u32 >> 16;                                                                           \
-        if (__builtin_expect(fuel < n_, 0))                                                                    \
+        if (WM_UNLIKELY(fuel < n_))                                                                            \
         {                                                                                                      \
             if (fuel_on)                                                                                       \
             {                                                                                                  \
@@ -199,8 +199,7 @@ WM_HOT static WmResult run_fast(WmRuntime* rt, WmCode* start_code, WmInstance* s
 #define ADDR(ADDRESS, OFFSET, SIZE, HOST, OP, STORE)                                                           \
     do                                                                                                         \
     {                                                                                                          \
-        if (__builtin_expect(!((OFFSET) > mem_size || wm_out_of_bounds((ADDRESS), (OFFSET) + (SIZE), mem_size)), \
-                             1))                                                                               \
+        if (WM_LIKELY(!((OFFSET) > mem_size || wm_out_of_bounds((ADDRESS), (OFFSET) + (SIZE), mem_size))))     \
             HOST = mem + (ADDRESS) + (OFFSET);                                                                 \
         else                                                                                                   \
         {                                                                                                      \
@@ -249,7 +248,7 @@ WM_HOT static WmResult run_fast(WmRuntime* rt, WmCode* start_code, WmInstance* s
     fp = rt->sp;
     sp = fp + code->param_slots;
     REFRESH();
-    if (__builtin_expect(sp + code->local_slots + code->max_stack > rt->stack_end, 0))
+    if (WM_UNLIKELY(sp + code->local_slots + code->max_stack > rt->stack_end))
     {
         ip = NULL;
         stop = wm_stack_stop;
@@ -262,7 +261,7 @@ WM_HOT static WmResult run_fast(WmRuntime* rt, WmCode* start_code, WmInstance* s
 r_unreachable:
     TRAP(WM_ERR_TRAP("trap: unreachable"));
 r_seg:
-    if (__builtin_expect(fuel < IMM, 0))
+    if (WM_UNLIKELY(fuel < IMM))
     {
         if (fuel_on)
         {
@@ -334,7 +333,7 @@ r_return:
         return NULL;
     }
     frame = &rt->frames[--rt->depth];
-    if (__builtin_expect(frame->st != NULL, 0))
+    if (WM_UNLIKELY(frame->st != NULL))
     {
         /* The caller runs in place by itself (decision 21): the loop in place goes on in it. */
         rt->saved.entry_depth = entry_depth;
@@ -428,9 +427,9 @@ global:
     uint32_t n = wm_type_slots(g->type);
     sp = fp + (ip++)->u32;
     if (keep)
-        __builtin_memcpy(sp, &g->value, n * 4u);
+        WM_MEMCPY(sp, &g->value, n * 4u);
     else
-        __builtin_memcpy(&g->value, sp - n, n * 4u);
+        WM_MEMCPY(&g->value, sp - n, n * 4u);
     NEXT();
 }
 r_table_get:
@@ -487,7 +486,7 @@ access:
     {
         /* It may make a frame, and the heap give up code for it: this function keeps its records (pin_stacks). */
         rt->caller = code, rt->caller_inst = inst;
-        if (__builtin_expect(!paged_access(rt->tlb, inst->memory, op, offset, sp, &trap), 0))
+        if (WM_UNLIKELY(!paged_access(rt->tlb, inst->memory, op, offset, sp, &trap)))
         {
             /* No heap for the frame: the record (r_access's two cells or r_access_far's three) runs again (decision 26). */
             if (!strncmp(trap, "exhaustion", 10))
@@ -525,7 +524,7 @@ access:
         TYPE value;                                                                                            \
         uint8_t* host;                                                                                         \
         ADDR(fp[LO(c1)], HI(c1), sizeof(TYPE), host, (OP), 0);                                                \
-        __builtin_memcpy(&value, host, sizeof(TYPE));                                                          \
+        WM_MEMCPY(&value, host, sizeof(TYPE));                                                                 \
         fp[IMM] = (uint32_t)(int32_t)value;                                                                    \
         NEXT();                                                                                                \
     }
@@ -536,7 +535,7 @@ access:
         TYPE value = (TYPE)fp[HI(c1)];                                                                         \
         uint8_t* host;                                                                                         \
         ADDR(fp[LO(c1)], IMM, sizeof(TYPE), host, (OP), 1);                                                    \
-        __builtin_memcpy(host, &value, sizeof(TYPE));                                                          \
+        WM_MEMCPY(host, &value, sizeof(TYPE));                                                                 \
         NEXT();                                                                                                \
     }
 #include "wm_defs.def"
@@ -696,14 +695,14 @@ call_code:
     code = callee_code;
 call_enter:
     fp = sp - code->param_slots;
-    if (__builtin_expect(rt->depth > rt->max_frames || sp + code->local_slots + code->max_stack > rt->stack_end, 0))
+    if (WM_UNLIKELY(rt->depth > rt->max_frames || sp + code->local_slots + code->max_stack > rt->stack_end))
     {
         ip = NULL;
         stop = wm_stack_stop;
         goto suspend;
     }
     zero_slots(sp, code->local_slots);
-    if (__builtin_expect(!code->records, 0))
+    if (WM_UNLIKELY(!code->records))
     {
         ip = NULL;
         stop = wm_code_stop;
