@@ -568,14 +568,7 @@ typedef struct WmTlb
 
 extern WmTlb wm_tlb_default;
 void wm_tlb_init(WmTlb* tlb);
-/*
- * A TLB miss on a paged memory: the frame of the access made and put in the
- * TLB (NULL: run it again), wm_page_emulate when the TLB cannot hold it
- * (unaligned, across frames, no address space number), or a trap.
- */
-WmResult wm_page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
-/* The same for a frame already in RAM or untouched; wm_page_emulate for one in storage or being read, which it leaves. */
-WmResult wm_page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
+/* A TLB miss the TLB cannot hold (wm_paging_ops->fault): the memory functions make the access. */
 extern const char wm_page_emulate[];
 /* One byte of a memory, reading an untouched frame as zero. */
 uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
@@ -598,6 +591,16 @@ typedef struct WmPaging
     WmResult (*fill)(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length);
     uint8_t (*byte)(WmMemory* memory, uint32_t address);
     WmResult (*pin)(WmMemory* memory, uint32_t address, uint32_t length, int delta);
+    /*
+     * The interpreter's TLB miss, only ever on a paged memory: the frame of
+     * the access made and put in the TLB (NULL: run it again),
+     * wm_page_emulate when the TLB cannot hold it (unaligned, across frames,
+     * no address space number), or a trap. fault_in_ram: the same for a frame
+     * already in RAM or untouched; wm_page_emulate for one in storage or
+     * being read, which it leaves.
+     */
+    WmResult (*fault)(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
+    WmResult (*fault_in_ram)(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
 } WmPaging;
 extern const WmPaging* wm_paging_ops;
 #endif

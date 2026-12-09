@@ -37,7 +37,7 @@ static WmResult page_fault(WmRuntime* rt)
     uint8_t d = WM_ROM8(ACCESS + (op - WM_FIRST_ACCESS));
     uint8_t size = (uint8_t)(1u << (d & 3u));
     int store = op >= WM_OP_I32_STORE;
-    WmResult result = wm_page_fault(rt->tlb, memory, rt->fault_address, rt->fault_offset, size, store);
+    WmResult result = wm_paging_ops->fault(rt->tlb, memory, rt->fault_address, rt->fault_offset, size, store);
     if (result == wm_page_emulate)
     {
         uint64_t ea = (uint64_t)rt->fault_address + rt->fault_offset;

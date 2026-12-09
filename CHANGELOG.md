@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Paging not listed is not linked**: the interpreter's TLB misses go
+  through `wm_paging_ops` (`fault`, `fault_in_ram`) like every other paged
+  access, so a build that does not list `wm_paging` carries none of its
+  frames, ring or loading, as decision 30 promised. A minimal engine on a
+  Cortex-M: 37 308 → 35 836 bytes of flash, 40 bytes less RAM; on AVR with
+  frames built in 44 588 → 41 022. The loops' instructions are the same.
+
 - **Parts** (decision 35): a host lists what it is made of — a constant
   structure per part whose first field is its kind (`WmPart`), the list
   pointers to them, the same in C and C++, no macros —

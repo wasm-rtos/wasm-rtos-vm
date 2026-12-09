@@ -232,7 +232,7 @@ static WM_NOINLINE uint32_t* paged_access(WmTlb* tlb, WmMemory* memory, uint8_t 
     /* Filled on a miss and looked up again, once. */
     for (int filled = 0;; filled = 1)
         if ((host = tlb_host(tlb, (uint32_t)ea, size, memory->space, store)) || filled ||
-            wm_page_fill(tlb, memory, *sp, offset, size, store))
+            wm_paging_ops->fault_in_ram(tlb, memory, *sp, offset, size, store))
             break;
     if (store)
     {
