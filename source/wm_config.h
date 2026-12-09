@@ -168,12 +168,6 @@ typedef uint32_t wm_size;
 #endif
 #endif
 
-/* Copies the compiler expands in place, even where memcpy is not taken as its own (-ffreestanding, -fno-builtin). */
-#if WM_HAS_BUILTIN(__builtin_memcpy)
-#define WM_MEMCPY __builtin_memcpy
-#else
-#define WM_MEMCPY memcpy
-#endif
 /* A test that almost always holds, or rarely: the code of the rare case is kept out of the way. */
 #if WM_HAS_BUILTIN(__builtin_expect)
 #define WM_LIKELY(x) __builtin_expect((x), 1)
@@ -197,12 +191,6 @@ typedef uint32_t wm_size;
 #define WM_ALWAYS_INLINE inline __attribute__((always_inline))
 #else
 #define WM_ALWAYS_INLINE inline
-#endif
-/* A function a file may leave unused (one defined in a header). */
-#if WM_HAS_ATTRIBUTE(unused)
-#define WM_UNUSED __attribute__((unused))
-#else
-#define WM_UNUSED
 #endif
 /* Before a case whose code runs into the next one. */
 #if WM_HAS_ATTRIBUTE(fallthrough)

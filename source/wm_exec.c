@@ -110,17 +110,17 @@ static WM_IMM void skip_block_type(const uint8_t** p)
 static WM_IMM uint64_t get64(const uint32_t* p)
 {
     uint64_t v;
-    WM_MEMCPY(&v, p, 8);
+    memcpy(&v, p, 8);
     return v;
 }
 
-static WM_IMM void put64(uint32_t* p, uint64_t v) { WM_MEMCPY(p, &v, 8); }
+static WM_IMM void put64(uint32_t* p, uint64_t v) { memcpy(p, &v, 8); }
 
 #if WM_HAS_REF_TYPES
 static WM_IMM uintptr_t get_ref(const uint32_t* p)
 {
     uintptr_t r;
-    WM_MEMCPY(&r, p, sizeof(r));
+    memcpy(&r, p, sizeof(r));
     return r;
 }
 
@@ -128,7 +128,7 @@ static WM_IMM void put_ref(uint32_t* p, uintptr_t r)
 {
     for (uint32_t i = 0; i < WM_REF_SLOTS; ++i)
         p[i] = 0;
-    WM_MEMCPY(p, &r, sizeof(r));
+    memcpy(p, &r, sizeof(r));
 }
 
 #endif
@@ -169,9 +169,9 @@ static WM_IMM uint64_t load_bytes(const uint8_t* p, uint8_t size)
     switch (size)
     {
         case 1: v = *p; break;
-        case 2: { uint16_t x; WM_MEMCPY(&x, p, 2); v = x; break; }
-        case 4: { uint32_t x; WM_MEMCPY(&x, p, 4); v = x; break; }
-        default: WM_MEMCPY(&v, p, 8);
+        case 2: { uint16_t x; memcpy(&x, p, 2); v = x; break; }
+        case 4: { uint32_t x; memcpy(&x, p, 4); v = x; break; }
+        default: memcpy(&v, p, 8);
     }
     return v;
 }
@@ -181,9 +181,9 @@ static WM_IMM void store_bytes(uint8_t* p, uint64_t v, uint8_t size)
     switch (size)
     {
         case 1: *p = (uint8_t)v; break;
-        case 2: { uint16_t x = (uint16_t)v; WM_MEMCPY(p, &x, 2); break; }
-        case 4: { uint32_t x = (uint32_t)v; WM_MEMCPY(p, &x, 4); break; }
-        default: WM_MEMCPY(p, &v, 8);
+        case 2: { uint16_t x = (uint16_t)v; memcpy(p, &x, 2); break; }
+        case 4: { uint32_t x = (uint32_t)v; memcpy(p, &x, 4); break; }
+        default: memcpy(p, &v, 8);
     }
 }
 
@@ -367,7 +367,7 @@ WM_OP uint32_t* op_i32(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         {
             float f = op == WM_OP_F32_CONVERT_I32_S ? (float)(int32_t)a : (float)a;
             uint32_t bits;
-            WM_MEMCPY(&bits, &f, 4);
+            memcpy(&bits, &f, 4);
             r = bits;
             break;
         }
@@ -375,7 +375,7 @@ WM_OP uint32_t* op_i32(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         case WM_OP_F64_CONVERT_I32_U:
         {
             double f = op == WM_OP_F64_CONVERT_I32_S ? (double)(int32_t)a : (double)a;
-            WM_MEMCPY(&r, &f, 8);
+            memcpy(&r, &f, 8);
             break;
         }
 #endif
@@ -465,7 +465,7 @@ WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         {
             float f = op == WM_OP_F32_CONVERT_I64_S ? (float)(int64_t)a : (float)a;
             uint32_t bits;
-            WM_MEMCPY(&bits, &f, 4);
+            memcpy(&bits, &f, 4);
             r = bits;
             break;
         }
@@ -473,7 +473,7 @@ WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         case WM_OP_F64_CONVERT_I64_U:
         {
             double f = op == WM_OP_F64_CONVERT_I64_S ? (double)(int64_t)a : (double)a;
-            WM_MEMCPY(&r, &f, 8);
+            memcpy(&r, &f, 8);
             break;
         }
 #endif
@@ -566,15 +566,15 @@ WM_OP uint32_t* op_float(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
     aa = wide ? get64(sp) : *sp;
     if (wide)
     {
-        WM_MEMCPY(&a, &aa, 8);
-        WM_MEMCPY(&b, &ab, 8);
+        memcpy(&a, &aa, 8);
+        memcpy(&b, &ab, 8);
     }
     else
     {
         float fa, fb;
         uint32_t ua = (uint32_t)aa, ub = (uint32_t)ab;
-        WM_MEMCPY(&fa, &ua, 4);
-        WM_MEMCPY(&fb, &ub, 4);
+        memcpy(&fa, &ua, 4);
+        memcpy(&fb, &ub, 4);
         a = fa;
         b = fb;
     }
@@ -630,12 +630,12 @@ WM_OP uint32_t* op_float(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
     {
         /* The result type decides the width. */
         if (d & WM_NUM_WIDE)
-            WM_MEMCPY(&r, &f, 8);
+            memcpy(&r, &f, 8);
         else
         {
             float g = (float)f;
             uint32_t bits;
-            WM_MEMCPY(&bits, &g, 4);
+            memcpy(&bits, &g, 4);
             r = bits;
         }
     }

@@ -427,9 +427,9 @@ global:
     uint32_t n = wm_type_slots(g->type);
     sp = fp + (ip++)->u32;
     if (keep)
-        WM_MEMCPY(sp, &g->value, n * 4u);
+        memcpy(sp, &g->value, n * 4u);
     else
-        WM_MEMCPY(&g->value, sp - n, n * 4u);
+        memcpy(&g->value, sp - n, n * 4u);
     NEXT();
 }
 r_table_get:
@@ -524,7 +524,7 @@ access:
         TYPE value;                                                                                            \
         uint8_t* host;                                                                                         \
         ADDR(fp[LO(c1)], HI(c1), sizeof(TYPE), host, (OP), 0);                                                \
-        WM_MEMCPY(&value, host, sizeof(TYPE));                                                                 \
+        memcpy(&value, host, sizeof(TYPE));                                                                    \
         fp[IMM] = (uint32_t)(int32_t)value;                                                                    \
         NEXT();                                                                                                \
     }
@@ -535,7 +535,7 @@ access:
         TYPE value = (TYPE)fp[HI(c1)];                                                                         \
         uint8_t* host;                                                                                         \
         ADDR(fp[LO(c1)], IMM, sizeof(TYPE), host, (OP), 1);                                                    \
-        WM_MEMCPY(host, &value, sizeof(TYPE));                                                                 \
+        memcpy(host, &value, sizeof(TYPE));                                                                    \
         NEXT();                                                                                                \
     }
 #include "wm_defs.def"

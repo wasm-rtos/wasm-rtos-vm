@@ -3262,13 +3262,25 @@ has.
   compiler: `WM_HAS_BUILTIN(name)` (`__has_builtin`; GNU C from before it
   has every builtin used here) and `WM_HAS_ATTRIBUTE(name)`
   (`__has_attribute`). The rest of the engine uses only what that section
-  defines: `WM_MEMCPY`, `WM_LIKELY`, `WM_UNLIKELY`, `WM_NOINLINE`,
-  `WM_COLD`, `WM_ALWAYS_INLINE`, `WM_UNUSED`, `WM_FALLTHROUGH`.
-- **Each has a plain C fallback**: `memcpy`, the bare condition, nothing;
-  the bit counts are loops (`wm_exec.c`, `wm_heap.c`).
-- **Copies stay builtins** where there are any: under `-ffreestanding`
-  or `-fno-builtin`, `memcpy` would be a call, the loop's copies no longer
-  inline (experiments, `-fno-builtin-memcpy`).
+  defines: `WM_LIKELY`, `WM_UNLIKELY`, `WM_NOINLINE`, `WM_COLD`,
+  `WM_ALWAYS_INLINE`, `WM_FALLTHROUGH`.
+- **Each has a plain C fallback**: the bare condition, nothing; the bit
+  counts are loops (`wm_exec.c`, `wm_heap.c`).
+- **Copies are the standard `memcpy`**, which every C compiler has and
+  expands in place. First they were `__builtin_memcpy`, kept inline even
+  under `-fno-builtin`; the user found the macro for it no clearer, and no
+  build of ours turns builtins off. The machine code on the chips is the
+  same; on a Mac, clang orders one load of the loop in place differently.
+- **Plain C where it says the same**: the function a header defines for
+  every file is `static inline`, so a file that does not call it is no
+  warning (no `unused` attribute); a compile-time check is
+  `_Static_assert`, not an array of size -1.
+- **The standard is named**: every build is `-std=c11`, the standard the
+  engine is written in, where it was `-std=gnu99`, which it no longer was
+  (`_Static_assert`). GNU C is still used where the compiler has it
+  (computed goto). The tools that read a clock ask for POSIX themselves
+  (`_POSIX_C_SOURCE`). The machine code on the chips is the same; on a
+  Mac, clang gives the translator one instruction less.
 - **The bit counts with builtins are macros**: a function around a
   builtin, even inlined, changed the registers of the numeric
   instructions around it (Mac clang -O2, Xtensa GCC -Os), one instruction

@@ -75,7 +75,7 @@ int wm_store_may_grow(struct WmStore* store, uint8_t kind, size_t more);
  */
 uint32_t wm_leb_u32_long(const uint8_t** p);
 uint64_t wm_leb_s64(const uint8_t** p);
-static WM_IMM WM_UNUSED uint32_t wm_leb_u32(const uint8_t** p)
+static inline WM_IMM uint32_t wm_leb_u32(const uint8_t** p)
 {
     uint8_t byte = WM_RD8(*p);
     if (byte < 0x80u)

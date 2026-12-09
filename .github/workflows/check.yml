@@ -111,7 +111,7 @@ jobs:
           fail=0
           while read -r flags; do
             for compiler in clang gcc; do
-              if "$compiler" -std=gnu99 -O2 -Wall -Wextra -Wno-unused-parameter -Wcast-qual -Werror $flags \
+              if "$compiler" -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Wcast-qual -Werror $flags \
                    source/*.c tools/wm-spec.c -lm -o /tmp/wm-config; then
                 echo "ok   $compiler [$flags]"
               else
@@ -143,11 +143,11 @@ jobs:
       # build must predecode too, and pass the spec tests.
       - name: The spec tests built by GCC
         run: |
-          gcc -std=gnu99 -O2 source/*.c test/predecoded.c -lm -o /tmp/predecoded-gcc
+          gcc -std=c11 -O2 source/*.c test/predecoded.c -lm -o /tmp/predecoded-gcc
           /tmp/predecoded-gcc
-          gcc -std=gnu99 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc
           python3 tools/spec.py /tmp/wm-spec-gcc "$SPEC"
-          gcc -std=gnu99 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_PAGER=3 source/*.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc-swap
+          gcc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_PAGER=3 source/*.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc-swap
           python3 tools/spec.py /tmp/wm-spec-gcc-swap "$SPEC"
 
       # A board's C stack can be small: STM32duino leaves 1 KiB of it above
@@ -155,7 +155,7 @@ jobs:
       - name: Stack frames under 1 KiB
         run: |
           for file in source/*.c; do
-            gcc -std=gnu99 -O2 -Wstack-usage=1024 -Werror -c "$file" -o /dev/null || exit 1
+            gcc -std=c11 -O2 -Wstack-usage=1024 -Werror -c "$file" -o /dev/null || exit 1
           done
 
       - name: Run tools/check.sh
