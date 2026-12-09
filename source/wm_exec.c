@@ -110,17 +110,17 @@ static WM_IMM void skip_block_type(const uint8_t** p)
 static WM_IMM uint64_t get64(const uint32_t* p)
 {
     uint64_t v;
-    __builtin_memcpy(&v, p, 8);
+    WM_MEMCPY(&v, p, 8);
     return v;
 }
 
-static WM_IMM void put64(uint32_t* p, uint64_t v) { __builtin_memcpy(p, &v, 8); }
+static WM_IMM void put64(uint32_t* p, uint64_t v) { WM_MEMCPY(p, &v, 8); }
 
 #if WM_HAS_REF_TYPES
 static WM_IMM uintptr_t get_ref(const uint32_t* p)
 {
     uintptr_t r;
-    __builtin_memcpy(&r, p, sizeof(r));
+    WM_MEMCPY(&r, p, sizeof(r));
     return r;
 }
 
@@ -128,7 +128,7 @@ static WM_IMM void put_ref(uint32_t* p, uintptr_t r)
 {
     for (uint32_t i = 0; i < WM_REF_SLOTS; ++i)
         p[i] = 0;
-    __builtin_memcpy(p, &r, sizeof(r));
+    WM_MEMCPY(p, &r, sizeof(r));
 }
 
 #endif
@@ -169,9 +169,9 @@ static WM_IMM uint64_t load_bytes(const uint8_t* p, uint8_t size)
     switch (size)
     {
         case 1: v = *p; break;
-        case 2: { uint16_t x; __builtin_memcpy(&x, p, 2); v = x; break; }
-        case 4: { uint32_t x; __builtin_memcpy(&x, p, 4); v = x; break; }
-        default: __builtin_memcpy(&v, p, 8);
+        case 2: { uint16_t x; WM_MEMCPY(&x, p, 2); v = x; break; }
+        case 4: { uint32_t x; WM_MEMCPY(&x, p, 4); v = x; break; }
+        default: WM_MEMCPY(&v, p, 8);
     }
     return v;
 }
@@ -181,9 +181,9 @@ static WM_IMM void store_bytes(uint8_t* p, uint64_t v, uint8_t size)
     switch (size)
     {
         case 1: *p = (uint8_t)v; break;
-        case 2: { uint16_t x = (uint16_t)v; __builtin_memcpy(p, &x, 2); break; }
-        case 4: { uint32_t x = (uint32_t)v; __builtin_memcpy(p, &x, 4); break; }
-        default: __builtin_memcpy(p, &v, 8);
+        case 2: { uint16_t x = (uint16_t)v; WM_MEMCPY(p, &x, 2); break; }
+        case 4: { uint32_t x = (uint32_t)v; WM_MEMCPY(p, &x, 4); break; }
+        default: WM_MEMCPY(p, &v, 8);
     }
 }
 
@@ -272,8 +272,42 @@ WM_COLD static const uint8_t* access_start(const uint8_t* pc)
 }
 #endif
 
+/* Counting bits: the compiler's builtins where it has them (an instruction on most processors), plain C elsewhere. */
+#if WM_HAS_BUILTIN(__builtin_clzl) && WM_HAS_BUILTIN(__builtin_ctzl) && WM_HAS_BUILTIN(__builtin_popcountl) && \
+    WM_HAS_BUILTIN(__builtin_clzll) && WM_HAS_BUILTIN(__builtin_ctzll) && WM_HAS_BUILTIN(__builtin_popcountll)
 static uint32_t clz32(uint32_t x) { return x ? (uint32_t)__builtin_clzl(x) - (uint32_t)(sizeof(long) * 8u - 32u) : 32u; }
 static uint32_t ctz32(uint32_t x) { return x ? (uint32_t)__builtin_ctzl(x) : 32u; }
+/* The builtins in place (a function around them, inlined, changed the registers of the loop around it). */
+#define popcnt32(x) ((uint32_t)__builtin_popcountl(x))
+#define clz64(x) ((x) ? (uint64_t)__builtin_clzll(x) : 64u)
+#define ctz64(x) ((x) ? (uint64_t)__builtin_ctzll(x) : 64u)
+#define popcnt64(x) ((uint64_t)__builtin_popcountll(x))
+#else
+static inline uint64_t clz64(uint64_t x)
+{
+    uint64_t n = 0;
+    for (uint64_t bit = (uint64_t)1 << 63; bit && !(x & bit); bit >>= 1)
+        ++n;
+    return n;
+}
+static inline uint64_t ctz64(uint64_t x)
+{
+    uint64_t n = 0;
+    for (uint64_t bit = 1; bit && !(x & bit); bit <<= 1)
+        ++n;
+    return n;
+}
+static inline uint64_t popcnt64(uint64_t x)
+{
+    uint64_t n = 0;
+    for (; x; x &= x - 1)
+        ++n;
+    return n;
+}
+static uint32_t clz32(uint32_t x) { return (uint32_t)clz64(x) - 32u; }
+static uint32_t ctz32(uint32_t x) { return x ? (uint32_t)ctz64(x) : 32u; }
+static inline uint32_t popcnt32(uint32_t x) { return (uint32_t)popcnt64(x); }
+#endif
 
 /* The i32 instructions with records of their own (wm_defs.def): the one definition both loops run. */
 #define WM_RECORD_I32(NAME, name, OP, ARITY, EXPR)                                                             \
@@ -298,7 +332,7 @@ WM_OP uint32_t* op_i32(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
 #include "wm_defs.def"
         case WM_OP_I32_CLZ: r = clz32(a); break;
         case WM_OP_I32_CTZ: r = ctz32(a); break;
-        case WM_OP_I32_POPCNT: r = (uint32_t)__builtin_popcountl(a); break;
+        case WM_OP_I32_POPCNT: r = popcnt32(a); break;
         case WM_OP_I32_DIV_S:
         case WM_OP_I32_DIV_U:
         case WM_OP_I32_REM_S:
@@ -333,7 +367,7 @@ WM_OP uint32_t* op_i32(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         {
             float f = op == WM_OP_F32_CONVERT_I32_S ? (float)(int32_t)a : (float)a;
             uint32_t bits;
-            __builtin_memcpy(&bits, &f, 4);
+            WM_MEMCPY(&bits, &f, 4);
             r = bits;
             break;
         }
@@ -341,7 +375,7 @@ WM_OP uint32_t* op_i32(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         case WM_OP_F64_CONVERT_I32_U:
         {
             double f = op == WM_OP_F64_CONVERT_I32_S ? (double)(int32_t)a : (double)a;
-            __builtin_memcpy(&r, &f, 8);
+            WM_MEMCPY(&r, &f, 8);
             break;
         }
 #endif
@@ -385,9 +419,9 @@ WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         case WM_OP_I64_LE_U: r = a <= b; break;
         case WM_OP_I64_GE_S: r = (int64_t)a >= (int64_t)b; break;
         case WM_OP_I64_GE_U: r = a >= b; break;
-        case WM_OP_I64_CLZ: r = a ? (uint64_t)__builtin_clzll(a) : 64u; break;
-        case WM_OP_I64_CTZ: r = a ? (uint64_t)__builtin_ctzll(a) : 64u; break;
-        case WM_OP_I64_POPCNT: r = (uint64_t)__builtin_popcountll(a); break;
+        case WM_OP_I64_CLZ: r = clz64(a); break;
+        case WM_OP_I64_CTZ: r = ctz64(a); break;
+        case WM_OP_I64_POPCNT: r = popcnt64(a); break;
         case WM_OP_I64_ADD: r = a + b; break;
         case WM_OP_I64_SUB: r = a - b; break;
         case WM_OP_I64_MUL: r = a * b; break;
@@ -431,7 +465,7 @@ WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         {
             float f = op == WM_OP_F32_CONVERT_I64_S ? (float)(int64_t)a : (float)a;
             uint32_t bits;
-            __builtin_memcpy(&bits, &f, 4);
+            WM_MEMCPY(&bits, &f, 4);
             r = bits;
             break;
         }
@@ -439,7 +473,7 @@ WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
         case WM_OP_F64_CONVERT_I64_U:
         {
             double f = op == WM_OP_F64_CONVERT_I64_S ? (double)(int64_t)a : (double)a;
-            __builtin_memcpy(&r, &f, 8);
+            WM_MEMCPY(&r, &f, 8);
             break;
         }
 #endif
@@ -532,15 +566,15 @@ WM_OP uint32_t* op_float(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
     aa = wide ? get64(sp) : *sp;
     if (wide)
     {
-        __builtin_memcpy(&a, &aa, 8);
-        __builtin_memcpy(&b, &ab, 8);
+        WM_MEMCPY(&a, &aa, 8);
+        WM_MEMCPY(&b, &ab, 8);
     }
     else
     {
         float fa, fb;
         uint32_t ua = (uint32_t)aa, ub = (uint32_t)ab;
-        __builtin_memcpy(&fa, &ua, 4);
-        __builtin_memcpy(&fb, &ub, 4);
+        WM_MEMCPY(&fa, &ua, 4);
+        WM_MEMCPY(&fb, &ub, 4);
         a = fa;
         b = fb;
     }
@@ -596,12 +630,12 @@ WM_OP uint32_t* op_float(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
     {
         /* The result type decides the width. */
         if (d & WM_NUM_WIDE)
-            __builtin_memcpy(&r, &f, 8);
+            WM_MEMCPY(&r, &f, 8);
         else
         {
             float g = (float)f;
             uint32_t bits;
-            __builtin_memcpy(&bits, &g, 4);
+            WM_MEMCPY(&bits, &g, 4);
             r = bits;
         }
     }
@@ -782,7 +816,7 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
 #define NEED_ROOM(END)                                                                                         \
     do                                                                                                         \
     {                                                                                                          \
-        if (__builtin_expect(rt->depth > rt->max_frames || (END) > rt->stack_end, 0))                          \
+        if (WM_UNLIKELY(rt->depth > rt->max_frames || (END) > rt->stack_end))                                  \
         {                                                                                                      \
             rt->saved.fp = fp;                                                                                 \
             rt->saved.sp = sp;                                                                                 \

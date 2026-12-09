@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Any C compiler builds the engine** (decision 36): what a compiler adds
+  (builtins, attributes) is asked for in one place of `wm_config.h` and
+  used where it has it, with a plain C fallback for each; only computed
+  goto still depends on GNU C. The machine code is the same as before on
+  clang, and GCC for Xtensa, ARM, RISC-V and AVR. `tools/check.sh` runs
+  the spec suite on standard C alone.
+
 - **Paging not listed is not linked**: the interpreter's TLB misses go
   through `wm_paging_ops` (`fault`, `fault_in_ram`) like every other paged
   access, so a build that does not list `wm_paging` carries none of its

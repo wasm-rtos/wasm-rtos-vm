@@ -3239,3 +3239,55 @@ The functions that became parts (`wm_fast_add`, `wm_paging_add`,
 (the kernel, the devices, the tests, the examples, the boards): the
 user chose one model for 1.0 over keeping them as a lower layer. They
 stay inside the engine, where the kinds call them.
+
+## 36. The compiler is asked what it can do, never named
+
+**Decided (2026-12-10).** The user wants every brick of the system bound
+to no platform and to no compiler: what a compiler adds is used where it
+says it has it, and the engine is still built by any C compiler.
+
+### Problem
+
+The engine called GNU C's builtins with no other way: counting bits
+(`__builtin_clz`, `ctz`, `popcount`) in the numeric instructions, copies
+(`__builtin_memcpy`), branch hints (`__builtin_expect`), attributes
+(`noinline`, `always_inline`, `cold`, `unused`, `fallthrough`). A
+compiler without them could not build it; where they were tested, the
+test was the compiler's name (`__GNUC__`), which says nothing of what it
+has.
+
+### Decision
+
+- **One place**, the section *The compiler* of `wm_config.h`, asks the
+  compiler: `WM_HAS_BUILTIN(name)` (`__has_builtin`; GNU C from before it
+  has every builtin used here) and `WM_HAS_ATTRIBUTE(name)`
+  (`__has_attribute`). The rest of the engine uses only what that section
+  defines: `WM_MEMCPY`, `WM_LIKELY`, `WM_UNLIKELY`, `WM_NOINLINE`,
+  `WM_COLD`, `WM_ALWAYS_INLINE`, `WM_UNUSED`, `WM_FALLTHROUGH`.
+- **Each has a plain C fallback**: `memcpy`, the bare condition, nothing;
+  the bit counts are loops (`wm_exec.c`, `wm_heap.c`).
+- **Copies stay builtins** where there are any: under `-ffreestanding`
+  or `-fno-builtin`, `memcpy` would be a call, the loop's copies no longer
+  inline (experiments, `-fno-builtin-memcpy`).
+- **The bit counts with builtins are macros**: a function around a
+  builtin, even inlined, changed the registers of the numeric
+  instructions around it (Mac clang -O2, Xtensa GCC -Os), one instruction
+  less on one, three more on the other; a macro gives the compiler the
+  same text as before.
+- **Computed goto** is the one part of GNU C no test can ask for, so the
+  dialect decides it (`__GNUC__`, defined by every compiler that speaks
+  it); a switch elsewhere.
+- **A build may set any of them**, `WM_HAS_BUILTIN` and
+  `WM_HAS_ATTRIBUTE` included: `tools/check.sh` builds the engine as
+  standard C alone (`-std=c11 -pedantic-errors`, both 0, no computed goto)
+  and runs the spec suite and the heap's test on it.
+
+### Measured
+
+The objects of every source, code and data, compared byte for byte
+before and after: the same in 10 builds — Mac clang -O2, -O1 with
+checks, -O2 with a switch; Xtensa GCC 14.2 -O2 and -Os; ARM GCC 12.3
+Cortex-M4 -O2; RISC-V GCC 14.2 -O2; AVR GCC 7.3 -Os for an ATmega328P,
+with `WM_TINY`, and an ATmega2560 with inline operations and computed
+goto. Standard C alone: spec suite 27 724 passed, 0 failed (with ASan and
+UBSan).

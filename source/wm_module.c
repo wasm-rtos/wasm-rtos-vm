@@ -1270,7 +1270,10 @@ static void read_types(Loader* l, Reader* r)
              * WebAssembly sets no limit (JavaScript's is 1000 values).
              */
             if ((slots = slots_of(types, n)) > WM_MAX_SLOTS)
-                return fail(r, WM_ERR_UNSUPPORTED("unsupported: a function type of more than 65535 slots"));
+            {
+                fail(r, WM_ERR_UNSUPPORTED("unsupported: a function type of more than 65535 slots"));
+                return;
+            }
             if (results)
                 t->results = types, t->result_count = n, t->result_slots = slots;
             else

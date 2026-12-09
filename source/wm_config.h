@@ -142,6 +142,75 @@ typedef uint32_t wm_size;
 #error "WM_STORE_BYTES needs WM_HAS_ALLOCATOR"
 #endif
 
+/* ---- The compiler: asked what it can do, never named ------------------------------------------------------------- */
+
+/*
+ * The engine is standard C. What a compiler adds (a builtin, an attribute)
+ * is used where the compiler says it has it, and each use has a plain C
+ * fallback, so any C compiler builds the engine. GNU C from before
+ * __has_builtin (gcc 9 and older) has every builtin used here. A build may
+ * set these itself, as one that tries the fallbacks does.
+ */
+#ifndef WM_HAS_BUILTIN
+#if defined(__has_builtin)
+#define WM_HAS_BUILTIN(name) __has_builtin(name)
+#elif defined(__GNUC__)
+#define WM_HAS_BUILTIN(name) 1
+#else
+#define WM_HAS_BUILTIN(name) 0
+#endif
+#endif
+#ifndef WM_HAS_ATTRIBUTE
+#if defined(__has_attribute)
+#define WM_HAS_ATTRIBUTE(name) __has_attribute(name)
+#else
+#define WM_HAS_ATTRIBUTE(name) 0
+#endif
+#endif
+
+/* Copies the compiler expands in place, even where memcpy is not taken as its own (-ffreestanding, -fno-builtin). */
+#if WM_HAS_BUILTIN(__builtin_memcpy)
+#define WM_MEMCPY __builtin_memcpy
+#else
+#define WM_MEMCPY memcpy
+#endif
+/* A test that almost always holds, or rarely: the code of the rare case is kept out of the way. */
+#if WM_HAS_BUILTIN(__builtin_expect)
+#define WM_LIKELY(x) __builtin_expect((x), 1)
+#define WM_UNLIKELY(x) __builtin_expect((x), 0)
+#else
+#define WM_LIKELY(x) (x)
+#define WM_UNLIKELY(x) (x)
+#endif
+#if WM_HAS_ATTRIBUTE(noinline)
+#define WM_NOINLINE __attribute__((noinline))
+#else
+#define WM_NOINLINE
+#endif
+/* A slow path the compiler keeps out of the loops' way: their registers stay theirs. */
+#if WM_HAS_ATTRIBUTE(noinline) && WM_HAS_ATTRIBUTE(cold)
+#define WM_COLD __attribute__((noinline, cold))
+#else
+#define WM_COLD WM_NOINLINE
+#endif
+#if WM_HAS_ATTRIBUTE(always_inline)
+#define WM_ALWAYS_INLINE inline __attribute__((always_inline))
+#else
+#define WM_ALWAYS_INLINE inline
+#endif
+/* A function a file may leave unused (one defined in a header). */
+#if WM_HAS_ATTRIBUTE(unused)
+#define WM_UNUSED __attribute__((unused))
+#else
+#define WM_UNUSED
+#endif
+/* Before a case whose code runs into the next one. */
+#if WM_HAS_ATTRIBUTE(fallthrough)
+#define WM_FALLTHROUGH __attribute__((fallthrough))
+#else
+#define WM_FALLTHROUGH
+#endif
+
 /* ---- Speed against size, and the attributes the code is built with ----------------------------------------------- */
 
 /*
@@ -165,17 +234,13 @@ typedef uint32_t wm_size;
 #ifndef WM_HOT
 #define WM_HOT
 #endif
-#define WM_NOINLINE __attribute__((noinline))
-/* A slow path the compiler keeps out of the loops' way: their registers stay theirs. */
-#define WM_COLD __attribute__((noinline, cold))
-#define WM_ALWAYS_INLINE inline __attribute__((always_inline))
 /*
  * Short immediates are read in the instruction's own code where calls cost
  * much (Xtensa); elsewhere the compiler decides, which measured faster.
  */
 #ifndef WM_IMM
 #if defined(__XTENSA__)
-#define WM_IMM inline __attribute__((always_inline))
+#define WM_IMM WM_ALWAYS_INLINE
 #else
 #define WM_IMM
 #endif
@@ -203,7 +268,10 @@ typedef uint32_t wm_size;
 #ifndef WM_PROFILE
 #define WM_PROFILE 0
 #endif
-/* Computed goto for the interpreter's dispatch, where labels can be values. */
+/*
+ * Computed goto for the interpreter's dispatch, where labels can be values:
+ * a part of GNU C no test can ask for, so the dialect is (a switch elsewhere).
+ */
 #ifndef WM_COMPUTED_GOTO
 #if defined(__GNUC__) && !defined(__AVR__)
 #define WM_COMPUTED_GOTO 1
@@ -212,9 +280,9 @@ typedef uint32_t wm_size;
 #endif
 #endif
 #if WM_INLINE_OPS
-#define WM_OP static inline __attribute__((always_inline))
+#define WM_OP static WM_ALWAYS_INLINE
 #else
-#define WM_OP static __attribute__((noinline))
+#define WM_OP static WM_NOINLINE
 #endif
 
 /* ---- How errors read --------------------------------------------------------------------------------------------- */

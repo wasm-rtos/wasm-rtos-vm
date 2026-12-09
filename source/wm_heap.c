@@ -80,7 +80,7 @@ typedef char wm_heap_fl_fits[FL_COUNT <= 32 ? 1 : -1];
 
 static int fls_size(size_t x) /* the highest set bit, x > 0 */
 {
-#if defined(__GNUC__)
+#if WM_HAS_BUILTIN(__builtin_clzll) && WM_HAS_BUILTIN(__builtin_clz)
     return sizeof(size_t) > sizeof(unsigned) ? 63 - __builtin_clzll((unsigned long long)x) : 31 - __builtin_clz((unsigned)x);
 #else
     int bit = -1;
@@ -92,7 +92,7 @@ static int fls_size(size_t x) /* the highest set bit, x > 0 */
 
 static int ffs32(uint32_t x) /* the lowest set bit, x > 0 */
 {
-#if defined(__GNUC__)
+#if WM_HAS_BUILTIN(__builtin_ctz)
     return __builtin_ctz(x);
 #else
     int bit = 0;

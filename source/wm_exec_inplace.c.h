@@ -5,8 +5,8 @@
  * of wm_exec.c, which includes it after the helpers both loops share.
  */
 /*
- * The dispatch: computed goto where the compiler has labels as values (GCC,
- * Clang), a switch elsewhere. Each instruction's code ends with NEXT.
+ * The dispatch: computed goto where the compiler has labels as values (GNU
+ * C), a switch elsewhere. Each instruction's code ends with NEXT.
  */
 #if WM_COMPUTED_GOTO
 #define SWITCH(op)
@@ -20,7 +20,7 @@
 #define DEFAULT default:
 #define NEXT break
 /* Before a case its code runs into: a comment would not reach the compiler through CASE. */
-#define FALLTHROUGH __attribute__((fallthrough))
+#define FALLTHROUGH WM_FALLTHROUGH
 #endif
 
 /*
@@ -31,7 +31,7 @@
 #define WAIT_OR_TRAP(E)                                                                                        \
     do                                                                                                         \
     {                                                                                                          \
-        if (__builtin_expect(!strncmp((E), "exhaustion", 10), 0))                                             \
+        if (WM_UNLIKELY(!strncmp((E), "exhaustion", 10)))                                                     \
         {                                                                                                      \
             pc = access_start(pc);                                                                             \
             ++fuel;                                                                                            \
@@ -450,7 +450,7 @@ in_place:;
                 rt->caller = code, rt->caller_inst = inst;
                 {
                     uint32_t* moved = paged_access(rt->tlb, inst->memory, WM_OP_I32_LOAD, offset, sp, &trap);
-                    if (__builtin_expect(!moved, 0))
+                    if (WM_UNLIKELY(!moved))
                         WAIT_OR_TRAP(trap);
                     sp = moved;
                 }
@@ -459,7 +459,7 @@ in_place:;
 #endif
             TRAP(T_OOB_MEMORY);
         }
-        __builtin_memcpy(&value, mem + address + offset, 4);
+        WM_MEMCPY(&value, mem + address + offset, 4);
         sp[-1] = value;
         continue;
     }
@@ -478,7 +478,7 @@ in_place:;
                 rt->caller = code, rt->caller_inst = inst;
                 {
                     uint32_t* moved = paged_access(rt->tlb, inst->memory, WM_OP_I32_STORE, offset, sp, &trap);
-                    if (__builtin_expect(!moved, 0))
+                    if (WM_UNLIKELY(!moved))
                         WAIT_OR_TRAP(trap);
                     sp = moved;
                 }
@@ -487,7 +487,7 @@ in_place:;
 #endif
             TRAP(T_OOB_MEMORY);
         }
-        __builtin_memcpy(mem + address + offset, &sp[-1], 4);
+        WM_MEMCPY(mem + address + offset, &sp[-1], 4);
         sp -= 2;
         continue;
     }
@@ -669,7 +669,7 @@ in_place:;
                     if (n == 1u)
                         *sp = (uint32_t)g->value;
                     else
-                        __builtin_memcpy(sp, &g->value, 8);
+                        WM_MEMCPY(sp, &g->value, 8);
                     sp += n;
                 }
                 else
@@ -678,7 +678,7 @@ in_place:;
                     if (n == 1u)
                         g->value = *sp;
                     else
-                        __builtin_memcpy(&g->value, sp, 8);
+                        WM_MEMCPY(&g->value, sp, 8);
                 }
                 NEXT;
             }
@@ -725,7 +725,7 @@ in_place:;
                     rt->caller = code, rt->caller_inst = inst;
                     {
                         uint32_t* moved = paged_access(rt->tlb, inst->memory, op, offset, sp, &trap);
-                        if (__builtin_expect(!moved, 0))
+                        if (WM_UNLIKELY(!moved))
                             WAIT_OR_TRAP(trap);
                         sp = moved;
                     }
