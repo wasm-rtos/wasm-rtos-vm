@@ -61,6 +61,7 @@ the build before the experiment; ±0 is within noise.
 | [Checking snapshots against the code](#checking-snapshots-against-the-code) | kept | +2.9 KB flash | | +2.0 KB flash |
 | **Building** | | | | |
 | [ESP32 Arduino's default flags](#esp32-arduinos-default-flags) | flags set | about +20% | | |
+| [No `WM_PREDECODE`: the register loop by `wm_fast` alone](#no-wm_predecode-the-register-loop-by-wm_fast-alone) | rejected | | | +1968 B flash |
 
 ## Dispatch
 
@@ -867,4 +868,28 @@ of memory, not for records (no function went in place) but where a
 slice's fuel ends inside a segment and the translator needs memory for
 the function's tail: a program with 64 KB of memory and an 8 KB stack is
 at that board's limit.
+
+### No `WM_PREDECODE`: the register loop by `wm_fast` alone
+
+**Rejected** · 2026-12-10
+
+**Tried.** Leaving out the setting `WM_PREDECODE`, since a host that does
+not list `wm_fast` links none of the register loop: the setting looked
+like a second switch for the same thing.
+
+**Measured.** The smallest host (`tools/avr/size-main.c`), `wm_fast` not
+listed, with the setting 0 against the register loop built in:
+
+| Build | `WM_PREDECODE` 0 | built in | Change |
+|---|---:|---:|---:|
+| AVR ATmega2560, computed goto, flash | 40 460 B | 44 766 B | +4 306 B |
+| AVR ATmega2560, computed goto, static RAM | 706 B | 846 B | +140 B |
+| Cortex-M4 (GCC -Os), flash | 33 984 B | 35 952 B | +1 968 B |
+
+**Why.** The setting leaves out more than the loop: what the loop in
+place does for functions of the register loop (`mixed`, `WM_RUNS_FAST`),
+the fields of modules, functions and runtimes for records
+(`cached_next`, `unchecked`, `makes_code`), the stack heights the
+validator keeps, and the callers' tracking. It changes the loop in place
+and the structures, so it is a setting, not a part.
 
