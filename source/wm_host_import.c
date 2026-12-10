@@ -186,5 +186,5 @@ static int tables_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_host_imports = {"host imports", tables_attach, tables_detach};
-const WmPartKind wm_host_imports_first = {"host imports, first", tables_attach_first, tables_detach};
+const WmPartKind wm_host_imports = {"host imports", tables_attach, tables_detach, 0};
+const WmPartKind wm_host_imports_first = {"host imports, first", tables_attach_first, tables_detach, 0};

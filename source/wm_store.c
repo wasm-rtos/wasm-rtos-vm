@@ -165,27 +165,31 @@ void* wm_store_allocate(WmStore* store, void* ptr, size_t size)
 }
 #endif
 
-#if WM_HAS_ALLOCATOR
-static WmAllocator allocator;
+/*
+ * Every allocation goes through one allocator: the host's when it lists one
+ * (WmAllocatorPart), otherwise the C library's below. Only the C library's
+ * notes that it gave memory: what tells a host's allocator it comes too late.
+ */
+static int g_allocated;
 
-void wm_set_allocator(WmAllocator a) { allocator = a; }
+static void* c_library(void* ptr, size_t size)
+{
+    if (!size)
+    {
+        free(ptr);
+        return NULL;
+    }
+    g_allocated = 1;
+    return realloc(ptr, size);
+}
+
+static WmAllocator allocator = c_library;
+
+void wm_set_allocator(WmAllocator a) { allocator = a ? a : c_library; }
+
+int wm_allocator_fixed(void) { return g_allocated || allocator != c_library; }
 
 #if WM_STORE_BYTES
-static void* raw_realloc(void* ptr, size_t size)
-{
-    if (allocator)
-        return allocator(ptr, size ? size : 1u);
-    return ptr ? realloc(ptr, size) : malloc(size);
-}
-
-static void raw_free(void* ptr)
-{
-    if (allocator)
-        allocator(ptr, 0);
-    else
-        free(ptr);
-}
-
 /* Before every allocation: the store charged and the size, padded to keep the block aligned. */
 typedef union WmAllocHeader
 {
@@ -214,7 +218,7 @@ void* wm_store_malloc(WmStore* store, size_t size)
     WmAllocHeader* h;
     if (size > (size_t)-1 - sizeof(WmAllocHeader))
         return NULL;
-    if (!(h = (WmAllocHeader*)raw_realloc(NULL, sizeof(WmAllocHeader) + size)))
+    if (!(h = (WmAllocHeader*)allocator(NULL, sizeof(WmAllocHeader) + size)))
         return NULL;
     h->info.store = store;
     h->info.size = size;
@@ -249,7 +253,7 @@ void* wm_realloc(void* ptr, size_t size)
     old = h->info.size;
     if (size > (size_t)-1 - sizeof(WmAllocHeader))
         return NULL;
-    if (!(h = (WmAllocHeader*)raw_realloc(h, sizeof(WmAllocHeader) + size)))
+    if (!(h = (WmAllocHeader*)allocator(h, sizeof(WmAllocHeader) + size)))
         return NULL;
     h->info.size = size;
     charge(store, size, old);
@@ -265,43 +269,32 @@ void wm_free(void* ptr)
     h = (WmAllocHeader*)ptr - 1;
     store = h->info.store;
     charge(store, 0, h->info.size);
-    raw_free(h);
+    allocator(h, 0);
     /* A store freed with bytes still charged to it goes with the last of them. */
     if (store && store->freed && store->bytes == 0)
         wm_free(store);
 }
 #else
-void* wm_malloc(size_t size) { return allocator ? allocator(NULL, size ? size : 1u) : malloc(size); }
+/* Size 0 is 1 here: an allocation of nothing still gives a block (as malloc may), never a free. */
+void* wm_malloc(size_t size) { return allocator(NULL, size ? size : 1u); }
 
 void* wm_calloc(size_t count, size_t size)
 {
     void* p;
-    if (!allocator)
-        return calloc(count, size);
     if (size && count > (size_t)-1 / size)
         return NULL;
-    size_t bytes = count * size;
-    p = allocator(NULL, bytes ? bytes : 1u);
-    if (p)
-        memset(p, 0, bytes);
+    if ((p = wm_malloc(count * size)))
+        memset(p, 0, count * size);
     return p;
 }
 
-void* wm_realloc(void* ptr, size_t size) { return allocator ? allocator(ptr, size ? size : 1u) : realloc(ptr, size); }
+void* wm_realloc(void* ptr, size_t size) { return allocator(ptr, size ? size : 1u); }
 
 void wm_free(void* ptr)
 {
-    if (!ptr)
-        return;
-    if (allocator)
+    if (ptr)
         allocator(ptr, 0);
-    else
-        free(ptr);
 }
-#endif
-
-#else
-void wm_set_allocator(WmAllocator a) { (void)a; }
 #endif
 
 void* wm_allocate(void* ptr, size_t size)

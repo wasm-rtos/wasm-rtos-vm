@@ -90,7 +90,6 @@ Defaults are chosen per processor; set any of them with `-D`.
 | `WM_HAS_REF_TYPES` | 1 | reference types and table instructions (`call_indirect` stays) |
 | `WM_HAS_VALIDATION` | 1 | check modules as the standard requires; 0 trusts them (smaller, faster to load) |
 | `WM_HAS_TRACE` | 1 (0 on AVR) | after a trap, the functions it was in, with names (`wm_trace`) |
-| `WM_HAS_ALLOCATOR` | 1 (0 on AVR) | allocations through an allocator the host lists (`WmAllocatorPart`, `WmHeapPart`) |
 | `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop can be listed (`wm_fast`): 2–3 times faster than in place, costs RAM for decoded code; linked only when listed |
 | `WM_STACK_START` | 512 (0 on AVR) | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
 | `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |
@@ -225,14 +224,19 @@ static const WmHostImport functions[] = { { "led", "v(i)", led }, { "millis", "i
 static const WmHostImports env = { &wm_host_imports, "env", functions, WM_COUNT(functions), NULL };
 static const WmPart* const parts[] = { &wm_fast, &wm_paging, &env.part };
 
-wm_parts_attach(parts, WM_COUNT(parts));   /* in order; an error undoes the call's parts */
+wm_parts_attach(parts, WM_COUNT(parts));   /* in order, allocators first; an error undoes the call's parts */
 wm_instance_new(&inst, store, module, rt, wm_host_imports_resolve, module);
 ```
 
 ```c
 /* A part: a constant structure whose first field is its kind; nothing is copied, it stays while attached. */
 typedef const struct WmPartKind* WmPart;
-typedef struct WmPartKind { const char* name; int (*attach)(const WmPart*); int (*detach)(const WmPart*); } WmPartKind;
+typedef struct WmPartKind {
+    const char* name;
+    int (*attach)(const WmPart*);
+    int (*detach)(const WmPart*);   /* NULL: stays until wm_parts_detach_all */
+    uint8_t first;                  /* 1: before the other parts of a call, wherever listed (allocators) */
+} WmPartKind;
 
 int            wm_parts_attach(const WmPart* const* parts, uint32_t count);
 int            wm_part_attach(const WmPart* part);    /* later: seen by modules instantiated after it */
@@ -374,7 +378,7 @@ void     wm_frame_put(uint8_t* frame);
 
 ```c
 typedef void* (*WmAllocator)(void* ptr, size_t size);   /* realloc; size 0 frees */
-/* WmAllocatorPart, first in a list: every allocation of the engine from the host's heap (wm_code_allocator: code);
+/* WmAllocatorPart, anywhere in a list, before anything is allocated: every allocation of the engine from the host's heap (wm_code_allocator: code);
  * WmHeapPart: the engine's own heap in memory the host gives, both allocators (wm_heap.h) */
 void   wm_code_cache_limit(size_t bytes);               /* RAM for decoded code; 0: as much as memory allows */
 

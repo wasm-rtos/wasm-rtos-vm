@@ -3474,3 +3474,104 @@ Checks: the spec suite 27 724 passed, 0 failed (also as standard C
 alone); the kernel's tests 94, paged 94, with ASan and UBSan 92, all
 passed; dylink's four builds; the examples, 24, and the mini OS for AVR;
 the ABI's check (1.8, unchanged).
+
+## 38. The allocator is a part only; a list's order does not matter
+
+**Decided and built (2026-12-10).** The user asked to turn settings into
+parts (`WM_HAS_ALLOCATOR` was next) and to end the rule that some parts
+must come first in a list.
+
+### Problem
+
+- Two mechanisms chose the engine's allocator: the setting
+  `WM_HAS_ALLOCATOR` (0 on AVR, by the platform's name) and the part
+  `WmAllocatorPart` / `WmHeapPart`. Built with 0, the part attached and
+  did nothing: the host's allocator was silently not used.
+- An allocator had to be first in a list, and the check for it was not
+  exact: it refused an allocator after any other part, yet let one in
+  after the host had already allocated (a store made before the list),
+  whose blocks the new allocator would then free.
+- Parts that allocate when they attach (host import tables, drivers,
+  mounts, page stores, loaders) depended on where the allocator was
+  listed.
+
+### Decision
+
+- **One path**: every allocation goes through one pointer, set to the C
+  library's allocator (a `WmAllocator` over `realloc` and `free`) until a
+  host lists its own. `WM_HAS_ALLOCATOR` and its `__AVR__` default are gone,
+  and `WM_STORE_BYTES` no longer needs it.
+- **The exact check**: the C library's allocator notes that it gave
+  memory; an allocator part is refused once it did, or once another
+  allocator is set (`ALLOCATOR_COMES_FIRST`). A block is always freed by
+  the allocator that made it.
+- **Order does not matter**: a kind marked `first` (allocators: `wm_allocator`,
+  `wm_code_allocator`, `wm_heap`) is attached before the other parts of
+  the same call, wherever it is listed, lists inside lists too. A call
+  attaches in two passes, each in the list's order; an error undoes both,
+  and detaching goes the other way. Nothing in `wm_part.c` knows a kind
+  but the list.
+
+### Why
+
+An allocator can only be chosen before the first allocation, so it was in
+effect chosen at start; the setting duplicated that and took the choice
+from the host. Whether the code goes through a pointer is a cost of the
+engine, not a feature a host turns on. The order of a list is a rule a
+host had to know and that nothing checked; the kind knows it comes first,
+so the list does it.
+
+### Instead
+
+- **Keep the setting, refuse the part when it is 0** (as paging with
+  `WM_FRAME_SIZE 0`): no cost anywhere, but two mechanisms and a switch per
+  build. The user preferred one path.
+- **The allocator chosen when linking** (a host defines the function, the
+  library's default in its own archive member): 0 bytes, but it works only
+  when the engine is linked from an archive, and the allocator is no
+  longer in the list.
+- **Sort by kind in the host's list** (allocators first by rule): what was
+  there; a rule a host must know.
+
+### Measured
+
+| | Before | After |
+|---|---:|---:|
+| Uno `WM_TINY` (`tools/avr-size.sh`), flash / static RAM | 30 500 / 78 | 30 702 / 82 |
+| The engine's code, ARM Cortex-M4 -O2 | 97 485 | 97 473 |
+| Xtensa -O2 | 108 275 | 108 194 |
+| RISC-V -Os | 97 381 | 97 431 |
+| `wm_part.c`, ARM -O2 | 906 | 1 058 |
+
+On the Uno the cost is the layer itself: four functions over one pointer
+(192 bytes) and calls GCC no longer shortens (it knows `calloc` gives
+zeros, not what the wrappers give), less the C library's `calloc`. Each
+`WmPartKind` grows by its padding, 4 bytes on 32 bits. `attach` is cold
+(`WM_COLD`): inlined into both calls it was 316 bytes more. The Uno's
+budget is 30 720 bytes: 18 are left.
+
+Black Pill (`blackpill-os-nano`, the board's checks, its heap as `WmHeapPart`),
+each flashed fresh one after the other:
+
+| | Before | After |
+|---|---:|---:|
+| Flash (text) | 199 444 | 199 652 |
+| CoreMark | 11.02 | 11.02 |
+| fib(24), queue 500 round trips | 305 ms, 58 ms | 305 ms, 58 ms |
+| Checks | 25/25 | 25/25 |
+
+ESP32 (`esp32dev-test-nano`, the C library's allocator, no allocator
+listed), CoreMark over five code layouts (`PAD_LIB` 0, 16, 32, 48, 64):
+
+| | Before | After |
+|---|---|---|
+| CoreMark | 18.64, 18.64, 18.43, 18.21, 18.21 | 18.64, 18.64, 18.65, 18.64, 18.64 |
+| fib(24) | 162 ms | 161 ms |
+| Checks | 27/27 | 27/27 |
+
+The queue test moved from 30 to 53 ms in one build; it moves several times
+over with the layout alone.
+
+Checks: the spec suite 27 724 passed, 0 failed; parts (the new checks
+broken once each, they fail); the kernel's tests 94, paged 94, ASan and
+UBSan 92; dylink's four builds; hw's builds and simple host.

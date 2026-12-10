@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The allocator is a part only; a list's order does not matter** (decision
+  38): `WM_HAS_ALLOCATOR` is gone, every allocation goes through one
+  pointer, the C library's until a host lists `WmAllocatorPart` or
+  `WmHeapPart`, anywhere in its list. A kind marked `first` (the new last
+  field of `WmPartKind`) attaches before the other parts of its call; an
+  allocator is refused once anything was allocated, exactly. Uno
+  (`WM_TINY`): flash +202 bytes, RAM +4.
+
 - **One set of error codes for every brick** (decision 37): every call returns
   an int, 0 or `-WM_E...` (the programs' `WR_E...` numbers), and a call of a
   program a positive `WM_STOP_...` when it stopped; why in `wm_last_reason()`.

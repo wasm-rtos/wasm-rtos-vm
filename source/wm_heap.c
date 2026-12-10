@@ -503,7 +503,7 @@ int wm_heap_check(const WmHeap* h)
 
 static WmHeap* g_heap;
 
-/* Through the allocator's kind, which checks it comes first. */
+/* Through the allocator's kind, which checks nothing was allocated before. */
 static int heap_attach(const WmPart* part)
 {
     static const WmAllocatorPart bottom = {&wm_allocator, wm_heap_allocator};
@@ -520,7 +520,7 @@ static int heap_attach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_heap = {"heap", heap_attach, NULL};
+const WmPartKind wm_heap = {"heap", heap_attach, NULL, 1};
 
 WmHeap* wm_heap_current(void) { return g_heap; }
 

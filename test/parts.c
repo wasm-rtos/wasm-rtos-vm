@@ -1,6 +1,7 @@
 /*
  * Parts (decision 35): a list attached in order and detached the last
- * first, lists inside lists, an error that undoes what its call attached and
+ * first, lists inside lists, kinds marked first attached before the others
+ * wherever they are listed (an allocator after a part that allocates), an error that undoes what its call attached and
  * names the part, host import tables a module links by, functions made
  * once and shared, tables attached and
  * detached while the engine runs.
@@ -40,7 +41,9 @@ static int note_detach(const WmPart* part)
     return 0;
 }
 
-static const WmPartKind note = {"note", note_attach, note_detach};
+static const WmPartKind note = {"note", note_attach, note_detach, 0};
+static const WmPartKind first_note = {"first note", note_attach, note_detach, 1};
+static const Note p = {&first_note, 'p'}, q = {&first_note, 'q'};
 static const Note a = {&note, 'a'}, b = {&note, 'b'}, c = {&note, 'c'}, d = {&note, 'd'};
 static const Note e = {&note, 'e'}, f = {&note, 'f'}, x = {&note, 'x'}, g = {&note, 'g'};
 
@@ -82,6 +85,24 @@ static const WmHostImports extra = {&wm_host_imports, NULL, NULL, 0, extra_find}
 static const WmHostImport twice_functions[] = {{"twice", "i(i)", twice}};
 static const WmHostImports extra_twice = {&wm_host_imports, "extra", twice_functions, WM_COUNT(twice_functions), NULL};
 
+/* The engine's allocations counted: an allocator listed after a table that allocates when it attaches. */
+static unsigned g_counted;
+
+static void* counted(void* ptr, size_t size)
+{
+    if (!size)
+    {
+        free(ptr);
+        return NULL;
+    }
+    ++g_counted;
+    return realloc(ptr, size);
+}
+
+static const WmAllocatorPart counting = {&wm_allocator, counted};
+static const WmHostImport early_functions[] = {{"add", "i(ii)", add}};
+static const WmHostImports early = {&wm_host_imports, "early", early_functions, WM_COUNT(early_functions), NULL};
+
 static uint8_t* load(const char* path, uint32_t* size)
 {
     FILE* file = fopen(path, "rb");
@@ -110,12 +131,24 @@ int main(void)
     static const WmPart* const inner[] = {&b.part, &c.part};
     static const WmPartList inner_list = {&wm_part_list, inner, WM_COUNT(inner)};
     static const WmPart* const parts[] = {&a.part, &inner_list.part, &d.part};
+    static const WmPart* const allocator_last[] = {&early.part, &counting.part};
+    static const WmPart* const firsts_inner[] = {&b.part, &q.part};
+    static const WmPartList firsts_list = {&wm_part_list, firsts_inner, WM_COUNT(firsts_inner)};
+    static const WmPart* const firsts[] = {&a.part, &firsts_list.part, &p.part};
+    static const WmPart* const firsts_failing[] = {&p.part, &e.part, &x.part};
     static const WmPart* const failing[] = {&e.part, &f.part, &x.part, &g.part};
     static const WmPart* const tables[] = {&env.part, &extra.part};
     WmModule* module = NULL;
     int error = 0;
     uint32_t size = 0;
-    uint8_t* bytes = load("test/parts.wasm", &size);
+    uint8_t* bytes;
+
+    /* Before anything is allocated: the allocator is listed last and still attaches first. */
+    check(wm_parts_attach(allocator_last, WM_COUNT(allocator_last)) == 0 && g_counted >= 2,
+          "an allocator listed after a part that allocates attaches first: both allocations are its");
+    check(wm_part_attach(&counting.part) != 0 && wm_last_reason() == WM_REASON_ALLOCATOR_COMES_FIRST,
+          "a second allocator is refused");
+    bytes = load("test/parts.wasm", &size);
 
     check(wm_parts_attach(parts, WM_COUNT(parts)) == 0 && strcmp(g_log, "abcd") == 0,
           "a list attaches in order, a list inside it in its place");
@@ -124,6 +157,12 @@ int main(void)
               wm_part_failed() == &x.part && strcmp((*wm_part_failed())->name, "note") == 0,
           "an error undoes what its call attached, the last first, and names the part");
     check(wm_part_detach(&wm_fast) != 0, "a part not attached alone is not detached");
+    g_log[0] = 0;
+    check(wm_parts_attach(firsts, WM_COUNT(firsts)) == 0 && strcmp(g_log, "qpab") == 0,
+          "kinds marked first attach before the others, in lists inside too, each pass in order");
+    g_log[0] = 0;
+    check(wm_parts_attach(firsts_failing, WM_COUNT(firsts_failing)) != 0 && strcmp(g_log, "peEP") == 0,
+          "an error in the second pass undoes the first too");
 
     check(wm_module_load(&module, NULL, bytes, size) == 0, "the module loads");
     check(run(module, 4, &error) == 0 && error != 0, "without tables a module with imports does not link");
@@ -143,7 +182,8 @@ int main(void)
 
     g_log[0] = 0;
     wm_parts_detach_all();
-    check(strcmp(g_log, "DCBA") == 0, "everything detaches, the last first, lists inside out");
+    check(strcmp(g_log, "BAPQDCBA") == 0,
+          "everything detaches, the last call first, the others before the first kinds, lists inside out");
     check(run(module, 4, &error) == 0 && error != 0, "with the tables gone the module no longer links");
     wm_module_free(module);
     free(bytes);

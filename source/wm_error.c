@@ -49,7 +49,7 @@ static int texts_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_reason_texts = { "reason texts", texts_attach, texts_detach };
+const WmPartKind wm_reason_texts = { "reason texts", texts_attach, texts_detach, 0};
 
 const char* wm_reason_text(uint32_t reason)
 {
