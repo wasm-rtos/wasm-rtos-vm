@@ -4,7 +4,8 @@ Why the engine is the way it is: each entry says what was decided, why, and
 what was considered instead. New entries start as **Proposed** and are
 discussed before any code; once built they say what was measured.
 What was tried and not kept, with its numbers, is in
-[experiments.md](experiments.md).
+[experiments.md](experiments.md). The rules of the code are in one file
+for every repository: [AGENTS.md](https://github.com/wasm-rtos/wasm-rtos/blob/main/AGENTS.md).
 
 | # | Decision | Built | What it gave |
 |---|---|---|---|
@@ -12,7 +13,6 @@ What was tried and not kept, with its numbers, is in
 | [2](#2-records-follow-instructions-one-to-one) | Records follow instructions one to one | 2026-11-09 | snapshots move between builds and chips |
 | [3](#3-code-is-a-cache) | Code is a cache | 2026-11-12 | 14–36% less RAM for code; ESP32 runs 18 programs at once, not 12 |
 | [4](#4-memory-in-one-block-while-ram-has-room) | Memory in one block while RAM has room | 2026-11-12 | Mac CoreMark with a pager +10.7% |
-| [5](#5-no-tuning-of-code-layout-per-processor) | No tuning of code layout per processor | 2026-11-12 | — (a rule for changes) |
 | [6](#6-frames-come-from-a-pool-a-block-is-frames-in-a-row) | Frames come from a pool | 2026-11-12 | an ESP32 memory gets its block back (912 ms) |
 | [7](#7-an-instance-and-a-module-keep-only-the-memory-they-use) | An instance and a module keep only what they use | 2026-11-15 | module −26%, −920 bytes a process on ESP32; Uno runs again |
 | [8](#8-the-fast-loop-does-what-other-interpreters-do) | The fast loop does what other interpreters do | 2026-11-15 | CoreMark ESP32 +28.8%, Black Pill +21.7%, Mac +15.5% |
@@ -20,7 +20,7 @@ What was tried and not kept, with its numbers, is in
 | [10](#10-the-engine-is-fuzzed-and-against-itself) | The engine is fuzzed, and against itself | 2026-11-15 | two loader bugs found and fixed; the two loops agree |
 | [11](#11-a-snapshot-is-checked-as-a-module-is) | A snapshot is checked as a module is | 2026-11-15 | no use after free on references; a bad snapshot is refused |
 | [12](#12-what-runs-is-counted-and-speed-is-guarded-by-counts) | What runs is counted, and speed is guarded by counts | 2026-11-16 | a profile of records and pairs; CI fails a change 2% slower |
-| [13](#13-hot-code-is-written-for-people-and-checked-by-its-machine-code) | Hot code is written for people, and checked by its machine code | 2026-11-16 | rules for the loops; fast loops as variants |
+| [13](#13-hot-code-is-written-for-people-and-checked-by-its-machine-code) | Hot code is written for people, and checked by its machine code | 2026-11-16 | fast loops as variants |
 | [14](#14-operands-in-records-as-overlays-on-them) | Operands in records, as overlays on them (replaced by 16) | 2026-11-16 | 18 forms; CoreMark ESP32 +3.7%, Black Pill +8.8%; exact fuel and snapshots kept |
 | [15](#15-records-in-storage-the-processor-reads-ram-for-the-hot-ones) | Records in storage the processor reads, RAM for the hot ones | 2026-11-20 | code from flash with no RAM: ESP32 −3.2%, Black Pill −5.8%; short of RAM −1.6% instead of −48% |
 | [16](#16-operands-in-slots-fixed-by-depth-in-records-that-overlay-the-stacks) | Operands in slots fixed by depth, in records that overlay the stack's | 2026-11-21 | the register loop: CoreMark ESP32 +33%, Black Pill +28%; fuel and snapshots exact as before |
@@ -87,21 +87,6 @@ RAM has room again (`wm_memory_block_out`, `wm_memory_block_in`).
 under pressure, programs that fit pay nothing.
 
 **Instead.** Every memory paged once there is a pager: what came before.
-
-## 5. No tuning of code layout per processor
-
-**Decided (2026-11-12).** The fast loop is not aligned or laid out by hand
-for one processor or toolchain.
-
-**Why.** On an ESP32 a change elsewhere moved 34 of the 76 handlers across
-4-byte words, and a loop over memory went 6.6% slower; aligning the
-handlers fixes that build only, and moves again with the next change.
-Gains have to come from doing less work, which every processor sees.
-Single loops on a board may move by a few percent between builds; builds
-are compared by CoreMark and the board checks together.
-
-**Instead.** `-falign-labels` or per-handler alignment: per toolchain,
-fragile (on Xtensa `-falign-labels` built code that crashed).
 
 ## 6. Frames come from a pool; a block is frames in a row
 
@@ -607,23 +592,6 @@ would end up fast and unreadable.
 
 ### Decision
 
-- **The loop in place is the reference**: its cases, one per
-  instruction, are the code a person reads to learn what an instruction
-  does. Its short paths (built where labels are values) and the fast
-  loops may be clever; `fuzz_diff` keeps them doing what the cases do.
-- **A change for readability keeps the machine code**: the same bytes on a
-  Mac and on Xtensa (the hash of the objects), or else it is measured on
-  the boards like any change of speed.
-- **Functions where the compiler makes the same code**: `static inline`
-  with `always_inline` is checked by types and reads as C; macros only
-  where C has nothing else (labels, `goto`, handlers made from a list),
-  and one level of them.
-- **Every trick has a name and one place**: a macro or function, a comment
-  saying why, the decision it comes from.
-- **One description, many uses** (decision 9): what can be made from
-  `wm_ops.def` is made from it, fused records included.
-- **Files by what they are**: predecoder, loop, fused runs, profile; each
-  begins with the format of what it works on.
 - **Fast loops as variants**: a loop with operands in its records would
   be a fast loop of its own, in files of its own, chosen by a macro
   (`WM_FAST_LOOP`), as WAMR chooses its classic or fast interpreter; both
