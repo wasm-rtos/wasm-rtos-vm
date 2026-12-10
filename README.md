@@ -36,7 +36,7 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
   paging, tables of host functions, lists inside lists (a board, a set of
   libraries); what no list names is not linked. Host functions are listed
   by module, name and signature and made once for every module.
-- **Small.** On an ATmega328P (Uno): 37.3 KB of flash and 190 B of static
+- **Small.** On an ATmega328P (Uno): 38.2 KB of flash and 78 B of static
   RAM for the whole standard; less without the parts a program does not
   need. Values live in 32-bit slots, so stacks stay small on 8- and 32-bit
   chips.
@@ -94,21 +94,23 @@ Defaults are chosen per processor; set any of them with `-D`.
 | `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop can be listed (`wm_fast`): 2–3 times faster than in place, costs RAM for decoded code; linked only when listed |
 | `WM_STACK_START` | 512 (0 on AVR) | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
 | `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |
-| `WM_TERSE_ERRORS` | 0 (1 on AVR) | errors keep only their kind (`"trap:"`), saving RAM for strings |
 | `WM_IRAM` | off | ESP32: the interpreter loop in IRAM (see [docs/internals.md](docs/internals.md#esp32)) |
 | `WM_MAX_PAGES` | 65536 (65535 with 32-bit pointers) | a memory grows no further than this many 64 KiB pages |
 
-A module that needs a part left out is refused when it loads, with an
-`unsupported:` error.
+A module that needs a part left out is refused when it loads, with
+`-WM_EUNSUPPORTED`.
 
 Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh`; 1 KB is 1000 bytes):
 
 | Build | Flash | RAM |
 |---|---|---|
-| WebAssembly 2.0, extended constant expressions | 37.3 KB | 190 B |
-| without i64 and reference types | 33.7 KB | 190 B |
-| without validation | 33.5 KB | 190 B |
-| `WM_TINY`: without validation, i64 and reference types | 29.9 KB | 190 B |
+| WebAssembly 2.0, extended constant expressions | 38.2 KB | 78 B |
+| without i64 and reference types | 34.2 KB | 78 B |
+| without validation | 34.4 KB | 78 B |
+| `WM_TINY`: without validation, i64 and reference types | 30.5 KB | 78 B |
+
+Errors carry no text unless `wm_error_texts` is listed (decision 37): a
+build that lists it has the engine's texts in flash (and, on AVR, in RAM).
 
 ## Examples
 
@@ -130,8 +132,27 @@ code cache's tuning, reading a module's imports one by one).
 ### Results and types
 
 ```c
-typedef const char* WmResult;   /* NULL: success; otherwise a static string that starts with its kind: */
-                                /* "malformed:", "invalid:", "unlinkable:", "trap:", "exhaustion:", "unsupported:" */
+/* Every call that can fail returns an int: 0 done, -WM_E... failed (why: wm_last_reason()), */
+/* and a call of a program WM_STOP_... when it stopped, to go on with wm_resume (decision 37). */
+#define WM_EINVAL        2      /* failures: one set for every brick of wasm-rtos, the programs' WR_E... numbers */
+#define WM_ENOMEM        4      /* out of memory or of call stack */
+#define WM_EUNSUPPORTED 13      /* not in this build, not listed, or not in this state */
+#define WM_EBADPROGRAM  15      /* a module malformed or invalid */
+#define WM_EMISMATCH    19      /* a snapshot or code image of another module or build */
+#define WM_ETRAPPED     20      /* a program's call trapped */
+#define WM_EUNLINKABLE  25      /* a module's imports cannot be linked */
+/* ... the rest in wm.h: WM_EFAULT to WM_EIO */
+
+#define WM_STOP_FUEL     1      /* a call stopped: out of fuel */
+#define WM_STOP_YIELD    2      /* a host function yielded */
+#define WM_STOP_PAGE     3      /* a frame of its memory is on its way; wm_resume once loaded */
+#define WM_STOP_MEMORY   4      /* no heap for its code; wm_resume once there may be */
+
+int         wm_fail(int code, uint32_t reason);   /* keeps reason, returns -code: how every brick fails */
+uint32_t    wm_last_reason(void);                 /* why the last call failed: WM_REASON_... (wm_reasons.def) */
+const char* wm_reason_text(uint32_t reason);      /* "" unless a table of texts is listed */
+typedef struct WmReasonTexts { WmPart part; uint32_t first; uint32_t count; const char* const* texts; } WmReasonTexts;
+extern const WmReasonTexts wm_error_texts;        /* the engine's texts: "trap: integer divide by zero" */
 
 #define WM_I32       0x7F       /* value types, as in a module's bytes */
 #define WM_I64       0x7E
@@ -176,7 +197,7 @@ typedef struct WmStoreLimit { WmPart part; WmStoreGrowing growing; } WmStoreLimi
 
 ```c
 /* In store; store NULL: the engine's, shared by any instance. bytes must outlive the module. */
-WmResult wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
+int      wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
 void     wm_module_free(WmModule* module);
 /* The type a function import declares, for a resolver that makes the function: 0 when it is not one. */
 int      wm_module_import_type(const WmModule* module, const char* name,
@@ -187,13 +208,13 @@ uint32_t wm_module_custom_sections(const WmModule* module, const char* name, uin
                                    uint32_t index, const uint8_t** bytes, uint32_t* size);
 
 /* Finds what an import binds to: set out->kind and out->as; an error fails the instantiation. */
-typedef WmResult (*WmResolver)(void* context, const char* module, uint32_t module_length,
+typedef int (*WmResolver)(void* context, const char* module, uint32_t module_length,
                                const char* name, uint32_t name_length, uint8_t kind, WmExtern* out);
-WmResult  wm_instance_new(WmInstance** out, WmStore* store, WmModule* module, WmRuntime* runtime,
+int       wm_instance_new(WmInstance** out, WmStore* store, WmModule* module, WmRuntime* runtime,
                           WmResolver resolver, void* context);   /* runtime NULL: start later */
-WmResult  wm_instance_start(WmInstance* instance, WmRuntime* runtime);
+int       wm_instance_start(WmInstance* instance, WmRuntime* runtime);
 void      wm_instance_free(WmInstance* instance);
-WmResult  wm_instance_export(WmInstance* instance, const char* name, uint32_t length, WmExtern* out);
+int       wm_instance_export(WmInstance* instance, const char* name, uint32_t length, WmExtern* out);
 WmMemory* wm_instance_memory(const WmInstance* instance);
 ```
 
@@ -211,11 +232,11 @@ wm_instance_new(&inst, store, module, rt, wm_host_imports_resolve, module);
 ```c
 /* A part: a constant structure whose first field is its kind; nothing is copied, it stays while attached. */
 typedef const struct WmPartKind* WmPart;
-typedef struct WmPartKind { const char* name; WmResult (*attach)(const WmPart*); WmResult (*detach)(const WmPart*); } WmPartKind;
+typedef struct WmPartKind { const char* name; int (*attach)(const WmPart*); int (*detach)(const WmPart*); } WmPartKind;
 
-WmResult       wm_parts_attach(const WmPart* const* parts, uint32_t count);
-WmResult       wm_part_attach(const WmPart* part);    /* later: seen by modules instantiated after it */
-WmResult       wm_part_detach(const WmPart* part);    /* one attached alone, whose kind can detach */
+int            wm_parts_attach(const WmPart* const* parts, uint32_t count);
+int            wm_part_attach(const WmPart* part);    /* later: seen by modules instantiated after it */
+int            wm_part_detach(const WmPart* part);    /* one attached alone, whose kind can detach */
 void           wm_parts_detach_all(void);             /* the last first */
 const WmPart*  wm_part_failed(void);                  /* the part whose attach failed; (*part)->name its kind */
 
@@ -228,18 +249,18 @@ typedef struct WmHeapPart { WmPart part; void* memory; size_t bytes; } WmHeapPar
 typedef struct WmHostImport  { const char* name; const char* signature; WmHostFunction function; } WmHostImport;
 typedef struct WmHostImports { WmPart part; const char* module; const WmHostImport* functions; uint32_t count;
                                WmHostImportFind find; } WmHostImports;   /* wm_host_imports, or _first: asked first */
-WmResult wm_host_import_find(const WmModule* program, const char* module, uint32_t module_length,
+int      wm_host_import_find(const WmModule* program, const char* module, uint32_t module_length,
                              const char* name, uint32_t name_length, WmFunc** out);
-WmResult wm_host_imports_resolve(void* program, const char* module, uint32_t module_length, const char* name,
+int      wm_host_imports_resolve(void* program, const char* module, uint32_t module_length, const char* name,
                                  uint32_t name_length, uint8_t kind, WmExtern* out);
-WmResult wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out);
+int      wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out);
 ```
 
 ### Host functions, globals, tables
 
 ```c
 /* Arguments in slots[0..], results written there; memory is the calling instance's (NULL without one). */
-typedef WmResult (*WmHostFunction)(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory);
+typedef int (*WmHostFunction)(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory);
 WmFunc*  wm_host_function_new(const uint8_t* params, uint32_t param_count,
                               const uint8_t* results, uint32_t result_count,
                               WmHostFunction function, void* user);   /* NULL: no memory, or over 32767 values */
@@ -258,7 +279,7 @@ void     wm_table_free(WmTable* table);
 uint32_t wm_table_grow(WmTable* table, uint32_t delta);   /* the old size, or 0xFFFFFFFF */
 uint32_t wm_table_size(const WmTable* table);
 WmFunc*  wm_table_get(const WmTable* table, uint32_t index);
-WmResult wm_table_set(WmTable* table, uint32_t index, WmFunc* func);
+int      wm_table_set(WmTable* table, uint32_t index, WmFunc* func);
 ```
 
 ### Calls, fuel and stops
@@ -270,8 +291,8 @@ void       wm_runtime_free(WmRuntime* runtime);
 uint8_t*   wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);   /* the stack now; it moves when it grows */
 uint32_t   wm_runtime_stack_peak(const WmRuntime* runtime);               /* the most bytes of it calls have written */
 
-WmResult wm_call(WmRuntime* runtime, WmFunc* func, const uint32_t* args, uint32_t* results);
-WmResult wm_resume(WmRuntime* runtime, uint32_t* results);   /* go on after a stop */
+int      wm_call(WmRuntime* runtime, WmFunc* func, const uint32_t* args, uint32_t* results);
+int      wm_resume(WmRuntime* runtime, uint32_t* results);   /* go on after a stop */
 int      wm_is_suspended(const WmRuntime* runtime);
 
 void     wm_set_fuel(WmRuntime* runtime, uint32_t fuel);     /* instructions until the call stops */
@@ -279,11 +300,9 @@ void     wm_disable_fuel(WmRuntime* runtime);
 uint32_t wm_get_fuel(const WmRuntime* runtime);
 int      wm_is_fuel_enabled(const WmRuntime* runtime);
 
-WmResult wm_yield(WmRuntime* runtime);                       /* from a host function: stop after it */
-WmResult wm_trap(WmRuntime* runtime, WmResult trap);         /* from a host function: trap after it */
+int      wm_yield(WmRuntime* runtime);                       /* from a host function: stop after it */
+int      wm_trap(WmRuntime* runtime, int trap);               /* from a host function: trap after it (a failure, wm_fail) */
 
-extern const char wm_fuel_exhausted[];   /* a call stopped: out of fuel */
-extern const char wm_yielded[];          /* a call stopped: a host function yielded */
 
 uint32_t    wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);   /* after a trap: module, index */
 const char* wm_func_name(const WmModule* module, uint32_t index, uint32_t* length);
@@ -295,12 +314,12 @@ int         wm_host_function_counts(const WmFunc* func, uint32_t* calls, uint64_
 ### Snapshots
 
 ```c
-typedef WmResult (*WmSnapshotWrite)(void* context, const void* data, uint32_t size);
-typedef WmResult (*WmSnapshotRead)(void* context, void* data, uint32_t size);
+typedef int (*WmSnapshotWrite)(void* context, const void* data, uint32_t size);
+typedef int (*WmSnapshotRead)(void* context, void* data, uint32_t size);
 /* A stopped program, saved by its place in the module: it goes on in another build, on another chip. */
-WmResult wm_snapshot_write(const WmRuntime* runtime, const WmInstance* instance,
+int      wm_snapshot_write(const WmRuntime* runtime, const WmInstance* instance,
                            WmSnapshotWrite write, void* context);
-WmResult wm_snapshot_read(WmRuntime* runtime, WmInstance* instance, WmSnapshotRead read, void* context);
+int      wm_snapshot_read(WmRuntime* runtime, WmInstance* instance, WmSnapshotRead read, void* context);
 extern const char wm_snapshot_invalid[];   /* not a snapshot of this module */
 ```
 
@@ -311,10 +330,10 @@ WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint
 void      wm_memory_free(WmMemory* memory);
 uint32_t  wm_memory_grow(WmMemory* memory, uint32_t delta);         /* the old size, or 0xFFFFFFFF */
 uint8_t*  wm_memory_data(const WmMemory* memory, uint32_t* size);   /* NULL when paged */
-WmResult  wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t length);
-WmResult  wm_memory_write(WmMemory* memory, uint32_t address, const void* data, uint32_t length);
-WmResult  wm_memory_pointer(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out);
-WmResult  wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int delta);  /* kept in RAM, for DMA */
+int       wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t length);
+int       wm_memory_write(WmMemory* memory, uint32_t address, const void* data, uint32_t length);
+int       wm_memory_pointer(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out);
+int       wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int delta);  /* kept in RAM, for DMA */
 ```
 
 ### Memory larger than RAM
@@ -325,17 +344,17 @@ typedef struct WmPager
 {
     WmPart part;   /* wm_pager */
     void* context;
-    int      (*reserve)(void* context, int32_t frames);       /* room for that many more in storage: nonzero yes */
-    int      (*room)(void* context, int again);               /* a frame comes into RAM: take one out first */
-    WmResult (*write)(void* context, uint32_t* slot, const uint8_t* frame);
-    WmResult (*read)(void* context, uint32_t slot, uint8_t* frame);
+    int (*reserve)(void* context, int32_t frames);       /* room for that many more in storage: nonzero yes */
+    int (*room)(void* context, int again);               /* a frame comes into RAM: take one out first */
+    int (*write)(void* context, uint32_t* slot, const uint8_t* frame);
+    int (*read)(void* context, uint32_t slot, uint8_t* frame);
     void     (*drop)(void* context, uint32_t slot);
     /* optional, for storage that works in the background (DMA): */
-    WmResult (*read_start)(void* context, uint32_t slot, uint8_t* frame, WmMemory* memory, uint32_t index);
-    WmResult (*finish)(void* context, uint32_t slot);
-    WmResult (*write_start)(void* context, uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index);
+    int (*read_start)(void* context, uint32_t slot, uint8_t* frame, WmMemory* memory, uint32_t index);
+    int (*finish)(void* context, uint32_t slot);
+    int (*write_start)(void* context, uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index);
     /* optional: whether a memory may stay in one block (more frames in RAM at once) */
-    int      (*block)(void* context, uint32_t frames);
+    int (*block)(void* context, uint32_t frames);
 } WmPager;
 
 /* Frames from one region set aside (not listed: from the heap), listed with the pager: they never cut up
@@ -343,14 +362,12 @@ typedef struct WmPager
 typedef struct WmFramePool { WmPart part; uint8_t* memory; uint32_t frames; } WmFramePool;   /* wm_frame_pool */
 uint32_t wm_frame_size(void);                                  /* bytes of a frame, 4096 unless built otherwise */
 int      wm_pager_hand(WmMemory** memory, uint32_t* index);   /* the next frame to take out (CLOCK) */
-WmResult wm_memory_frame_take(WmMemory* memory, uint32_t index);
-void     wm_memory_frame_loaded(WmMemory* memory, uint32_t index, WmResult result);   /* a read_start ended */
-void     wm_memory_frame_stored(WmMemory* memory, uint32_t index, WmResult result);   /* a write_start ended */
-extern const char wm_page_wait[];   /* a call stopped: its frame is on its way; wm_resume once loaded */
+int      wm_memory_frame_take(WmMemory* memory, uint32_t index);
+void     wm_memory_frame_loaded(WmMemory* memory, uint32_t index, int      result);   /* a read_start ended */
+void     wm_memory_frame_stored(WmMemory* memory, uint32_t index, int      result);   /* a write_start ended */
 /* A frame for the host (a program's state on its way to storage), made as programs' are: the pager makes room. */
 uint8_t* wm_frame_get(void);
 void     wm_frame_put(uint8_t* frame);
-extern const char wm_memory_wait[];   /* a call stopped: no heap for its code; wm_resume once there may be */
 ```
 
 ### Allocation and code in flash
@@ -362,8 +379,8 @@ typedef void* (*WmAllocator)(void* ptr, size_t size);   /* realloc; size 0 frees
 void   wm_code_cache_limit(size_t bytes);               /* RAM for decoded code; 0: as much as memory allows */
 
 /* Code images: a module's decoded code written once to storage the processor reads (flash, PSRAM), then run from there. */
-WmResult wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context);
-WmResult wm_code_image_map(WmModule* module, const void* image, uint32_t size);   /* 4-byte aligned */
+int      wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context);
+int      wm_code_image_map(WmModule* module, const void* image, uint32_t size);   /* 4-byte aligned */
 extern const char wm_code_image_invalid[];   /* another module or build, or damaged: write a new one */
 /* Whoever keeps images is told of every module loaded (map or note it) and freed (forget it); not listed: none. */
 typedef struct WmCodeImages
@@ -388,14 +405,14 @@ typedef struct WmWasiHost
     uint32_t (*write)(void* context, WmRuntime* runtime, uint32_t fd, const void* data, uint32_t length);
     uint32_t (*args)(void* context, WmRuntime* runtime, const char* const** out_argv);   /* argv[0] its name */
     void     (*random)(void* context, void* out, uint32_t length);   /* NULL: not for secrets */
-    WmResult (*exit)(void* context, WmRuntime* runtime, uint32_t code);   /* proc_exit: the trap that ends it */
+    int (*exit)(void* context, WmRuntime* runtime, uint32_t code);   /* proc_exit: the trap that ends it */
 } WmWasiHost;
 
 /* In the resolver: the WASI call an import names (*out NULL when it is not one). */
-WmResult wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length,
+int      wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length,
                          const char* name, uint32_t name_length, WmFunc** out);
 /* A WASI call nothing answered: a function that returns ENOSYS, so the program still loads. */
-WmResult wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t module_length,
+int      wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t module_length,
                                 const char* name, WmFunc** out);
 void     wm_wasi_free(void);   /* the functions both made, given back */
 ```

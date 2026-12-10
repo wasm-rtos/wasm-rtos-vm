@@ -51,8 +51,8 @@ static int take_one(void)
     for (uint32_t step = 0; step < 3u * wm_pager_resident() && wm_pager_hand(&m, &at); ++step)
         if (wm_memory_frame_look(m, at) == 0)
         {
-            WmResult r = wm_memory_frame_take(m, at);
-            if (!r || r == wm_page_wait)
+            int r = wm_memory_frame_take(m, at);
+            if (!r || r == WM_STOP_PAGE)
                 return (int)++g_taken;
         }
     return 0;
@@ -84,7 +84,7 @@ static int room(void* context, int again)
     return 1;
 }
 
-static WmResult store(void* context, uint32_t* slot, const uint8_t* frame)
+static int store(void* context, uint32_t* slot, const uint8_t* frame)
 {
     uint32_t i = 0;
     (void)context;
@@ -92,23 +92,23 @@ static WmResult store(void* context, uint32_t* slot, const uint8_t* frame)
     if (*slot != 0xFFFFFFFFu)
     {
         memcpy(g_slots[*slot], frame, wm_frame_size());
-        return NULL;
+        return 0;
     }
     while (i < 4096u && g_slots[i])
         ++i;
     if (i == 4096u || !(g_slots[i] = (uint8_t*)malloc(wm_frame_size())))
-        return "exhaustion: storage full";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
     memcpy(g_slots[i], frame, wm_frame_size());
     *slot = i;
-    return NULL;
+    return 0;
 }
 
-static WmResult load(void* context, uint32_t slot, uint8_t* frame)
+static int load(void* context, uint32_t slot, uint8_t* frame)
 {
     (void)context;
     memcpy(frame, g_slots[slot], wm_frame_size());
     ++g_back;
-    return NULL;
+    return 0;
 }
 
 static void drop(void* context, uint32_t slot)
@@ -132,7 +132,7 @@ static struct
 } g_loading;
 static unsigned long g_waits;
 
-static WmResult read_start(void* context, uint32_t slot, uint8_t* frame, WmMemory* memory, uint32_t index)
+static int read_start(void* context, uint32_t slot, uint8_t* frame, WmMemory* memory, uint32_t index)
 {
     (void)context;
     /* One read at a time in the background; another is made at once. */
@@ -143,7 +143,7 @@ static WmResult read_start(void* context, uint32_t slot, uint8_t* frame, WmMemor
     g_loading.frame = frame;
     g_loading.memory = memory;
     g_loading.index = index;
-    return wm_page_wait;
+    return WM_STOP_PAGE;
 }
 
 /* The read in flight ends: its bytes arrive. */
@@ -154,7 +154,7 @@ static void end_read(void)
     g_loading.on = 0;
 }
 
-static WmResult finish(void* context, uint32_t slot)
+static int finish(void* context, uint32_t slot)
 {
     (void)context;
     /* A write in flight: it ends now; the memory frees or keeps the frame itself. */
@@ -162,16 +162,16 @@ static WmResult finish(void* context, uint32_t slot)
         if (g_writes[i].slot == slot)
         {
             end_write(i, 0);
-            return NULL;
+            return 0;
         }
     if (!g_loading.on || g_loading.slot != slot)
-        return "trap: no such read";
+        return wm_fail(WM_ETRAPPED, WM_REASON_NONE) /* no such read */;
     end_read();
-    return NULL;
+    return 0;
 }
 
 /* A write in the background: the slot is chosen now, the bytes go when it ends. */
-static WmResult write_start(void* context, uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index)
+static int write_start(void* context, uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index)
 {
     uint32_t i = 0;
     (void)context;
@@ -182,7 +182,7 @@ static WmResult write_start(void* context, uint32_t* slot, const uint8_t* frame,
         while (i < 4096u && g_slots[i])
             ++i;
         if (i == 4096u || !(g_slots[i] = (uint8_t*)malloc(wm_frame_size())))
-            return "exhaustion: storage full";
+            return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
         *slot = i;
     }
     g_writes[g_writing].slot = *slot;
@@ -191,7 +191,7 @@ static WmResult write_start(void* context, uint32_t* slot, const uint8_t* frame,
     g_writes[g_writing].index = index;
     ++g_writing;
     ++g_write_starts;
-    return wm_page_wait;
+    return WM_STOP_PAGE;
 }
 
 /* Write i ends: its bytes reach the slot, and the memory hears of it if tell. */
@@ -204,7 +204,7 @@ static void end_write(uint32_t i, int tell)
     for (--g_writing; i < g_writing; ++i)
         g_writes[i] = g_writes[i + 1];
     if (tell)
-        wm_memory_frame_stored(memory, index, NULL);
+        wm_memory_frame_stored(memory, index, 0);
 }
 
 static WmPager g_pager = {&wm_pager, NULL, reserve, room, store, load, drop, NULL, NULL, NULL};
@@ -215,10 +215,10 @@ static uint32_t call_waiting(WmRuntime* rt, WmInstance* inst, const char* name, 
     WmExtern f;
     uint32_t args[3] = {a, 0, 0};
     uint32_t result = 0xDEADBEEFu;
-    WmResult r;
+    int r;
     if (wm_instance_export(inst, name, (uint32_t)strlen(name), &f))
         return 0xDEADBEEFu;
-    for (r = wm_call(rt, f.as.func, args, &result); r == wm_page_wait; r = wm_resume(rt, &result))
+    for (r = wm_call(rt, f.as.func, args, &result); r == WM_STOP_PAGE; r = wm_resume(rt, &result))
     {
         WmMemory* memory = g_loading.memory;
         uint32_t index = g_loading.index;
@@ -226,10 +226,10 @@ static uint32_t call_waiting(WmRuntime* rt, WmInstance* inst, const char* name, 
         if (!g_loading.on)
             return 0xDEADBEEFu;
         end_read();
-        wm_memory_frame_loaded(memory, index, NULL);
+        wm_memory_frame_loaded(memory, index, 0);
     }
     if (r)
-        printf("  %s: %s\n", name, r);
+        printf("  %s: %s\n", name, why(r));
     return result;
 }
 
@@ -246,11 +246,11 @@ static uint32_t call1(WmRuntime* rt, WmInstance* inst, const char* name, uint32_
     WmExtern f;
     uint32_t args[3] = {a, b, c};
     uint32_t result = 0xDEADBEEFu;
-    WmResult r;
+    int r;
     if (wm_instance_export(inst, name, (uint32_t)strlen(name), &f))
         return 0xDEADBEEFu;
     if ((r = wm_call(rt, f.as.func, args, &result)))
-        printf("  %s: %s\n", name, r);
+        printf("  %s: %s\n", name, why(r));
     return result;
 }
 
@@ -363,11 +363,11 @@ int main(int argc, char** argv)
         /* The host needs a frame still being read: it waits for that read. */
         call_waiting(rt, inst, "sum", 1); /* the end of the memory goes to storage */
         wm_instance_export(inst, "peek", 4, &f);
-        check(wm_call(rt, f.as.func, args, &result) == wm_page_wait && g_loading.on,
+        check(wm_call(rt, f.as.func, args, &result) == WM_STOP_PAGE && g_loading.on,
               "a touch of a stored frame starts a read and waits");
         check(!wm_memory_read(memory, 3 * 65536, &direct, 4) && !g_loading.on,
               "a host read of that frame finishes the read first");
-        check(wm_resume(rt, &result) == NULL && result == direct, "the waiting call then goes on and reads the same");
+        check(wm_resume(rt, &result) == 0 && result == direct, "the waiting call then goes on and reads the same");
         check(!g_loading.on, "no read is left in flight");
         g_pager.read_start = NULL;
         g_pager.finish = NULL;

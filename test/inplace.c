@@ -23,22 +23,22 @@ static WmFunc* g_back;
 static int g_refusing;
 
 /* square(n), called back in. */
-static WmResult host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     uint32_t result = 0;
-    WmResult r;
+    int r;
     (void)user, (void)memory;
     r = wm_call(rt, export_func(g_inst, "square"), slots, &result);
     slots[0] = result;
     return r;
 }
 
-static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
+static int resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
 {
     (void)c, (void)mo, (void)ml, (void)name, (void)nl, (void)k;
     out->kind = WM_EXTERN_FUNC;
     out->as.func = g_back;
-    return NULL;
+    return 0;
 }
 
 /* Every block the engine holds, counted, so the test sees a leak on any platform. */
@@ -64,24 +64,24 @@ static void* code_allocator(void* ptr, size_t size)
     return size && g_refusing ? NULL : counted(ptr, size);
 }
 
-static WmResult put(void* context, const void* data, uint32_t size)
+static int put(void* context, const void* data, uint32_t size)
 {
     (void)context;
     if (g_length + size > sizeof(g_image))
-        return "exhaustion: image too large";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* image too large */;
     memcpy(g_image + g_length, data, size);
     g_length += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult get(void* context, void* data, uint32_t size)
+static int get(void* context, void* data, uint32_t size)
 {
     (void)context;
     if (g_at + size > g_length)
-        return "malformed: image too short";
+        return wm_fail(WM_EBADPROGRAM, WM_REASON_NONE) /* image too short */;
     memcpy(data, g_image + g_at, size);
     g_at += size;
-    return NULL;
+    return 0;
 }
 
 typedef struct
@@ -108,9 +108,9 @@ static void set_mode(WmRuntime* rt, int mode)
 }
 
 /* f(arg) whole. */
-static WmResult run_whole(WmRuntime* rt, int mode, WmFunc* f, uint32_t arg, Run* out)
+static int run_whole(WmRuntime* rt, int mode, WmFunc* f, uint32_t arg, Run* out)
 {
-    WmResult r;
+    int r;
     set_mode(rt, mode);
     wm_set_fuel(rt, FUEL);
     r = wm_call(rt, f, &arg, &out->result);
@@ -124,14 +124,14 @@ static WmResult run_whole(WmRuntime* rt, int mode, WmFunc* f, uint32_t arg, Run*
  * f(arg) in slices; with snapshots, each slice resumed in a new runtime
  * from a snapshot of the last, the modes taking turns from mode on.
  */
-static WmResult run_sliced(WmRuntime** rt, int mode, int snapshots, WmFunc* f, uint32_t arg, Run* out)
+static int run_sliced(WmRuntime** rt, int mode, int snapshots, WmFunc* f, uint32_t arg, Run* out)
 {
-    WmResult r;
+    int r;
     set_mode(*rt, mode);
     out->slices = 0;
     wm_set_fuel(*rt, SLICE);
     r = wm_call(*rt, f, &arg, &out->result);
-    while (r == wm_fuel_exhausted)
+    while (r == WM_STOP_FUEL)
     {
         ++out->slices;
         if (snapshots)
@@ -156,15 +156,15 @@ static WmResult run_sliced(WmRuntime** rt, int mode, int snapshots, WmFunc* f, u
 }
 
 /* f(arg) in slices on one runtime, making no records in the first slice and as usual from then on. */
-static WmResult run_turned(WmRuntime* rt, WmFunc* f, uint32_t arg, Run* out, size_t* records_after_first)
+static int run_turned(WmRuntime* rt, WmFunc* f, uint32_t arg, Run* out, size_t* records_after_first)
 {
-    WmResult r;
+    int r;
     set_mode(rt, MAKES_NONE);
     out->slices = 0;
     wm_set_fuel(rt, SLICE);
     r = wm_call(rt, f, &arg, &out->result);
     *records_after_first = wm_code_cache_bytes();
-    while (r == wm_fuel_exhausted)
+    while (r == WM_STOP_FUEL)
     {
         ++out->slices;
         set_mode(rt, USUAL);
@@ -214,7 +214,7 @@ int main(int argc, char** argv)
     if (wm_module_predecoded(module))
     {
         /* As with UBSan, which makes the interpreter too large: nothing to test. */
-        printf("SKIP the module runs in place: %s\n", wm_module_predecoded(module));
+        printf("SKIP the module runs in place: %s\n", why(wm_module_predecoded(module)));
         return 0;
     }
 
@@ -226,13 +226,13 @@ int main(int argc, char** argv)
         check(!run_whole(rt, USUAL, func, calls[c].arg, &usual), calls[c].name);
         for (int mode = MAKES_NONE; mode < COUNT; ++mode)
         {
-            WmResult r;
+            int r;
             wm_code_cache_trim(0);
             r = run_whole(rt, mode, func, calls[c].arg, &run);
             snprintf(what, sizeof(what), "%s(%u) whole, %s, no records before", calls[c].name, calls[c].arg,
                      g_names[mode]);
             if (r)
-                printf("  %s\n", r);
+                printf("  %s\n", why(r));
             same(&usual, &run, what);
             snprintf(what, sizeof(what), "%s(%u) whole, %s: no records made", calls[c].name, calls[c].arg,
                      g_names[mode]);
@@ -267,11 +267,11 @@ int main(int argc, char** argv)
         if (strcmp(calls[c].name, "outer") != 0)
             for (int mode = USUAL; mode < COUNT; ++mode)
             {
-                WmResult r;
+                int r;
                 wm_code_cache_trim(0);
                 r = run_sliced(&rt, mode, 1, func, calls[c].arg, &run);
                 if (r)
-                    printf("  %s\n", r);
+                    printf("  %s\n", why(r));
                 snprintf(what, sizeof(what), "%s(%u) in slices through snapshots, modes in turn from %s",
                          calls[c].name, calls[c].arg, g_names[mode]);
                 same(&usual, &run, what);
@@ -322,7 +322,7 @@ int main(int argc, char** argv)
     {
         WmFunc* fib = export_func(g_inst, "fib");
         Run usual, sliced, run;
-        check(wm_module_predecoded(module) == NULL, "a module short of room at load still runs predecoded");
+        check(wm_module_predecoded(module) == 0, "a module short of room at load still runs predecoded");
         check(!run_whole(rt, USUAL, fib, 15, &usual) && wm_code_cache_bytes() > 0, "fib(15), room at its call: its records made");
         check(!run_sliced(&rt, USUAL, 0, fib, 15, &sliced), "fib(15) in slices");
         wm_code_cache_trim(0);

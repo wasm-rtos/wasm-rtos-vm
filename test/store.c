@@ -56,13 +56,13 @@ static uint8_t* load(const char* path, uint32_t* size)
 }
 
 /* The program's memory, for the library. */
-static WmResult resolve(void* context, const char* module, uint32_t module_length, const char* name,
+static int resolve(void* context, const char* module, uint32_t module_length, const char* name,
                         uint32_t name_length, uint8_t kind, WmExtern* out)
 {
     (void)module, (void)module_length, (void)name, (void)name_length;
     out->kind = kind;
     out->as.memory = (WmMemory*)context;
-    return NULL;
+    return 0;
 }
 
 static uint32_t call(WmRuntime* rt, WmInstance* inst, const char* name, uint32_t argument)
@@ -192,7 +192,7 @@ int main(void)
     /* A start function that traps: the instance stays in the store, and goes with it. */
     store = wm_store_new(NULL);
     rt = wm_runtime_new(store, 4096, 16);
-    check(wm_instance_new(&t, store, trap, rt, NULL, NULL) != NULL && t != NULL &&
+    check(wm_instance_new(&t, store, trap, rt, NULL, NULL) != 0 && t != 0 &&
               wm_module_instance_count(trap) == 1,
           "a start function that traps: the instance is left in the store");
     wm_store_free(store);
@@ -228,14 +228,14 @@ int main(void)
         WmRuntime* r2 = wm_runtime_new(other, 4096, 16);
         WmInstance *a = NULL, *b = NULL;
         size_t code;
-        WmResult refused;
+        int refused;
         g_capped = store;
         check(!wm_instance_new(&b, other, prog, r2, NULL, NULL) && call(r2, b, "bump", 0) == 2 && g_asked > 0,
               "a program in the other store runs, its code made; its host was asked");
         code = wm_code_cache_bytes();
         g_cap = 32 * 1024;
         refused = wm_instance_new(&a, store, prog, r1, NULL, NULL);
-        check(refused && !strncmp(refused, "exhaustion", 10) && a == NULL && g_kind == WM_EXTERN_MEMORY &&
+        check(refused == -WM_ENOMEM && a == NULL && g_kind == WM_EXTERN_MEMORY &&
                   g_bytes == 64 * 1024 + 2 * sizeof(uintptr_t) && g_host == &g_cap && wm_code_cache_bytes() == code,
               "refused by the host: no instance, as when the heap is full; it was told the store's memory and table");
         g_cap = 64 * 1024 + 2 * sizeof(uintptr_t);
@@ -272,7 +272,7 @@ int main(void)
                   wm_module_instance_count(prog) == 0 && wm_module_instance_count(lib) == 0,
               "released: instances and runtime gone, the memory stays the store's");
         rt = wm_runtime_new(store, 4096, 16);
-        check(wm_instance_new_with_memory(&p, store, prog, foreign, NULL, NULL) != NULL && p == NULL,
+        check(wm_instance_new_with_memory(&p, store, prog, foreign, NULL, NULL) != 0 && p == 0,
               "another store's memory is refused");
         check(!wm_instance_new_with_memory(&p, store, prog, kept, NULL, NULL) &&
                   !wm_instance_new_with_memory(&l, store, lib, kept, resolve, NULL) && memory_of(p) == kept &&

@@ -14,7 +14,7 @@
 #include "fuzz.h"
 #include "snapshot_wasm.h"
 
-static WmResult file_write(void* context, const void* data, uint32_t size)
+static int file_write(void* context, const void* data, uint32_t size)
 {
     return fwrite(data, 1, size, (FILE*)context) == size ? NULL : "fuzz: cannot write a seed";
 }

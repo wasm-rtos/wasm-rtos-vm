@@ -1,14 +1,6 @@
 /* Instances and the objects they share: functions, globals, tables, memories. */
 #include "wm_internal.h"
 
-#if WM_TERSE_ERRORS
-const char wm_error_malformed[] = "malformed:";
-const char wm_error_invalid[] = "invalid:";
-const char wm_error_unlinkable[] = "unlinkable:";
-const char wm_error_trap[] = "trap:";
-const char wm_error_exhaustion[] = "exhaustion:";
-const char wm_error_unsupported[] = "unsupported:";
-#endif
 
 
 /* A constant expression's values: 32 bits where there are no i64 and no f64 (the stack is the Uno's too). */
@@ -22,7 +14,7 @@ typedef uint32_t WmConst;
  * A constant expression's value, and where it ends (end may be NULL); 0 in
  * *out, and an error, for one that is not (a module not validated).
  */
-static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* out, const uint8_t** end)
+static int wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* out, const uint8_t** end)
 {
     const uint8_t* p = expr;
     WmConst stack[WM_CONST_DEPTH];
@@ -38,7 +30,7 @@ static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_
                 if (end)
                     *end = p;
                 *out = depth ? stack[depth - 1u] : 0;
-                return NULL;
+                return 0;
             case WM_OP_I32_CONST: value = (uint32_t)(int32_t)wm_leb_s64(&p); break;
             case WM_OP_I64_CONST: value = (WmConst)wm_leb_s64(&p); break;
             case WM_OP_F32_CONST:
@@ -65,7 +57,7 @@ static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_
                 /* Extended constant expressions: the two values on top, i32 wrapped to 32 bits. */
                 WmConst b;
                 if (depth < 2u)
-                    return WM_ERR_INVALID("invalid: constant expression required");
+                    return WM_FAIL(CONSTANT_EXPRESSION_REQUIRED);
                 b = stack[--depth];
                 value = stack[--depth];
                 if (op == WM_OP_I32_ADD || op == WM_OP_I64_ADD)
@@ -78,10 +70,10 @@ static WmResult wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_
                     value = (uint32_t)value;
                 break;
             }
-            default: return WM_ERR_INVALID("invalid: constant expression required");
+            default: return WM_FAIL(CONSTANT_EXPRESSION_REQUIRED);
         }
         if (depth == WM_CONST_DEPTH)
-            return WM_ERR_INVALID("invalid: constant expression required");
+            return WM_FAIL(CONSTANT_EXPRESSION_REQUIRED);
         stack[depth++] = value;
     }
 }
@@ -102,17 +94,17 @@ static int limits_match(uint32_t size, uint32_t max, int has_max, const WmLimits
     return 1;
 }
 
-#define E_INCOMPATIBLE WM_ERR_UNLINKABLE("unlinkable: incompatible import type")
+#define E_INCOMPATIBLE WM_FAIL(INCOMPATIBLE_IMPORT_TYPE)
 
 /* The imports, through the resolver; a kept memory (decision 24) is the memory import's, not asked for. */
-static WmResult link_imports(WmInstance* inst, WmResolver resolver, void* context, WmMemory* kept)
+static int link_imports(WmInstance* inst, WmResolver resolver, void* context, WmMemory* kept)
 {
     const WmModule* m = inst->module;
     for (uint32_t i = 0; i < m->import_count; ++i)
     {
         const WmImport* imp = &m->imports[i];
         WmExtern ext;
-        WmResult result = NULL;
+        int result = 0;
         memset(&ext, 0, sizeof(ext));
         if (kept && imp->kind == WM_EXTERN_MEMORY)
         {
@@ -122,7 +114,7 @@ static WmResult link_imports(WmInstance* inst, WmResolver resolver, void* contex
         else
             result = resolver ? resolver(context, (const char*)imp->module, imp->module_length, (const char*)imp->name,
                                          imp->name_length, imp->kind, &ext)
-                              : WM_ERR_UNLINKABLE("unlinkable: unknown import");
+                              : WM_FAIL(UNKNOWN_IMPORT);
         if (result)
             return result;
         if (ext.kind != imp->kind)
@@ -171,39 +163,39 @@ static WmResult link_imports(WmInstance* inst, WmResolver resolver, void* contex
             }
         }
     }
-    return NULL;
+    return 0;
 }
 
 /* A segment's next element: a function's object is made the first time it is one (decision 33). */
-static WmResult elem_item(WmInstance* inst, const WmElemSegment* s, const uint8_t** p, uintptr_t* out)
+static int elem_item(WmInstance* inst, const WmElemSegment* s, const uint8_t** p, uintptr_t* out)
 {
     WmFunc* f;
     if (s->expressions)
     {
         uint64_t value = 0;
-        WmResult result = wm_eval_const(inst, *p, &value, p);
+        int result = wm_eval_const(inst, *p, &value, p);
         *out = (uintptr_t)value;
         /* Only want of memory fails it: a module not validated gets 0 for what is not a constant, as before. */
-        return result && !strncmp(result, "exhaustion", 10) ? result : NULL;
+        return result == -WM_ENOMEM ? result : 0;
     }
     if (!(f = wm_instance_func(inst, wm_leb_u32(p))))
         return E_MEMORY;
     *out = (uintptr_t)f;
-    return NULL;
+    return 0;
 }
 
 /* table.init's work, also for active segments while instantiating. */
-WmResult wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint32_t dst, uint32_t src, uint32_t count);
+int wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint32_t dst, uint32_t src, uint32_t count);
 
-WmResult wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint32_t dst, uint32_t src, uint32_t count)
+int wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint32_t dst, uint32_t src, uint32_t count)
 {
     const WmElemSegment* s = &inst->module->elems[segment];
     uint32_t size = inst->elem_dropped[segment] ? 0 : s->count;
     const uint8_t* p = s->items;
     uintptr_t item;
-    WmResult result = NULL;
+    int result = 0;
     if (wm_out_of_bounds(src, count, size) || wm_out_of_bounds(dst, count, table->size))
-        return WM_ERR_TRAP("trap: out of bounds table access");
+        return WM_FAIL(OUT_OF_BOUNDS_TABLE_ACCESS);
     for (uint32_t i = 0; i < src && !result; ++i)
         result = elem_item(inst, s, &p, &item);
     for (uint32_t i = 0; i < count && !result; ++i)
@@ -212,7 +204,7 @@ WmResult wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint3
     return result;
 }
 
-static WmResult initialize(WmInstance* inst, int kept_memory)
+static int initialize(WmInstance* inst, int kept_memory)
 {
     const WmModule* m = inst->module;
     for (uint32_t i = 0; i < m->elem_count; ++i)
@@ -221,7 +213,7 @@ static WmResult initialize(WmInstance* inst, int kept_memory)
         if (s->mode == WM_SEGMENT_ACTIVE)
         {
             uint64_t offset;
-            WmResult result;
+            int result;
             if ((result = wm_eval_const(inst, s->offset, &offset, NULL)) ||
                 (result = wm_table_init(inst, i, inst->tables[s->table], (uint32_t)offset, 0, s->count)))
                 return result;
@@ -236,13 +228,13 @@ static WmResult initialize(WmInstance* inst, int kept_memory)
         {
             uint64_t value;
             uint32_t offset;
-            WmResult result;
+            int result;
             if ((result = wm_eval_const(inst, s->offset, &value, NULL)))
                 return result;
             offset = (uint32_t)value;
             /* No memory for a data segment only in a module not validated. */
             if (!inst->memory || wm_out_of_bounds(offset, s->size, WM_MEMORY_SIZE(inst->memory)))
-                return WM_ERR_TRAP("trap: out of bounds memory access");
+                return WM_FAIL(OUT_OF_BOUNDS_MEMORY_ACCESS);
             /* A memory kept from before has its bytes already. */
             if (kept_memory)
             {
@@ -259,7 +251,7 @@ static WmResult initialize(WmInstance* inst, int kept_memory)
             inst->data_dropped[i] = 1;
         }
     }
-    return NULL;
+    return 0;
 }
 
 /* A function's object in inst: its type, its code unless it is an import's stub (which traps until linked). */
@@ -279,7 +271,7 @@ static WmFunc* func_init(WmFunc* f, WmInstance* inst, uint32_t index)
  * target and takes no room here; the instance's own functions have no object
  * until one is a value (wm_instance_func).
  */
-static WmResult make_stubs(WmInstance* inst)
+static int make_stubs(WmInstance* inst)
 {
     uint32_t imports = inst->module->func_imports, count = 0;
     for (uint32_t i = 0; i < imports; ++i)
@@ -289,7 +281,7 @@ static WmResult make_stubs(WmInstance* inst)
     for (uint32_t i = 0, k = 0; i < imports; ++i)
         if (!inst->funcs[i])
             func_init(&inst->stubs[k++], inst, i);
-    return NULL;
+    return 0;
 }
 
 /*
@@ -306,11 +298,11 @@ WmFunc* wm_instance_func(WmInstance* inst, uint32_t index)
 }
 
 /* An instance of m in store; with kept a memory of the store from an earlier instance: its own, or the one it imports. */
-static WmResult instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime* runtime, WmResolver resolver,
+static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime* runtime, WmResolver resolver,
                             void* context, WmMemory* kept)
 {
     WmInstance* inst;
-    WmResult result;
+    int result;
     uint32_t own_tables = m->table_count - m->table_imports;
     uint32_t own_globals = m->global_count - m->global_imports;
 
@@ -418,19 +410,19 @@ static WmResult instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRun
     /* Without a runtime the start function waits for wm_instance_start, after late linking. */
     if (runtime)
         return wm_instance_start(inst, runtime);
-    return NULL;
+    return 0;
 }
 
-WmResult wm_instance_new(WmInstance** out, WmStore* store, WmModule* m, WmRuntime* runtime, WmResolver resolver,
+int wm_instance_new(WmInstance** out, WmStore* store, WmModule* m, WmRuntime* runtime, WmResolver resolver,
                          void* context)
 {
     return instantiate(out, store, m, runtime, resolver, context, NULL);
 }
 
-WmResult wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule* m, WmMemory* memory,
+int wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule* m, WmMemory* memory,
                                      WmResolver resolver, void* context)
 {
-    WmResult result;
+    int result;
     *out = NULL;
     /* A store builds only on a memory of its own. */
     if (!memory || memory->owned.store != store)
@@ -443,11 +435,11 @@ WmResult wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule*
 }
 
 
-WmResult wm_instance_start(WmInstance* inst, WmRuntime* runtime)
+int wm_instance_start(WmInstance* inst, WmRuntime* runtime)
 {
     WmFunc* start;
     if (inst->module->start == WM_NONE || inst->started)
-        return NULL;
+        return 0;
     if (!(start = wm_instance_func(inst, inst->module->start)))
         return E_MEMORY;
     inst->started = 1;
@@ -481,7 +473,7 @@ void wm_instance_free(WmInstance* inst)
         wm_module_instance_gone(module);
 }
 
-WmResult wm_instance_export(WmInstance* inst, const char* name, uint32_t length, WmExtern* out)
+int wm_instance_export(WmInstance* inst, const char* name, uint32_t length, WmExtern* out)
 {
     const WmModule* m = inst->module;
     for (uint32_t i = 0; i < m->export_count; ++i)
@@ -500,9 +492,9 @@ WmResult wm_instance_export(WmInstance* inst, const char* name, uint32_t length,
             case WM_EXTERN_MEMORY: out->as.memory = inst->memory; break;
             case WM_EXTERN_GLOBAL: out->as.global = inst->globals[e->index]; break;
         }
-        return NULL;
+        return 0;
     }
-    return WM_ERR_UNLINKABLE("unlinkable: unknown export");
+    return WM_FAIL(UNKNOWN_EXPORT);
 }
 
 WmMemory* wm_instance_memory(const WmInstance* inst) { return inst->memory; }
@@ -521,11 +513,11 @@ static const WmProfile* g_profile;
 /* The call that counts, set by the first wm_set_profile: a host that never profiles links none of it. */
 static WmHostFunction g_counted_call;
 
-static WmResult counted_call(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int counted_call(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     WmCounted* c = (WmCounted*)user;
     uint32_t start = c->profile->now(c->profile->context);
-    WmResult result = c->host(rt, c->user, slots, memory);
+    int result = c->host(rt, c->user, slots, memory);
     c->time += (uint32_t)(c->profile->now(c->profile->context) - start);
     ++c->calls;
     return result;
@@ -685,31 +677,31 @@ WmFunc* wm_table_get(const WmTable* t, uint32_t index)
     return t->type == WM_FUNCREF && index < t->size ? (WmFunc*)t->elems[index] : NULL;
 }
 
-WmResult wm_table_set(WmTable* t, uint32_t index, WmFunc* func)
+int wm_table_set(WmTable* t, uint32_t index, WmFunc* func)
 {
     if (t->type != WM_FUNCREF)
         return E_INCOMPATIBLE;
     if (index >= t->size)
-        return WM_ERR_TRAP("trap: out of bounds table access");
+        return WM_FAIL(OUT_OF_BOUNDS_TABLE_ACCESS);
     t->elems[index] = (uintptr_t)func;
-    return NULL;
+    return 0;
 }
 
 /* An import's own stub, which nothing has bound: no code, not a host's. */
 static int unlinked(const WmInstance* inst, const WmFunc* f) { return f->instance == inst && !f->code && !f->host; }
 
-WmResult wm_instance_link_function(WmInstance* inst, uint32_t index, WmFunc* func)
+int wm_instance_link_function(WmInstance* inst, uint32_t index, WmFunc* func)
 {
     WmFunc* stub;
     if (index >= inst->module->func_imports || !func)
-        return WM_ERR_UNLINKABLE("unlinkable: unknown function import");
+        return WM_FAIL(UNKNOWN_FUNCTION_IMPORT);
     stub = inst->funcs[index];
     if (!unlinked(inst, stub))
-        return WM_ERR_UNLINKABLE("unlinkable: function import already linked");
+        return WM_FAIL(IMPORT_ALREADY_LINKED);
     if (func->instance && unlinked(func->instance, func))
-        return WM_ERR_UNLINKABLE("unlinkable: function import not linked yet");
+        return WM_FAIL(IMPORT_NOT_LINKED_YET);
     if (!wm_func_has_type(func, stub->type))
         return E_INCOMPATIBLE;
     *stub = *func;
-    return NULL;
+    return 0;
 }

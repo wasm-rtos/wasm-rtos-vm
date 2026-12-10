@@ -42,38 +42,38 @@ static uint8_t* slurp(const char* path, uint32_t* size)
     return data;
 }
 
-static WmResult stub(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int stub(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)rt, (void)memory;
     if (user)
         slots[0] = 0;
-    return NULL;
+    return 0;
 }
 
 /* Every import a stub of its own type. */
-static WmResult resolve(void* context, const char* module, uint32_t module_length, const char* name,
+static int resolve(void* context, const char* module, uint32_t module_length, const char* name,
                         uint32_t name_length, uint8_t kind, WmExtern* out)
 {
     (void)context, (void)module, (void)module_length, (void)name, (void)name_length, (void)kind;
     out->kind = WM_EXTERN_FUNC;
     out->as.func = NULL;
-    return NULL;
+    return 0;
 }
 
-static WmResult file_write(void* context, const void* data, uint32_t size)
+static int file_write(void* context, const void* data, uint32_t size)
 {
-    return fwrite(data, 1, size, (FILE*)context) == size ? NULL : "cannot write the snapshot";
+    return fwrite(data, 1, size, (FILE*)context) == size ? 0 : wm_fail(WM_EIO, WM_REASON_NONE); /* cannot write the snapshot */
 }
 
-static WmResult file_read(void* context, void* data, uint32_t size)
+static int file_read(void* context, void* data, uint32_t size)
 {
-    return fread(data, 1, size, (FILE*)context) == size ? NULL : "the snapshot ends early";
+    return fread(data, 1, size, (FILE*)context) == size ? 0 : wm_fail(WM_EIO, WM_REASON_NONE); /* the snapshot ends early */
 }
 
 /* Runs to the end in slices; the fuel it took and the result. */
-static WmResult finish(WmRuntime* rt, WmResult r, uint32_t* result, unsigned long long* used)
+static int finish(WmRuntime* rt, int r, uint32_t* result, unsigned long long* used)
 {
-    while (r == wm_fuel_exhausted)
+    while (r == WM_STOP_FUEL)
     {
         *used += 1000000u;
         wm_set_fuel(rt, 1000000u);
@@ -88,6 +88,7 @@ static void link_stubs(WmInstance* inst, WmFunc** stubs);
 
 int main(int argc, char** argv)
 {
+    wm_part_attach(&wm_error_texts.part);
     wm_fast_add();
     wm_paging_add();
     uint32_t size;
@@ -96,7 +97,7 @@ int main(int argc, char** argv)
     WmInstance* in;
     WmRuntime* rt = wm_runtime_new(test_store(), 64 * 1024, 1000);
     WmExtern f;
-    WmResult r;
+    int r;
     uint32_t result = 0;
     unsigned long long used = 0;
     int save = argc == 7 && strcmp(argv[1], "save") == 0;
@@ -111,7 +112,7 @@ int main(int argc, char** argv)
     if (!bytes || (r = wm_module_load(&m, NULL, bytes, size)) || (r = wm_instance_new(&in, test_store(), m, rt, resolve, NULL)) ||
         (r = wm_instance_export(in, argv[3], (uint32_t)strlen(argv[3]), &f)))
     {
-        printf("error %s\n", bytes ? r : "cannot read the program");
+        printf("error %s\n", bytes ? wm_reason_text(wm_last_reason()) : "cannot read the program");
         return 1;
     }
     link_stubs(in, NULL);
@@ -122,17 +123,17 @@ int main(int argc, char** argv)
         FILE* out = fopen(argv[6], "wb");
         wm_set_fuel(rt, fuel);
         r = wm_call(rt, f.as.func, &arg, &result);
-        if (r != wm_fuel_exhausted)
+        if (r != WM_STOP_FUEL)
         {
-            printf("the call ended before its fuel ran out: %s\n", r ? r : "finished");
+            printf("the call ended before its fuel ran out: %s\n", r ? wm_reason_text(wm_last_reason()) : "finished");
             return 1;
         }
         printf("stopped after %u instructions, %u calls deep\n", fuel, wm_call_depth(rt));
         {
-            WmResult written = wm_snapshot_write(rt, in, file_write, out);
+            int written = wm_snapshot_write(rt, in, file_write, out);
             if (written)
             {
-                printf("snapshot: %s\n", written);
+                printf("snapshot: %s\n", written ? wm_reason_text(wm_last_reason()) : "ok");
                 return 1;
             }
         }
@@ -141,21 +142,21 @@ int main(int argc, char** argv)
         used = fuel;
         wm_set_fuel(rt, 0);
         r = finish(rt, r, &result, &used);
-        printf("going on here: result %u, %llu instructions in all%s%s\n", result, used, r ? ", " : "", r ? r : "");
+        printf("going on here: result %u, %llu instructions in all%s%s\n", result, used, r ? ", " : "", r ? wm_reason_text(wm_last_reason()) : "");
     }
     else
     {
         FILE* in_file = fopen(argv[4], "rb");
         if (!in_file || (r = wm_snapshot_read(rt, in, file_read, in_file)))
         {
-            printf("load: %s\n", in_file ? r : "cannot open the snapshot");
+            printf("load: %s\n", in_file ? wm_reason_text(wm_last_reason()) : "cannot open the snapshot");
             return 1;
         }
         fclose(in_file);
         wm_set_fuel(rt, 0);
-        r = finish(rt, wm_fuel_exhausted, &result, &used);
+        r = finish(rt, WM_STOP_FUEL, &result, &used);
         printf("loaded and went on: result %u, %llu instructions after the snapshot%s%s\n", result, used, r ? ", " : "",
-               r ? r : "");
+               r ? wm_reason_text(wm_last_reason()) : "");
     }
     return 0;
 }

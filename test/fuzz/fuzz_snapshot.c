@@ -22,7 +22,7 @@ typedef struct Buffer
     FILE* out;
 } Buffer;
 
-static WmResult buffer_read(void* context, void* data, uint32_t size)
+static int buffer_read(void* context, void* data, uint32_t size)
 {
     Buffer* b = (Buffer*)context;
     if (size > b->size - b->at)
@@ -32,7 +32,7 @@ static WmResult buffer_read(void* context, void* data, uint32_t size)
     return NULL;
 }
 
-static WmResult file_write(void* context, const void* data, uint32_t size)
+static int file_write(void* context, const void* data, uint32_t size)
 {
     return fwrite(data, 1, size, ((Buffer*)context)->out) == size ? NULL : "fuzz: cannot write a seed";
 }

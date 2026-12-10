@@ -7,7 +7,6 @@
 
 static char g_out[64];
 static uint32_t g_out_length, g_slept;
-static const char g_exited[] = "test: exited";
 static uint32_t g_code;
 
 static uint64_t now_ns(void* context, uint32_t clock)
@@ -43,32 +42,32 @@ static uint32_t args(void* context, WmRuntime* runtime, const char* const** out)
     return 2;
 }
 
-static WmResult on_exit_(void* context, WmRuntime* runtime, uint32_t code)
+static int on_exit_(void* context, WmRuntime* runtime, uint32_t code)
 {
     (void)context, (void)runtime;
     g_code = code;
-    return g_exited;
+    return wm_fail(WM_ETRAPPED, WM_REASON_EXIT);
 }
 
 static const WmWasiHost g_host = {NULL, now_ns, 0, sleep_ms, NULL, write_out, args, NULL, on_exit_};
 static WmModule* g_module;
 
-static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
+static int resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
 {
-    WmResult r;
+    int r;
     (void)c, (void)k;
     out->kind = WM_EXTERN_FUNC;
     if ((r = wm_wasi_resolve(&g_host, mo, ml, name, nl, &out->as.func)) || out->as.func)
         return r;
     if ((r = wm_wasi_resolve_absent(g_module, mo, ml, name, &out->as.func)) || out->as.func)
         return r;
-    return "unknown import";
+    return wm_fail(WM_EUNLINKABLE, WM_REASON_UNKNOWN_IMPORT);
 }
 
-static WmResult call(WmInstance* instance, WmRuntime* rt, const char* name, uint32_t* args_, void* result)
+static int call(WmInstance* instance, WmRuntime* rt, const char* name, uint32_t* args_, void* result)
 {
     WmExtern e;
-    WmResult r = wm_instance_export(instance, name, (uint32_t)strlen(name), &e);
+    int r = wm_instance_export(instance, name, (uint32_t)strlen(name), &e);
     if (r)
         return r;
     return wm_call(rt, e.as.func, args_, result);
@@ -85,12 +84,12 @@ int main(void)
     WmInstance* instance = NULL;
     uint32_t r32 = 0, arg = 1;
     uint64_t r64 = 0;
-    WmResult r;
+    int r;
     fclose(file);
 
     check(!wm_module_load(&g_module, NULL, bytes, (uint32_t)size), "loads");
     r = wm_instance_new(&instance, test_store(), g_module, rt, resolve, NULL);
-    check(!r, r ? r : "links, absent calls too");
+    check(!r, r ? why(r) : "links, absent calls too");
     if (r)
         return 1;
 
@@ -110,11 +109,11 @@ int main(void)
     check(!call(instance, rt, "args", NULL, &r32) && r32 == 2000 + 60 + 1, "args: two, 6 bytes, the second empty");
     check(!call(instance, rt, "random", NULL, &r32) && r32 != 0, "random_get: its own generator");
     r = call(instance, rt, "random_trap", NULL, &r32);
-    check(r && strstr(r, "out of bounds"), "random_get past the memory: traps");
+    check(r == -WM_ETRAPPED && wm_last_reason() == WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS, "random_get past the memory: traps");
 
     check(!call(instance, rt, "sleep", NULL, &r32) && r32 == 177 && g_slept == 5, "poll_oneoff, one clock: the event, slept 5 ms");
     r = call(instance, rt, "exit", NULL, NULL);
-    check(r == g_exited && g_code == 3, "proc_exit: the host's trap, the code");
+    check(r == -WM_ETRAPPED && wm_last_reason() == WM_REASON_EXIT && g_code == 3, "proc_exit: the host's trap, the code");
     check(!call(instance, rt, "absent", NULL, &r32) && r32 == 52, "a file call nothing answers: ENOSYS");
     check(!call(instance, rt, "absent2", NULL, &r32) && r32 == 52, "another: ENOSYS");
 

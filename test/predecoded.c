@@ -28,7 +28,7 @@ int main(int argc, char** argv)
     WmInstance* first = NULL;
     WmInstance* inst = NULL;
     WmRuntime* rt = wm_runtime_new(test_store(), 64u * 1024u, 100u);
-    WmResult why;
+    int why;
     int failed = 0;
     if (f)
         fclose(f);
@@ -39,7 +39,7 @@ int main(int argc, char** argv)
     }
     why = wm_module_predecoded(before);
     failed |= !why;
-    printf("%s in place without the register loop%s%s\n", why ? "PASS" : "FAIL", why ? ": " : "", why ? why : "");
+    printf("%s in place without the register loop%s%s\n", why ? "PASS" : "FAIL", why ? ": " : "", why ? wm_reason_text(wm_last_reason()) : "");
     why = wm_code_image_map(before, image, sizeof(image));
     failed |= !why;
     printf("%s no code image without the register loop\n", why ? "PASS" : "FAIL");
@@ -51,8 +51,8 @@ int main(int argc, char** argv)
         return 1;
     }
     why = wm_module_predecoded(module);
-    failed |= why != NULL;
-    printf("%s predecoded%s%s\n", why ? "FAIL" : "PASS", why ? ": " : "", why ? why : "");
+    failed |= why != 0;
+    printf("%s predecoded%s%s\n", why ? "FAIL" : "PASS", why ? ": " : "", why ? wm_reason_text(wm_last_reason()) : "");
     failed |= !wm_module_predecoded(before);
     printf("%s one instantiated before stays in place\n", wm_module_predecoded(before) ? "PASS" : "FAIL");
     wm_instance_free(inst);

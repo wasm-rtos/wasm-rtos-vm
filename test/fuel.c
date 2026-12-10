@@ -8,7 +8,7 @@ static uint32_t* g_wait_slot;
 static uint32_t g_waits;
 
 /* Yields; the test writes the result into the slot before resuming. */
-static WmResult host_wait(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int host_wait(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)user, (void)memory;
     g_wait_slot = slots;
@@ -16,34 +16,34 @@ static WmResult host_wait(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* 
     return wm_yield(rt);
 }
 
-static WmResult host_stop(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int host_stop(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)user, (void)slots, (void)memory;
     wm_set_fuel(rt, 0);
-    return NULL;
+    return 0;
 }
 
 static WmFunc* g_wait;
 static WmFunc* g_stop;
 
-static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
+static int resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
 {
     (void)c, (void)mo, (void)ml, (void)k;
     out->kind = WM_EXTERN_FUNC;
     out->as.func = nl == 4 && memcmp(name, "wait", 4) == 0 ? g_wait : g_stop;
-    return NULL;
+    return 0;
 }
 
 /* Runs func(arg) in slices of fuel `slice` (0: one go); the fuel it used and the result. */
-static WmResult run(WmRuntime* rt, WmFunc* f, uint32_t arg, uint32_t slice, uint32_t* result, uint64_t* used, uint32_t* slices)
+static int run(WmRuntime* rt, WmFunc* f, uint32_t arg, uint32_t slice, uint32_t* result, uint64_t* used, uint32_t* slices)
 {
     const uint32_t whole = 0xFFFFFFFFu;
-    WmResult r;
+    int r;
     *used = 0;
     *slices = 1;
     wm_set_fuel(rt, slice ? slice : whole);
     r = wm_call(rt, f, &arg, result);
-    while (r == wm_fuel_exhausted)
+    while (r == WM_STOP_FUEL)
     {
         *used += slice;
         ++*slices;
@@ -68,7 +68,7 @@ int main(void)
     WmExtern count, fib, waits, stops, traps;
     uint32_t result, slices;
     uint64_t whole_used, used;
-    WmResult r;
+    int r;
     fclose(file);
     g_wait = wm_host_function_new(NULL, 0, i32, 1, host_wait, NULL);
     g_stop = wm_host_function_new(NULL, 0, NULL, 0, host_stop, NULL);
@@ -100,23 +100,23 @@ int main(void)
     wm_disable_fuel(rt);
     g_waits = 0;
     r = wm_call(rt, waits.as.func, NULL, &result);
-    check(r == wm_yielded && wm_is_suspended(rt) && g_waits == 1, "a host function yields: the program stops after it");
+    check(r == WM_STOP_YIELD && wm_is_suspended(rt) && g_waits == 1, "a host function yields: the program stops after it");
     *g_wait_slot = 4;
     r = wm_resume(rt, &result);
-    check(r == wm_yielded && g_waits == 2, "it goes on with the value the host left, and yields again");
+    check(r == WM_STOP_YIELD && g_waits == 2, "it goes on with the value the host left, and yields again");
     *g_wait_slot = 2;
     r = wm_resume(rt, &result);
     check(!r && result == 42 && !wm_is_suspended(rt), "the second value too: 4 * 10 + 2");
 
     wm_set_fuel(rt, 1000);
     r = wm_call(rt, stops.as.func, NULL, &result);
-    check(r == wm_fuel_exhausted, "a host function sets the fuel to 0: the program stops right after it");
+    check(r == WM_STOP_FUEL, "a host function sets the fuel to 0: the program stops right after it");
     wm_set_fuel(rt, 1000);
     r = wm_resume(rt, &result);
     check(!r && result == 7, "and finishes when given fuel again");
 
     r = run(rt, traps.as.func, 15, 50, &result, &used, &slices);
-    check(r && strstr(r, "trap") && !wm_is_suspended(rt) && slices > 10, "a trap after many resumes ends the call cleanly");
+    check(r == -WM_ETRAPPED && !wm_is_suspended(rt) && slices > 10, "a trap after many resumes ends the call cleanly");
     wm_disable_fuel(rt);
     r = wm_call(rt, count.as.func, (uint32_t[]){5}, &result);
     check(!r && result == 5, "the runtime works after it");

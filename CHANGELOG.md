@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **One set of error codes for every brick** (decision 37): every call returns
+  an int, 0 or `-WM_E...` (the programs' `WR_E...` numbers), and a call of a
+  program a positive `WM_STOP_...` when it stopped; why in `wm_last_reason()`.
+  `WmResult` strings, the stop strings and `WM_TERSE_ERRORS` are gone; the
+  texts are a part, `wm_error_texts`, and a build that lists none carries no
+  text (Uno: static RAM 194 to 78 bytes, flash +500).
+
 - **Any C compiler builds the engine** (decision 36): what a compiler adds
   (builtins, attributes) is asked for in one place of `wm_config.h` and
   used where it has it, with a plain C fallback for each; only computed

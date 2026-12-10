@@ -28,6 +28,46 @@ static inline int wm_out_of_bounds(uint32_t start, uint32_t count, wm_size size)
     return count > size || start > size - count;
 }
 
+/* ---- Failing (decision 37, wm_error.c) --------------------------------------------------------------------------- */
+
+/* The code each reason fails with, from its line in wm_reasons.def. */
+enum
+{
+#define WM_REASON(name, code, text) WM_CODE_OF_##name = WM_##code,
+#include "../include/wm_reasons.def"
+#undef WM_REASON
+};
+/*
+ * Fails with a reason of wm_reasons.def: one argument at each of the
+ * engine's many places of failure, its code from a table (wm_error.c). The
+ * analyzer is shown the code as a constant, to see a failure is no success.
+ */
+int wm_fail_with(uint32_t reason);
+#if defined(__clang_analyzer__)
+#define WM_FAIL(name) (wm_fail_with(WM_REASON_##name), -WM_CODE_OF_##name)
+#else
+#define WM_FAIL(name) wm_fail_with(WM_REASON_##name)
+#endif
+/* The heap had no room: the one failure every part of the engine gives for it. */
+#define E_MEMORY WM_FAIL(OUT_OF_MEMORY)
+/*
+ * Stops inside the engine, never returned to a host: positive as the
+ * public WM_STOP_..., above them. A function without records here
+ * (WM_STOP_CODE_MISS), one that runs in place by itself (WM_STOP_CODE_ALONE,
+ * decision 21), an access the loop leaves to the code in place
+ * (WM_STOP_EMULATE).
+ */
+/* The trap a host function asked for (wm_trap) as it returns, its reason the last again: 0 for none. */
+#define wm_host_trapped(rt) ((rt)->host_trap ? wm_fail(-(rt)->host_trap, (rt)->host_reason) : 0)
+#define WM_STOP_CODE_MISS 16
+#define WM_STOP_CODE_ALONE 17
+#define WM_STOP_EMULATE 18
+#define WM_STOP_CODE_BACK 19
+/* The register loop stopped: at a TLB miss, short of room for a call, short of fuel for a segment (wm_exec_fast.c.h). */
+#define WM_STOP_PAGE_FAULT 20
+#define WM_STOP_STACK_SHORT 21
+#define WM_STOP_FUEL_SHORT 22
+
 /* ---- The engine's allocations, and what a store is charged (wm_store.c) ------------------------------------------ */
 
 struct WmStore;
@@ -396,7 +436,7 @@ struct WmModule
     uint8_t stack_refs;
     uint8_t predecode_tried;
     /* Why predecoding failed and the functions run in place; NULL when it worked. */
-    WmResult predecode_result;
+    int predecode_result;
     /* The code section's first entry: functions are validated again from here (wm_code_side, wm_code_stack). */
     const uint8_t* code_entries;
 #if WM_PREDECODE
@@ -569,7 +609,6 @@ typedef struct WmTlb
 extern WmTlb wm_tlb_default;
 void wm_tlb_init(WmTlb* tlb);
 /* A TLB miss the TLB cannot hold (wm_paging_ops->fault): the memory functions make the access. */
-extern const char wm_page_emulate[];
 /* One byte of a memory, reading an untouched frame as zero. */
 uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
 /*
@@ -585,34 +624,34 @@ typedef struct WmPaging
     void (*release)(WmMemory* memory);
     uint32_t (*grow)(WmMemory* memory, uint32_t old, uint32_t delta, uint32_t pages, wm_size size);
     uint32_t (*resident)(const WmMemory* memory);
-    WmResult (*pointer)(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out);
-    WmResult (*read)(WmMemory* memory, uint32_t address, uint8_t* to, uint32_t length);
-    WmResult (*write)(WmMemory* memory, uint32_t address, const uint8_t* from, uint32_t length);
-    WmResult (*fill)(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length);
+    int (*pointer)(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out);
+    int (*read)(WmMemory* memory, uint32_t address, uint8_t* to, uint32_t length);
+    int (*write)(WmMemory* memory, uint32_t address, const uint8_t* from, uint32_t length);
+    int (*fill)(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length);
     uint8_t (*byte)(WmMemory* memory, uint32_t address);
-    WmResult (*pin)(WmMemory* memory, uint32_t address, uint32_t length, int delta);
+    int (*pin)(WmMemory* memory, uint32_t address, uint32_t length, int delta);
     /*
      * The interpreter's TLB miss, only ever on a paged memory: the frame of
      * the access made and put in the TLB (NULL: run it again),
-     * wm_page_emulate when the TLB cannot hold it (unaligned, across frames,
+     * WM_STOP_EMULATE when the TLB cannot hold it (unaligned, across frames,
      * no address space number), or a trap. fault_in_ram: the same for a frame
-     * already in RAM or untouched; wm_page_emulate for one in storage or
+     * already in RAM or untouched; WM_STOP_EMULATE for one in storage or
      * being read, which it leaves.
      */
-    WmResult (*fault)(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
-    WmResult (*fault_in_ram)(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
+    int (*fault)(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
+    int (*fault_in_ram)(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
 } WmPaging;
 extern const WmPaging* wm_paging_ops;
 #endif
 
 /* memory.fill and memory.copy, one block or paged. */
-WmResult wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length);
-WmResult wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length);
+int wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length);
+int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length);
 
 /* A memory's size in bytes. */
 #define WM_MEMORY_SIZE(mem) ((wm_size)(mem)->pages << (mem)->page_log2)
 /* An access outside a memory, as the memory functions answer it. */
-#define E_OOB WM_ERR_TRAP("trap: out of bounds memory access")
+#define E_OOB WM_FAIL(OUT_OF_BOUNDS_MEMORY_ACCESS)
 
 /* ---- Instances and runtimes, and running them (wm_instance.c, wm_runtime.c, wm_exec.c) --------------------------- */
 
@@ -704,8 +743,8 @@ struct WmRuntime
     uint8_t fuel_on;
     /* A host function asked to stop after it returns (wm_yield). */
     uint8_t yielding;
-    /* A trap a host function asked for (wm_trap), taken when it returns. */
-    WmResult host_trap;
+    /* A trap a host function asked for (wm_trap), taken when it returns (wm_host_trapped). */
+    int host_trap;
     uint8_t suspended;
     /* Calls in progress: only the outermost one stops for fuel. */
     uint8_t nesting;
@@ -732,9 +771,11 @@ struct WmRuntime
     WmInstance* trap_inst;
     uint32_t trap_depth;
 #endif
+    /* The reason of host_trap, kept with it (last: the loops' fields keep their places). */
+    uint16_t host_reason;
 };
 
-WmResult wm_execute(WmRuntime* runtime, WmCode* code, WmInstance* inst, int resume);
+int wm_execute(WmRuntime* runtime, WmCode* code, WmInstance* inst, int resume);
 /* The object of function index of inst (decision 33), made the first time it is a value; NULL short of memory. */
 /* What the engine's parts attach (wm_part.c, decision 35): hosts list wm_fast, wm_paging, WmAllocatorPart, ... instead. */
 /*
@@ -744,7 +785,7 @@ WmResult wm_execute(WmRuntime* runtime, WmCode* code, WmInstance* inst, int resu
  * whoever loaded it frees it after its last instance (wm_module_on_unused
  * says when).
  */
-WmResult wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
+int wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
 void wm_module_free(WmModule* module);
 /* Bytes the module's code takes besides the module itself: side table, predecoded records, local offsets. */
 uint32_t wm_module_code_bytes(const WmModule* module);
@@ -754,7 +795,7 @@ uint32_t wm_module_code_bytes(const WmModule* module);
  * three times slower: built without it, no memory for the records, or an
  * interpreter too large for them (as UBSan makes it). Worth a warning.
  */
-WmResult wm_module_predecoded(const WmModule* module);
+int wm_module_predecoded(const WmModule* module);
 /*
  * The register loop (decision 29): a module whose first instance comes
  * after this call runs predecoded, two to three times faster than in place,
@@ -764,7 +805,7 @@ WmResult wm_module_predecoded(const WmModule* module);
  * before modules are instantiated; it stays. Unsupported where the engine
  * cannot have it (WM_PREDECODE 0, as on AVR).
  */
-WmResult wm_fast_add(void);
+int wm_fast_add(void);
 /* In store (not NULL); page_log2 16 for 64 KiB pages, 0 for 1-byte pages (custom page sizes). */
 WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint8_t page_log2);
 void wm_memory_free(WmMemory* memory);
@@ -778,7 +819,7 @@ uint32_t wm_memory_grow(WmMemory* memory, uint32_t delta);
  * stays once added. Unsupported where it is not built (WM_FRAME_SIZE 0, as
  * on AVR).
  */
-WmResult wm_paging_add(void);
+int wm_paging_add(void);
 /*
  * The code cache: a predecoded function's records are made when it is first
  * called and dropped when they are needed for room: when an allocation for
@@ -809,9 +850,9 @@ WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
  * which nothing points into across a call, may. A trap when it cannot.
  */
 #if WM_STACK_START
-WmResult wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames);
+int wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames);
 #else
-#define wm_stack_room(rt, slots, frames) WM_ERR_EXHAUSTION("exhaustion: call stack exhausted")
+#define wm_stack_room(rt, slots, frames) WM_FAIL(CALL_STACK_EXHAUSTED)
 #endif
 #if WM_TRACKS_CALLERS
 /* Every runtime, newest first, linked through next. */
@@ -839,7 +880,7 @@ extern const uint8_t wm_numeric[128];
 /* Each handler's offset from the first, by kind; NULL when they span more than 16 bits can reach. */
 const uint16_t* wm_fast_handlers(void);
 /* side: the function's side table entries. */
-WmResult wm_predecode(WmModule* module, WmCode* code, const WmSide* side);
+int wm_predecode(WmModule* module, WmCode* code, const WmSide* side);
 void wm_module_predecode(WmModule* module);
 void wm_fast_predecode(WmModule* module);
 /* The module's functions run predecoded: their records come from the code cache. */
@@ -851,9 +892,9 @@ void wm_fast_predecode(WmModule* module);
  * except for functions on a call stack. Making room happens only outside
  * the fast loop, where every running function is known.
  */
-WmResult wm_code_load(WmModule* m, WmCode* code);
-WmResult wm_code_make(WmModule* module, WmCode* code, const WmSide* side);
-WmResult wm_code_side(const WmModule* module, uint32_t index, WmSide** out);
+int wm_code_load(WmModule* m, WmCode* code);
+int wm_code_make(WmModule* module, WmCode* code, const WmSide* side);
+int wm_code_side(const WmModule* module, uint32_t index, WmSide** out);
 #if WM_PREDECODE
 enum
 {
@@ -862,11 +903,11 @@ enum
     WM_R_COUNT
 };
 /* The register loop (decision 16): the stack's height in slots before each instruction, in their order. */
-WmResult wm_code_heights(const WmModule* module, uint32_t index, uint16_t* heights);
+int wm_code_heights(const WmModule* module, uint32_t index, uint16_t* heights);
 /* Side table entries of the instructions of code before offset (in the module). */
 uint32_t wm_reg_sides_before(const WmModule* module, const WmCode* code, uint32_t offset);
 /* What the loop in place needs to run part or all of a function (decision 21): its side table, in its tail. */
-WmResult wm_reg_side(WmModule* module, WmCode* code, WmTail** out);
+int wm_reg_side(WmModule* module, WmCode* code, WmTail** out);
 void wm_reg_tail_free(WmCode* code);
 /*
  * Places from the map after a function's records (decision 28), without
@@ -877,9 +918,8 @@ void wm_reg_tail_free(WmCode* code);
 int wm_place_at_cell(const WmModule* module, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next);
 int wm_place_near(const WmModule* module, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next);
 /* The stack machine's frame at the memory access whose record is at cell; its offset and top. */
-WmResult wm_reg_stack_at(WmModule* module, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top);
+int wm_reg_stack_at(WmModule* module, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top);
 /* The register loop stopped at a segment it has not the fuel for: the loop in place goes on. */
-extern const char wm_fuel_short[];
 /*
  * The register loop is there once a host adds it (wm_fast_add, decision
  * 29): the rest of the engine reaches it, its translation and the code
@@ -890,19 +930,19 @@ extern const char wm_fuel_short[];
 typedef struct WmFast
 {
     void (*predecode)(WmModule* module);
-    WmResult (*run)(WmRuntime* rt, WmCode* code, WmInstance* inst, int resume);
-    WmResult (*load)(WmModule* m, WmCode* code);
-    WmResult (*side)(WmModule* module, WmCode* code, WmTail** out);
+    int (*run)(WmRuntime* rt, WmCode* code, WmInstance* inst, int resume);
+    int (*load)(WmModule* m, WmCode* code);
+    int (*side)(WmModule* module, WmCode* code, WmTail** out);
     uint32_t (*sides_before)(const WmModule* module, const WmCode* code, uint32_t offset);
     int (*place_at_cell)(const WmModule* module, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next);
     int (*place_near)(const WmModule* module, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next);
-    WmResult (*position)(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset,
+    int (*position)(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset,
                          uint32_t* side);
     const uint16_t* (*handlers)(void);
     void (*remove_module)(WmModule* module);
     int (*drop_one)(void);
 #if WM_HAS_MMU
-    WmResult (*page_fault)(WmRuntime* rt);
+    int (*page_fault)(WmRuntime* rt);
 #endif
 } WmFast;
 extern const WmFast* wm_fast_ops;
@@ -921,7 +961,7 @@ typedef struct WmCodeStack
     uint8_t* locals;
     uint32_t local_count;
 } WmCodeStack;
-WmResult wm_code_stack(const WmModule* module, uint32_t index, uint32_t offset, WmCodeStack* out);
+int wm_code_stack(const WmModule* module, uint32_t index, uint32_t offset, WmCodeStack* out);
 /* One function's records dropped, by CLOCK, for an allocation the heap refused; 0 when none can go. */
 int wm_code_drop_one(void);
 #if WM_PREDECODE
@@ -947,15 +987,12 @@ void wm_code_free(void* ptr);
 void wm_code_add_module(WmModule* module);
 void wm_code_remove_module(WmModule* module);
 /* The fast loop stopped at a call into a function without records: the frame is made, the records are not. */
-extern const char wm_code_stop[];
 /*
  * Decision 21: the function runs in place by itself, its side table made
- * (wm_code_alone); a function of the register loop returned to a caller
- * running in place (wm_code_back). Inside wm_execute only.
+ * (WM_STOP_CODE_ALONE); a function of the register loop returned to a caller
+ * running in place (WM_STOP_CODE_BACK). Inside wm_execute only.
  */
-extern const char wm_code_alone[];
-extern const char wm_code_back[];
-WmResult wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
+int wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
 
 /* ---- Shared helpers ---------------------------------------------------------------------------------------------- */
 

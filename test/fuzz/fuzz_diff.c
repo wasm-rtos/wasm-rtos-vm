@@ -26,7 +26,8 @@ enum
 
 typedef struct Call
 {
-    WmResult r;
+    int r;
+    uint32_t why;
     uint32_t used;
     uint32_t result_slots;
     uint32_t results[FUZZ_RESULT_SLOTS];
@@ -34,7 +35,8 @@ typedef struct Call
 
 typedef struct Outcome
 {
-    WmResult instantiated;
+    int instantiated;
+    uint32_t instantiated_why;
     Call calls[FUZZ_CALLS + 1u];
     uint32_t call_count;
     uint64_t memory;
@@ -50,26 +52,26 @@ typedef struct Buffer
     uint32_t at;
 } Buffer;
 
-static WmResult buffer_write(void* context, const void* data, uint32_t size)
+static int buffer_write(void* context, const void* data, uint32_t size)
 {
     Buffer* b = (Buffer*)context;
     uint8_t* grown = (uint8_t*)realloc(b->data, b->size + size);
     if (!grown)
-        return "fuzz: no memory for the snapshot";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE); /* no memory for the snapshot */
     memcpy(grown + b->size, data, size);
     b->data = grown;
     b->size += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult buffer_read(void* context, void* data, uint32_t size)
+static int buffer_read(void* context, void* data, uint32_t size)
 {
     Buffer* b = (Buffer*)context;
     if (size > b->size - b->at)
-        return "fuzz: the snapshot ends early";
+        return wm_fail(WM_EIO, WM_REASON_NONE); /* the snapshot ends early */
     memcpy(data, b->data + b->at, size);
     b->at += size;
-    return NULL;
+    return 0;
 }
 
 static uint64_t hash(uint64_t h, const void* data, size_t size)
@@ -129,11 +131,11 @@ static void call(WmRuntime** rt, WmInstance* inst, WmFunc* f, uint32_t slice, in
     uint32_t args[FUZZ_RESULT_SLOTS] = {0};
     uint32_t left = FUZZ_FUEL;
     uint32_t give = slice && slice < left ? slice : left;
-    WmResult r;
+    int r;
     left -= give;
     wm_set_fuel(*rt, give);
     r = wm_call(*rt, f, args, out->results);
-    while (r == wm_fuel_exhausted && left)
+    while (r == WM_STOP_FUEL && left)
     {
         if (snapshot)
         {
@@ -142,10 +144,10 @@ static void call(WmRuntime** rt, WmInstance* inst, WmFunc* f, uint32_t slice, in
             snapshot = 0;
             if (!wm_snapshot_write(*rt, inst, buffer_write, &b) && (fresh = wm_runtime_new(test_store(), 64u * 1024u, 1000u)))
             {
-                WmResult read = wm_snapshot_read(fresh, inst, buffer_read, &b);
+                int read = wm_snapshot_read(fresh, inst, buffer_read, &b);
                 if (read)
                 {
-                    fprintf(stderr, "fuzz_diff: a snapshot just written does not read back: %s\n", read);
+                    fprintf(stderr, "fuzz_diff: a snapshot just written does not read back: %d\n", read);
                     abort();
                 }
                 wm_runtime_free(*rt);
@@ -159,6 +161,7 @@ static void call(WmRuntime** rt, WmInstance* inst, WmFunc* f, uint32_t slice, in
         r = wm_resume(*rt, out->results);
     }
     out->r = r;
+    out->why = r < 0 ? wm_last_reason() : 0;
     out->used = FUZZ_FUEL - left - wm_get_fuel(*rt);
     out->result_slots = f->result_slots;
     /* References are pointers into each run's own instance: not compared. */
@@ -173,13 +176,16 @@ static void run(const uint8_t* data, size_t size, int way, uint32_t slice, Outco
     WmInstance* inst;
     WmRuntime* rt;
     memset(o, 0, sizeof(*o));
-    if ((o->instantiated = fuzz_instantiate(data, size, way == IN_PLACE, &imports, &inst)))
+    o->instantiated = fuzz_instantiate(data, size, way == IN_PLACE, &imports, &inst);
+    o->instantiated_why = o->instantiated < 0 ? wm_last_reason() : 0;
+    if (o->instantiated)
         return;
     if ((rt = wm_runtime_new(test_store(), 64u * 1024u, 1000u)))
     {
         Call* start = &o->calls[o->call_count++];
         wm_set_fuel(rt, FUZZ_FUEL);
         start->r = wm_instance_start(inst, rt);
+        start->why = start->r < 0 ? wm_last_reason() : 0;
         start->used = FUZZ_FUEL - wm_get_fuel(rt);
         for (uint32_t e = 0; !start->r && e < inst->module->export_count && o->call_count <= FUZZ_CALLS; ++e)
         {
@@ -199,7 +205,8 @@ static void run(const uint8_t* data, size_t size, int way, uint32_t slice, Outco
     fuzz_free(inst, &imports);
 }
 
-static int same_text(WmResult a, WmResult b) { return a == b || (a && b && !strcmp(a, b)); }
+/* The same result, and for a failure the same reason. */
+static int same_result(int a, uint32_t why_a, int b, uint32_t why_b) { return a == b && (a >= 0 || why_a == why_b); }
 
 static void differ(int way, const char* what, uint32_t at)
 {
@@ -209,8 +216,8 @@ static void differ(int way, const char* what, uint32_t at)
     {
         const Outcome* o = &g_outcomes[w];
         const Call* c = at < o->call_count ? &o->calls[at] : NULL;
-        fprintf(stderr, "  %-26s %s; fuel %u; %s\n", names[w], c && c->r ? c->r : "ended",
-                c ? c->used : 0u, o->instantiated ? o->instantiated : "instantiated");
+        fprintf(stderr, "  %-26s %s; fuel %u; %s\n", names[w], c && c->r ? (c->r < 0 ? "failed" : "stopped") : "ended",
+                c ? c->used : 0u, o->instantiated ? "not instantiated" : "instantiated");
     }
     abort();
 }
@@ -226,7 +233,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     {
         const Outcome* a = &g_outcomes[FAST];
         const Outcome* b = &g_outcomes[way];
-        if (!same_text(a->instantiated, b->instantiated))
+        if (!same_result(a->instantiated, a->instantiated_why, b->instantiated, b->instantiated_why))
             differ(way, "instantiation", 0);
         if (a->call_count != b->call_count)
             differ(way, "number of calls", 0);
@@ -234,10 +241,10 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         {
             const Call* x = &a->calls[c];
             const Call* y = &b->calls[c];
-            if (!same_text(x->r, y->r))
+            if (!same_result(x->r, x->why, y->r, y->why))
                 differ(way, "result or trap", c);
             /* After a trap the fuel left is not defined (wm.h). */
-            if ((!x->r || x->r == wm_fuel_exhausted) && x->used != y->used)
+            if ((!x->r || x->r == WM_STOP_FUEL) && x->used != y->used)
                 differ(way, "fuel spent", c);
             if (!x->r && memcmp(x->results, y->results, x->result_slots * sizeof(uint32_t)))
                 differ(way, "results", c);

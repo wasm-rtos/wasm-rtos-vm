@@ -159,7 +159,7 @@ static const uint8_t* step(const WmCode* code, const uint8_t* p, uint32_t* cells
     return p;
 }
 
-#define E_DOES_NOT_FIT WM_ERR_UNSUPPORTED("unsupported: an operand too large for predecoding")
+#define E_DOES_NOT_FIT WM_FAIL(OPERAND_TOO_LARGE_TO_PREDECODE)
 
 static int is_branch(uint8_t op)
 {
@@ -167,9 +167,9 @@ static int is_branch(uint8_t op)
 }
 
 typedef struct RegFind RegFind;
-static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find);
+static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find);
 
-WmResult wm_predecode(WmModule* m, WmCode* code, const WmSide* side)
+int wm_predecode(WmModule* m, WmCode* code, const WmSide* side)
 {
     return reg_translate(m, code, side, NULL);
 }
@@ -177,17 +177,17 @@ WmResult wm_predecode(WmModule* m, WmCode* code, const WmSide* side)
 /*
  * The register loop stops only at a segment's SEG: its instruction, and the
  * side table entries before it, from the records' map (no heap).
- * wm_snapshot_invalid for any other place.
+ * -WM_EMISMATCH for any other place.
  */
-WmResult wm_fast_position(const WmModule* m, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side)
+int wm_fast_position(const WmModule* m, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side)
 {
     WmPlace place;
     if (!ip || (ip->u32 & 0xFFFFu) != wm_fast_handlers()[WM_R_SEG] ||
         !wm_place_at_cell(m, code, (uint32_t)(ip - code->records), &place, NULL))
-        return wm_snapshot_invalid;
+        return WM_FAIL(SNAPSHOT_MISMATCH);
     *offset = place.offset;
     *side = code->side + place.sides;
-    return NULL;
+    return 0;
 }
 
 
@@ -249,7 +249,7 @@ typedef struct
     uint32_t hint;
     uint32_t base;
     const uint16_t* handlers;
-    WmResult error;
+    int error;
 } RegOut;
 
 typedef struct
@@ -313,7 +313,7 @@ static void reg_push(RegOut* o, uint8_t kind, uint32_t value, uint32_t slot);
 static void reg_head(RegOut* o, uint8_t kind, uint32_t operand)
 {
     if (operand > 0xFFFFu)
-        o->error = WM_ERR_UNSUPPORTED("unsupported: an operand too large for the register loop");
+        o->error = WM_FAIL(OPERAND_TOO_LARGE);
     reg_put(o, (uint32_t)o->handlers[kind] | (operand << 16));
     o->last = UINT32_MAX;
     o->kind = kind;
@@ -478,7 +478,7 @@ static void reg_entry(RegOut* o, uint32_t offset, uint32_t cell, uint32_t charge
         return;
     if (sides > 0xFFFFu)
     {
-        o->error = WM_ERR_UNSUPPORTED("unsupported: a function too large for the register loop");
+        o->error = WM_FAIL(FUNCTION_TOO_LARGE);
         return;
     }
     if (o->place_count == o->place_capacity)
@@ -559,7 +559,7 @@ static void reg_map(RegOut* o, uint32_t body)
     uint32_t word = 0, at = 0, stream = 0;
     if (!o->place_count || o->place_count > 0xFFFFu || o->places[o->place_count - 1u].offset - body > 0xFFFFu)
     {
-        o->error = WM_ERR_UNSUPPORTED("unsupported: a function too large for the register loop");
+        o->error = WM_FAIL(FUNCTION_TOO_LARGE);
         return;
     }
     map_u16(o, &word, &at, o->place_count);
@@ -571,7 +571,7 @@ static void reg_map(RegOut* o, uint32_t body)
         {
             if (stream > 0xFFFFu)
             {
-                o->error = WM_ERR_UNSUPPORTED("unsupported: a function too large for the register loop");
+                o->error = WM_FAIL(FUNCTION_TOO_LARGE);
                 return;
             }
             map_u16(o, &word, &at, e->offset - body);
@@ -626,7 +626,7 @@ struct RegFind
     RegValue before[WM_REG_PENDING];
 };
 
-static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find)
+static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find)
 {
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
@@ -643,7 +643,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, Reg
     /* Segments: from a label, a call's return or a branch's way on to the next; fuel is charged by them. */
     uint32_t seg_cell = UINT32_MAX, seg_count = 0;
     int need_seg = 1;
-    WmResult error;
+    int error;
     if (!o)
         return E_MEMORY;
     o->handlers = wm_fast_handlers();
@@ -653,7 +653,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, Reg
     /* About half a cell per byte of the body (CoreMark: 15.3 KB of records for 7.3 KB of code); it grows if not. */
     o->hint = (uint32_t)(code->end - code->body) / 2u + 16u;
     if (!o->handlers)
-        o->error = WM_ERR_UNSUPPORTED("unsupported: handlers too far apart for predecoding");
+        o->error = WM_FAIL(HANDLERS_TOO_FAR_APART);
     /* The instructions, and the labels: where branches land, so the frame there must be the stack machine's. */
     for (p = code->body; !o->error && p <= code->end; ++instructions)
     {
@@ -690,7 +690,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, Reg
     if (!o->error)
         o->error = wm_code_heights(m, index, heights);
     if (!o->error && frame_base + code->max_stack > 0xFFF0u)
-        o->error = WM_ERR_UNSUPPORTED("unsupported: a frame too large for the register loop");
+        o->error = WM_FAIL(FRAME_TOO_LARGE);
 #define FIXUP_AT(PC, IN_HEAD)                                                                                  \
     do                                                                                                         \
     {                                                                                                          \
@@ -753,7 +753,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, Reg
             if (seg_cell != UINT32_MAX)
             {
                 if (seg_count > 0xFFFFu)
-                    o->error = WM_ERR_UNSUPPORTED("unsupported: a segment too long for the register loop");
+                    o->error = WM_FAIL(SEGMENT_TOO_LONG);
                 if (!o->scratch)
                     o->cells[seg_cell].u32 = (o->cells[seg_cell].u32 & 0xFFFFu) | (seg_count << 16);
             }
@@ -1174,7 +1174,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, Reg
                     reg_put(o, top);
                 }
                 else
-                    o->error = WM_ERR_UNSUPPORTED("unsupported: an instruction the register loop does not know");
+                    o->error = WM_FAIL(INSTRUCTION_NOT_KNOWN);
             }
         }
         /* What ends a segment: the next instruction starts one. */
@@ -1190,7 +1190,7 @@ static WmResult reg_translate(WmModule* m, WmCode* code, const WmSide* side, Reg
     {
         const RegLabel* l = reg_label(labels, label_count, fixups[i].pc);
         if (!l || l->cell == UINT32_MAX)
-            o->error = WM_ERR_UNSUPPORTED("unsupported: a branch the register loop cannot place");
+            o->error = WM_FAIL(BRANCH_CANNOT_BE_PLACED);
         else if (fixups[i].in_head)
             o->cells[fixups[i].cell].u32 = (o->cells[fixups[i].cell].u32 & 0xFFFFu) |
                                           ((uint32_t)(uint16_t)(int16_t)((int32_t)l->cell - (int32_t)fixups[i].head) << 16);
@@ -1236,10 +1236,10 @@ uint32_t wm_reg_sides_before(const WmModule* m, const WmCode* code, uint32_t off
 }
 
 /* The function's side table entries, from 0, in its tail. */
-static WmResult reg_side_make(WmModule* m, WmCode* code)
+static int reg_side_make(WmModule* m, WmCode* code)
 {
     WmTail* tail = (WmTail*)wm_calloc(1, sizeof(WmTail));
-    WmResult result;
+    int result;
     if (!tail)
         return E_MEMORY;
     /* Its entries kept in the module's table (wm_fast_predecode): used there. */
@@ -1257,15 +1257,15 @@ static WmResult reg_side_make(WmModule* m, WmCode* code)
         return E_MEMORY;
     }
     code->tail = tail;
-    return NULL;
+    return 0;
 }
 
-WmResult wm_reg_side(WmModule* m, WmCode* code, WmTail** out)
+int wm_reg_side(WmModule* m, WmCode* code, WmTail** out)
 {
-    WmResult result = NULL;
+    int result = 0;
     ++code->pinned;
     /* The heap refused: again while the code cache can let something go, as wm_code_make does for records. */
-    while (!code->tail && (result = reg_side_make(m, code)) && !strncmp(result, "exhaustion", 10) && wm_code_drop_one())
+    while (!code->tail && (result = reg_side_make(m, code)) && result == -WM_ENOMEM && wm_code_drop_one())
         ;
     --code->pinned;
     *out = code->tail;
@@ -1411,10 +1411,10 @@ int wm_place_near(const WmModule* m, const WmCode* code, uint32_t offset, WmPlac
  * pending there goes into its slots, and the access's offset and the
  * stack's top (fp-relative) come back. The function is translated again.
  */
-static WmResult reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top)
+static int reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top)
 {
     RegFind* find = (RegFind*)wm_calloc(1, sizeof(RegFind));
-    WmResult result;
+    int result;
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
     if (!find)
@@ -1422,7 +1422,7 @@ static WmResult reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t*
     find->cell = cell;
     result = reg_translate(m, code, code->tail->side, find);
     if (!result && !find->found)
-        result = WM_ERR_TRAP("trap: no access at the register loop's stop");
+        result = WM_FAIL(NO_ACCESS_AT_STOP);
     if (!result)
     {
         for (uint32_t i = 0; i < find->pending; ++i)
@@ -1435,11 +1435,11 @@ static WmResult reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t*
     return result;
 }
 
-WmResult wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top)
+int wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top)
 {
-    WmResult result;
+    int result;
     ++code->pinned;
-    while ((result = reg_stack_at(m, code, cell, fp, offset, top)) && !strncmp(result, "exhaustion", 10) &&
+    while ((result = reg_stack_at(m, code, cell, fp, offset, top)) && result == -WM_ENOMEM &&
            wm_code_drop_one())
         ;
     --code->pinned;
@@ -1459,7 +1459,7 @@ WmResult wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp,
  */
 void wm_fast_predecode(WmModule* m)
 {
-    WmResult predecoded = NULL;
+    int predecoded = 0;
     uint32_t defined = m->func_count - m->func_imports;
     if (m->predecode_tried)
         return;
@@ -1469,8 +1469,8 @@ void wm_fast_predecode(WmModule* m)
     {
         predecoded = wm_code_make(m, &m->codes[i], m->side + m->codes[i].side);
         /* No room for its records now: the function's, not the module's; it runs in place while they find none (decision 21). */
-        if (predecoded && !strncmp(predecoded, "exhaustion", 10))
-            m->codes[i].unchecked = 1, predecoded = NULL;
+        if (predecoded == -WM_ENOMEM)
+            m->codes[i].unchecked = 1, predecoded = 0;
         wm_area_free(m->codes[i].own);
         m->codes[i].records = NULL;
         m->codes[i].record_cells = 0;
@@ -1511,7 +1511,7 @@ void wm_module_predecode(WmModule* m)
     else if (!m->predecode_tried)
     {
         m->predecode_tried = 1;
-        m->predecode_result = WM_ERR_UNSUPPORTED("unsupported: the register loop is not added (wm_fast_add)");
+        m->predecode_result = WM_FAIL(FAST_NOT_LISTED);
     }
 }
 

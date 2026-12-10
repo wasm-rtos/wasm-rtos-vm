@@ -100,7 +100,7 @@ typedef struct FuzzImports
  * Every import made for it: a function to be linked to a stub that returns
  * zeros (fuzz_link), a memory, table or global of the type it declares.
  */
-static inline WmResult fuzz_resolve(void* context, const char* module, uint32_t module_length, const char* name,
+static inline int fuzz_resolve(void* context, const char* module, uint32_t module_length, const char* name,
                              uint32_t name_length, uint8_t kind, WmExtern* out)
 {
     FuzzImports* imports = (FuzzImports*)context;
@@ -114,10 +114,10 @@ static inline WmResult fuzz_resolve(void* context, const char* module, uint32_t 
     if (kind == WM_EXTERN_FUNC)
     {
         out->as.func = NULL;
-        return NULL;
+        return 0;
     }
     if (!import || imports->count == FUZZ_MADE)
-        return "fuzz: an import it cannot make";
+        return wm_fail(WM_EUNLINKABLE, WM_REASON_NONE); /* an import it cannot make */
     if (kind == WM_EXTERN_MEMORY)
     {
         const WmLimits* l = &m->memory;
@@ -135,9 +135,9 @@ static inline WmResult fuzz_resolve(void* context, const char* module, uint32_t 
         out->as.global = wm_global_new(imports->store, g->type, g->mutable_, 0);
     }
     if (!out->as.memory)
-        return "fuzz: no memory for an import";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE); /* no memory for an import */
     imports->made[imports->count++] = *out;
-    return NULL;
+    return 0;
 }
 
 /* The instance and everything made for it, in its store. */
@@ -167,11 +167,11 @@ static inline void fuzz_instance_free(WmInstance* inst)
 }
 
 /* A function import nothing was linked to: returns zeros. */
-static inline WmResult fuzz_stub(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static inline int fuzz_stub(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)rt, (void)memory;
     memset(slots, 0, ((const WmFunc*)user)->result_slots * sizeof(uint32_t));
-    return NULL;
+    return 0;
 }
 
 static inline void fuzz_link(WmInstance* inst)
@@ -186,29 +186,29 @@ static inline void fuzz_link(WmInstance* inst)
 }
 
 /* Loads and instantiates, the start function not yet run; NULL, or why not. */
-static inline WmResult fuzz_instantiate(const uint8_t* data, size_t size, int in_place, FuzzImports* imports,
+static inline int fuzz_instantiate(const uint8_t* data, size_t size, int in_place, FuzzImports* imports,
                                  WmInstance** out)
 {
-    WmResult r;
+    int r;
     imports->count = 0;
     imports->module = NULL;
     imports->store = NULL;
     *out = NULL;
     if (size > 0xFFFFFFFFu)
-        return "fuzz: too large";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE); /* too large */
     if ((r = wm_module_load(&imports->module, NULL, data, (uint32_t)size)))
         return r;
     if (!(imports->store = wm_store_new(NULL)))
     {
         wm_module_free(imports->module);
         imports->module = NULL;
-        return "fuzz: no store";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE); /* no store */
     }
     /* The module runs in place: it is never predecoded. */
     if (in_place)
     {
         imports->module->predecode_tried = 1;
-        imports->module->predecode_result = "fuzz: in place";
+        imports->module->predecode_result = -WM_EUNSUPPORTED;
     }
     if ((r = wm_instance_new(out, imports->store, imports->module, NULL, fuzz_resolve, imports)))
     {
@@ -220,7 +220,7 @@ static inline WmResult fuzz_instantiate(const uint8_t* data, size_t size, int in
         return r;
     }
     fuzz_link(*out);
-    return NULL;
+    return 0;
 }
 
 static inline void fuzz_free(WmInstance* inst, FuzzImports* imports)

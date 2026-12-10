@@ -23,8 +23,6 @@ enum
     CLOCK_LAST = 3
 };
 
-static const char g_out_of_bounds[] = "trap: out of bounds memory access";
-static const char g_exit[] = "trap: exit";
 
 typedef struct Call
 {
@@ -49,7 +47,7 @@ static int in_bounds(const WmMemory* memory, uint32_t address, uint64_t length)
 /* EFAULT outside the memory; an access that fails inside (a frame that could not come back) traps after the call. */
 static uint32_t put(const Call* c, uint32_t address, const void* data, uint32_t length)
 {
-    WmResult r;
+    int r;
     if (!in_bounds(c->memory, address, length))
         return E_FAULT;
     if ((r = wm_memory_write(c->memory, address, data, length)))
@@ -62,7 +60,7 @@ static uint32_t put(const Call* c, uint32_t address, const void* data, uint32_t 
 
 static uint32_t get(const Call* c, uint32_t address, void* out, uint32_t length)
 {
-    WmResult r;
+    int r;
     if (!in_bounds(c->memory, address, length))
         return E_FAULT;
     if ((r = wm_memory_read(c->memory, address, out, length)))
@@ -82,14 +80,14 @@ static uint64_t read64(const uint8_t* p) { return (uint64_t)read32(p) | (uint64_
     do \
     { \
         slots[0] = (errno_value); \
-        return NULL; \
+        return 0; \
     } while (0)
 /* A range outside the memory traps (these calls have always trapped). */
 #define CHECK(address, length) \
     do \
     { \
         if (!in_bounds(memory, (address), (length))) \
-            return g_out_of_bounds; \
+            return wm_fail(WM_ETRAPPED, WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS); \
     } while (0)
 
 static uint64_t now_ns(const WmWasiHost* host, uint32_t clock)
@@ -97,7 +95,7 @@ static uint64_t now_ns(const WmWasiHost* host, uint32_t clock)
     return host->now_ns ? host->now_ns(host->context, clock) : 0;
 }
 
-static WmResult clock_res_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int clock_res_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     uint64_t resolution = c.host->resolution_ns ? c.host->resolution_ns : 1000000u;
@@ -106,7 +104,7 @@ static WmResult clock_res_get(WmRuntime* runtime, void* user, uint32_t* slots, W
     RETURN(put(&c, arg32(slots, 1), &resolution, sizeof(resolution)));
 }
 
-static WmResult clock_time_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int clock_time_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     uint32_t clock = arg32(slots, 0);
@@ -117,17 +115,17 @@ static WmResult clock_time_get(WmRuntime* runtime, void* user, uint32_t* slots, 
     RETURN(put(&c, arg32(slots, 3), &time_ns, sizeof(time_ns)));
 }
 
-static WmResult sched_yield(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int sched_yield(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)memory;
     slots[0] = E_SUCCESS;
     if (host_of(user)->yield)
         host_of(user)->yield(host_of(user)->context, runtime);
-    return NULL;
+    return 0;
 }
 
 /* fd_write: the standard streams to the host; every buffer is checked first, so a bad one writes nothing. */
-static WmResult fd_write(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int fd_write(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     uint32_t fd = arg32(slots, 0), iovs = arg32(slots, 1), count = arg32(slots, 2), written = arg32(slots, 3);
@@ -175,7 +173,7 @@ static WmResult fd_write(WmRuntime* runtime, void* user, uint32_t* slots, WmMemo
 }
 
 /* poll_oneoff: file subscriptions are ready at once; otherwise the program sleeps until the earliest clock. */
-static WmResult poll_oneoff(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int poll_oneoff(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     uint32_t in = arg32(slots, 0), out = arg32(slots, 1), count = arg32(slots, 2), events = arg32(slots, 3);
@@ -228,7 +226,7 @@ static WmResult poll_oneoff(WmRuntime* runtime, void* user, uint32_t* slots, WmM
         slots[0] = E_SUCCESS;
         if (wait_ms > 0 && c.host->sleep_ms)
             c.host->sleep_ms(c.host->context, runtime, wait_ms > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)wait_ms);
-        return NULL;
+        return 0;
     }
     (void)put(&c, events, &written, sizeof(written));
     RETURN(E_SUCCESS);
@@ -240,7 +238,7 @@ static uint32_t args_of(const WmWasiHost* host, WmRuntime* runtime, const char* 
     return host->args ? host->args(host->context, runtime, argv) : 0;
 }
 
-static WmResult args_sizes_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int args_sizes_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     const char* const* argv;
@@ -254,7 +252,7 @@ static WmResult args_sizes_get(WmRuntime* runtime, void* user, uint32_t* slots, 
     RETURN(E_SUCCESS);
 }
 
-static WmResult args_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int args_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     const char* const* argv;
@@ -272,7 +270,7 @@ static WmResult args_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemo
 }
 
 /* No environment variables. */
-static WmResult environ_sizes_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int environ_sizes_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     uint32_t zero = 0;
@@ -283,19 +281,19 @@ static WmResult environ_sizes_get(WmRuntime* runtime, void* user, uint32_t* slot
     RETURN(E_SUCCESS);
 }
 
-static WmResult environ_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int environ_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)runtime, (void)user, (void)memory;
     RETURN(E_SUCCESS);
 }
 
-static WmResult proc_exit(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int proc_exit(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)memory;
-    return host_of(user)->exit ? host_of(user)->exit(host_of(user)->context, runtime, arg32(slots, 0)) : g_exit;
+    return host_of(user)->exit ? host_of(user)->exit(host_of(user)->context, runtime, arg32(slots, 0)) : wm_fail(WM_ETRAPPED, WM_REASON_EXIT);
 }
 
-static WmResult random_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int random_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     static uint32_t state = 0x2545F491u;
     CALL();
@@ -323,7 +321,7 @@ static WmResult random_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMe
 }
 
 /* The standard streams are character devices; nothing else is open here. */
-static WmResult fd_fdstat_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int fd_fdstat_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     uint8_t stat[24];
@@ -337,26 +335,26 @@ static WmResult fd_fdstat_get(WmRuntime* runtime, void* user, uint32_t* slots, W
     RETURN(E_SUCCESS);
 }
 
-static WmResult fd_close(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int fd_close(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)runtime, (void)user, (void)memory;
     RETURN(arg32(slots, 0) <= 2u ? E_SUCCESS : E_BADF);
 }
 
-static WmResult fd_seek(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int fd_seek(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)runtime, (void)user, (void)memory;
     RETURN(E_SPIPE);
 }
 
-static WmResult badf(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int badf(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)runtime, (void)user, (void)memory;
     RETURN(E_BADF);
 }
 
 /* Standard input has nothing to read. */
-static WmResult fd_read(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int fd_read(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     CALL();
     uint32_t zero = 0;
@@ -415,7 +413,7 @@ static uint8_t type_of(char letter)
 }
 
 /* The function for a signature ("i(iI)", v: no result) and a key (host and call, or a type), made once. */
-static WmResult made(const void* key, const char* signature, WmHostFunction function, void* user, WmFunc** out)
+static int made(const void* key, const char* signature, WmHostFunction function, void* user, WmFunc** out)
 {
     uint8_t params[16], result = 0;
     uint32_t param_count = 0, result_count = 0;
@@ -425,7 +423,7 @@ static WmResult made(const void* key, const char* signature, WmHostFunction func
         if (m->key == key && !strcmp(m->signature, signature))
         {
             *out = m->func;
-            return NULL;
+            return 0;
         }
     if (*at != 'v')
     {
@@ -435,40 +433,40 @@ static WmResult made(const void* key, const char* signature, WmHostFunction func
     for (at += 2; *at && *at != ')' && param_count < 16; ++at)
         params[param_count++] = type_of(*at);
     if (!(m = (Made*)calloc(1, sizeof(Made))))
-        return "exhaustion: out of memory";
+        return wm_fail(WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
     if (!(m->func = wm_host_function_new(params, param_count, &result, result_count, function, user)))
     {
         free(m);
-        return "exhaustion: out of memory";
+        return wm_fail(WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
     }
     m->key = key;
     strncpy(m->signature, signature, sizeof(m->signature) - 1);
     m->next = g_made;
     g_made = m;
     *out = m->func;
-    return NULL;
+    return 0;
 }
 
-WmResult wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length, const char* name,
+int wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length, const char* name,
                          uint32_t name_length, WmFunc** out)
 {
     *out = NULL;
     if (!is_wasi(module, module_length))
-        return NULL;
+        return 0;
     for (uint32_t i = 0; i < sizeof(g_calls) / sizeof(g_calls[0]); ++i)
         if (strlen(g_calls[i].name) == name_length && !memcmp(name, g_calls[i].name, name_length))
             return made((const char*)host + i, g_calls[i].signature, g_calls[i].function, (void*)(uintptr_t)host, out);
-    return NULL;
+    return 0;
 }
 
-static WmResult absent(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int absent(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)runtime, (void)memory;
     slots[0] = user ? E_NOSYS : 0;
-    return NULL;
+    return 0;
 }
 
-WmResult wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t module_length,
+int wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t module_length,
                                 const char* name, WmFunc** out)
 {
     static const char letters[] = {'i', 'I', 'f', 'F'};
@@ -480,12 +478,12 @@ WmResult wm_wasi_resolve_absent(const WmModule* program, const char* module, uin
     if (!program || !is_wasi(module, module_length) ||
         !wm_module_import_type(program, name, &params, &param_count, &results, &result_count) ||
         param_count + 4u > sizeof(signature) || result_count > 1)
-        return NULL;
+        return 0;
     for (uint32_t i = 0; i < param_count + result_count; ++i)
     {
         uint8_t type = i < result_count ? results[i] : params[i - result_count];
         if (type != WM_I32 && type != WM_I64 && type != WM_F32 && type != WM_F64)
-            return NULL;
+            return 0;
     }
     signature[length++] = result_count ? letters[WM_I32 - results[0]] : 'v';
     signature[length++] = '(';

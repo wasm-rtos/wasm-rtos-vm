@@ -2,6 +2,34 @@
 
 # include/wm.h
 WM_COUNT
+WM_EABORTED
+WM_EBADH
+WM_EBADPROGRAM
+WM_EBUS
+WM_EBUSY
+WM_EDEAD
+WM_EEMPTY
+WM_EFAULT
+WM_EFULL
+WM_EINPROGRESS
+WM_EINUSE
+WM_EINVAL
+WM_EIO
+WM_EISDIR
+WM_EKILLED
+WM_ELIMIT
+WM_EMISMATCH
+WM_ENACK
+WM_ENOMEM
+WM_ENOTDIR
+WM_ENOTFOUND
+WM_ENOTOWNER
+WM_EROFS
+WM_ETIMEOUT
+WM_ETOOLONG
+WM_ETRAPPED
+WM_EUNLINKABLE
+WM_EUNSUPPORTED
 WM_EXTERNREF
 WM_EXTERN_FUNC
 WM_EXTERN_GLOBAL
@@ -12,6 +40,13 @@ WM_F64
 WM_FUNCREF
 WM_I32
 WM_I64
+WM_REASON
+WM_REASON_COUNT
+WM_REASON_NONE
+WM_STOP_FUEL
+WM_STOP_MEMORY
+WM_STOP_PAGE
+WM_STOP_YIELD
 WM_STORE_BYTES
 WmAllocator
 WmAllocatorPart
@@ -33,8 +68,8 @@ WmPart
 WmPartKind
 WmPartList
 WmProfile
+WmReasonTexts
 WmResolver
-WmResult
 WmRuntime
 WmSnapshotRead
 WmSnapshotWrite
@@ -54,6 +89,7 @@ wm_code_cache_trim
 wm_code_image_map
 wm_code_image_write
 wm_disable_fuel
+wm_fail
 wm_frame_get
 wm_frame_put
 wm_frame_size
@@ -82,6 +118,7 @@ wm_instance_new_with_memory
 wm_instance_start
 wm_is_fuel_enabled
 wm_is_suspended
+wm_last_reason
 wm_memory_block_frames
 wm_memory_block_in
 wm_memory_block_out
@@ -123,6 +160,7 @@ wm_part_detach
 wm_part_failed
 wm_parts_attach
 wm_parts_detach_all
+wm_reason_text
 wm_resume
 wm_runtime_free
 wm_runtime_new
@@ -154,7 +192,6 @@ wm_type_slots
 wm_yield
 
 # include/wm_wasi.h
-WmResult
 WmWasiHost
 uint32_t
 uint64_t

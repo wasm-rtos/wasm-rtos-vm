@@ -16,9 +16,6 @@
 
 #if WM_PREDECODE
 
-const char wm_code_stop[] = "code miss";
-const char wm_code_alone[] = "code in place";
-const char wm_code_back[] = "code back in place";
 
 static WmModule* g_modules;
 static size_t g_bytes;
@@ -798,13 +795,13 @@ static void from_image(WmModule* m, WmCode* code)
  * side: its side table entries, NULL to make them again. Not counted in
  * the cache yet. With a code image they are copied from it, or read there.
  */
-WmResult wm_code_make(WmModule* m, WmCode* code, const WmSide* side)
+int wm_code_make(WmModule* m, WmCode* code, const WmSide* side)
 {
-    WmResult result;
+    int result;
     if (m->image && !side)
     {
         from_image(m, code);
-        return NULL;
+        return 0;
     }
     pin_stacks(1);
     ++code->pinned;
@@ -814,7 +811,7 @@ WmResult wm_code_make(WmModule* m, WmCode* code, const WmSide* side)
         if (side || !(result = wm_code_side(m, (uint32_t)(code - m->codes), &made)))
             result = wm_predecode(m, code, side ? side : made);
         wm_free(made);
-    } while (result && !strncmp(result, "exhaustion", 10) && make_room());
+    } while (result == -WM_ENOMEM && make_room());
     --code->pinned;
     pin_stacks(0);
     if (!result)
@@ -822,13 +819,13 @@ WmResult wm_code_make(WmModule* m, WmCode* code, const WmSide* side)
     return result;
 }
 
-WmResult wm_code_load(WmModule* m, WmCode* code)
+int wm_code_load(WmModule* m, WmCode* code)
 {
-    WmResult result;
+    int result;
     if (code->records)
-        return NULL;
+        return 0;
     if (!WM_RUNS_FAST(m))
-        return WM_ERR_TRAP("trap: a call into code that is not predecoded");
+        return WM_FAIL(CALL_NOT_PREDECODED);
     /*
      * One not checked at load (wm_fast_predecode) keeps its entries, and runs
      * in place when its records cannot be made; refused at a call too, it
@@ -845,7 +842,7 @@ WmResult wm_code_load(WmModule* m, WmCode* code)
     }
     code->used = 1;
     if (code->mapped)
-        return NULL;
+        return 0;
     g_bytes += (size_t)code->record_cells * sizeof(WmCell);
     if (g_limit && g_bytes > g_limit)
     {
@@ -856,7 +853,7 @@ WmResult wm_code_load(WmModule* m, WmCode* code)
         --code->pinned;
         pin_stacks(0);
     }
-    return NULL;
+    return 0;
 }
 
 /*

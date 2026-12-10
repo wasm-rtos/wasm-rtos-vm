@@ -23,14 +23,14 @@ static uint8_t* load(const char* path, uint32_t* size)
 }
 
 /* The program's memory, for the library; counts when it is asked for. */
-static WmResult resolve(void* context, const char* module, uint32_t module_length, const char* name,
+static int resolve(void* context, const char* module, uint32_t module_length, const char* name,
                         uint32_t name_length, uint8_t kind, WmExtern* out)
 {
     (void)context, (void)module, (void)module_length, (void)name, (void)name_length;
     ++g_asked;
     out->kind = kind;
     out->as.memory = g_memory;
-    return NULL;
+    return 0;
 }
 
 static uint32_t call(WmRuntime* rt, WmInstance* inst, const char* name)
@@ -78,7 +78,7 @@ int main(void)
     check(call(rt, l, "bump") == 'O' && call(rt, p, "first") == 'p',
           "nothing written over: the library's data goes on from N, the program's is there");
     check(wm_store_memory(test_store(), 1) == NULL, "still one memory in the store");
-    check(wm_instance_new_with_memory(&b, test_store(), big, kept, resolve, NULL) != NULL && g_asked == 0,
+    check(wm_instance_new_with_memory(&b, test_store(), big, kept, resolve, NULL) != 0 && g_asked == 0,
           "a library whose import wants more pages than the kept memory has is refused");
     wm_instance_free(b);
 

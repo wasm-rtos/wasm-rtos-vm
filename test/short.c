@@ -61,7 +61,7 @@ static int room(void* context, int again)
     return 0;
 }
 
-static WmResult store(void* context, uint32_t* slot, const uint8_t* frame)
+static int store(void* context, uint32_t* slot, const uint8_t* frame)
 {
     uint32_t i = 0;
     (void)context;
@@ -70,18 +70,18 @@ static WmResult store(void* context, uint32_t* slot, const uint8_t* frame)
         while (i < 256u && g_slots[i])
             ++i;
         if (i == 256u || !(g_slots[i] = (uint8_t*)malloc(wm_frame_size())))
-            return "exhaustion: storage full";
+            return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
         *slot = i;
     }
     memcpy(g_slots[*slot], frame, wm_frame_size());
-    return NULL;
+    return 0;
 }
 
-static WmResult load(void* context, uint32_t slot, uint8_t* frame)
+static int load(void* context, uint32_t slot, uint8_t* frame)
 {
     (void)context;
     memcpy(frame, g_slots[slot], wm_frame_size());
-    return NULL;
+    return 0;
 }
 
 static void drop(void* context, uint32_t slot)
@@ -122,7 +122,7 @@ int main(int argc, char** argv)
         WmInstance* inst = NULL;
         uint32_t args[1] = {4}, whole = 0, result = 0, whole_fuel, fuel = 0, waits = 0;
         const WmCell* records = NULL;
-        WmResult r;
+        int r;
         char what[160];
         if (!size || wm_module_load(&module, store, bytes, size) || wm_instance_new(&inst, store, module, rt, NULL, NULL))
         {
@@ -156,25 +156,25 @@ int main(int argc, char** argv)
         g_limit = g_used;
         g_no_room = 1;
         wm_set_fuel(rt, FUEL);
-        r = r == wm_fuel_exhausted ? wm_resume(rt, &result) : r;
+        r = r == WM_STOP_FUEL ? wm_resume(rt, &result) : r;
         snprintf(what, sizeof(what), "%s, short of heap for a frame, the call waits where it stood", how);
-        check(r == wm_memory_wait && wm_is_suspended(rt), what);
+        check(r == WM_STOP_MEMORY && wm_is_suspended(rt), what);
         if (records_kept)
             check(records && export_func(inst, "sum")->code->records == records,
                   "the function it runs keeps its records while the heap gave up code");
         /* Resumed while still short: it waits again, and nothing else happens. */
-        while (r == wm_memory_wait && waits < 3u)
+        while (r == WM_STOP_MEMORY && waits < 3u)
         {
             r = wm_resume(rt, &result);
             ++waits;
         }
         snprintf(what, sizeof(what), "%s, resumed while still short, it waits again", how);
-        check(r == wm_memory_wait && wm_is_suspended(rt), what);
+        check(r == WM_STOP_MEMORY && wm_is_suspended(rt), what);
 
         /* Room again: it goes on, as if it had never stopped. */
         g_limit = (size_t)-1;
         g_no_room = 0;
-        while (r == wm_memory_wait)
+        while (r == WM_STOP_MEMORY)
             r = wm_resume(rt, &result);
         fuel += FUEL - wm_get_fuel(rt);
         snprintf(what, sizeof(what), "%s, with room it ends: sum %u (%u), fuel %u (%u)", how, result, whole, fuel, whole_fuel);
@@ -192,11 +192,11 @@ int main(int argc, char** argv)
         if (!wm_module_predecoded(module))
         {
             snprintf(what, sizeof(what), "%s, short of heap for its code at the start, the call waits (%s)", how,
-                     r ? r : "ended");
-            check(r == wm_memory_wait && wm_is_suspended(rt), what);
+                     r ? why(r) : "ended");
+            check(r == WM_STOP_MEMORY && wm_is_suspended(rt), what);
         }
         g_limit = (size_t)-1;
-        while (r == wm_memory_wait)
+        while (r == WM_STOP_MEMORY)
             r = wm_resume(rt, &result);
         fuel = FUEL - wm_get_fuel(rt);
         snprintf(what, sizeof(what), "%s, with room it runs from its start: sum %u (%u), fuel %u (%u)", how, result,

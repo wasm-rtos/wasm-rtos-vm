@@ -31,17 +31,17 @@
 #define WAIT_OR_TRAP(E)                                                                                        \
     do                                                                                                         \
     {                                                                                                          \
-        if (WM_UNLIKELY(!strncmp((E), "exhaustion", 10)))                                                     \
+        if (WM_UNLIKELY((E) == -WM_ENOMEM))                                                                    \
         {                                                                                                      \
             pc = access_start(pc);                                                                             \
             ++fuel;                                                                                            \
-            stop = wm_memory_wait;                                                                             \
+            stop = WM_STOP_MEMORY;                                                                             \
             goto suspend;                                                                                      \
         }                                                                                                      \
         TRAP(E);                                                                                               \
     } while (0)
 
-WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst, int resume)
+WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst, int resume)
 {
 #if WM_PROFILE
     profile_start();
@@ -59,7 +59,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
     WmPlace near;
     near.offset = UINT32_MAX;
     WmTail* tail = NULL;
-    WmResult result = NULL;
+    int result = 0;
     if (WM_RUNS_FAST((resume ? rt->saved.inst : start_inst)->module))
     {
         /*
@@ -87,16 +87,16 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
             mixed = 1;
             goto in_place;
         }
-        /* Back after waiting for memory at a callee's start (wm_memory_wait): room for it again, then its code. */
+        /* Back after waiting for memory at a callee's start (WM_STOP_MEMORY): room for it again, then its code. */
         if (resume && !rt->saved.pc && !rt->saved.inplace)
-            result = wm_stack_stop;
+            result = WM_STOP_STACK_SHORT;
         else
         {
-            result = resume ? NULL : code_or_alone(rt, start_code, start_inst);
-            if (result == wm_code_alone)
+            result = resume ? 0 : code_or_alone(rt, start_code, start_inst);
+            if (result == WM_STOP_CODE_ALONE)
                 goto in_place;
             if (result)
-                return rt->nesting == 1u && !strncmp(result, "exhaustion", 10)
+                return rt->nesting == 1u && result == -WM_ENOMEM
                            ? wait_at_start(rt, start_code, start_inst)
                            : result;
             result = wm_fast_ops->run(rt, start_code, start_inst, resume);
@@ -105,33 +105,33 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
         for (;;)
         {
             /* A call the register loop stopped for room (decision 27): grown, it starts as a call of code it lacked. */
-            if (result == wm_stack_stop && !(result = grow_for_call(rt)))
-                result = wm_code_stop;
+            if (result == WM_STOP_STACK_SHORT && !(result = grow_for_call(rt)))
+                result = WM_STOP_CODE_MISS;
 #if WM_HAS_MMU
-            if (result == wm_page_stop)
+            if (result == WM_STOP_PAGE_FAULT)
             {
                 if ((result = wm_fast_ops->page_fault(rt)))
                 {
                     /* Waiting for a frame, or for heap to make it in: still suspended at the access, which runs again. */
-                    if (!strncmp(result, "exhaustion", 10))
-                        return wm_memory_wait;
-                    if (result != wm_page_wait)
+                    if (result == -WM_ENOMEM)
+                        return WM_STOP_MEMORY;
+                    if (result != WM_STOP_PAGE)
                         rt->suspended = 0;
                     return result;
                 }
             }
             else
 #endif
-            if (result == wm_code_back)
+            if (result == WM_STOP_CODE_BACK)
             {
                 /* A function of the register loop returned to a caller running in place by itself. */
                 mixed = 0;
                 resume = 1;
                 goto in_place;
             }
-            else if (result == wm_code_stop)
+            else if (result == WM_STOP_CODE_MISS)
             {
-                if ((result = code_or_alone(rt, rt->saved.code, rt->saved.inst)) == wm_code_alone)
+                if ((result = code_or_alone(rt, rt->saved.code, rt->saved.inst)) == WM_STOP_CODE_ALONE)
                 {
                     /* Its frame is made, locals zeroed: it runs in place by itself, from its start. */
                     rt->saved.pc = rt->saved.code->body;
@@ -142,8 +142,8 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
                     goto in_place;
                 }
                 /* No heap for its code: it stays at the callee's start, and tries again when resumed. */
-                if (result && !strncmp(result, "exhaustion", 10))
-                    return wm_memory_wait;
+                if (result == -WM_ENOMEM)
+                    return WM_STOP_MEMORY;
                 if (result)
                 {
                     rt->suspended = 0;
@@ -156,14 +156,14 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
                 }
                 rt->saved.pc = (const uint8_t*)(const void*)rt->saved.code->records;
             }
-            else if (result == wm_fuel_short)
+            else if (result == WM_STOP_FUEL_SHORT)
             {
                 /* Stopped at a segment's SEG, its frame the stack machine's: the loop in place counts what fuel is left. */
                 WmModule* m = rt->saved.inst->module;
                 WmCode* c = rt->saved.code;
                 WmPlace e;
                 if (rt->fuel == 0)
-                    return wm_fuel_exhausted;
+                    return WM_STOP_FUEL;
                 if ((result = wm_fast_ops->side(m, c, &tail)))
                 {
                     /*
@@ -171,8 +171,8 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
                      * early, its fuel left; a slice with fuel enough runs the
                      * segment whole and needs none (decision 28).
                      */
-                    if (!strncmp(result, "exhaustion", 10))
-                        return wm_fuel_exhausted;
+                    if (result == -WM_ENOMEM)
+                        return WM_STOP_FUEL;
                     rt->suspended = 0;
                     return result;
                 }
@@ -180,7 +180,7 @@ WM_HOT WmResult wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_
                 if (!wm_fast_ops->place_at_cell(m, c, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records), &e, &near))
                 {
                     rt->suspended = 0;
-                    return wm_snapshot_invalid;
+                    return WM_FAIL(SNAPSHOT_MISMATCH);
                 }
                 rt->saved.pc = m->bytes + e.offset;
                 rt->saved.sp = rt->saved.fp + e.top;
@@ -214,8 +214,8 @@ in_place:;
     /* The function a call goes into: its code, in its instance. */
     WmCode* callee_code;
     WmInstance* callee_inst;
-    WmResult trap = NULL;
-    WmResult stop;
+    int trap = 0;
+    int stop;
     /*
      * Only the outermost call stops for fuel: a host function's own calls run
      * to the end. Without fuel the counter still runs, from its top, so each
@@ -295,7 +295,7 @@ in_place:;
                     if (fuel_on)
                     {
                         fuel = 0;
-                        stop = wm_fuel_exhausted;
+                        stop = WM_STOP_FUEL;
                         goto suspend;
                     }
                     fuel = WM_NONE - 1u;
@@ -321,7 +321,7 @@ in_place:;
             if (fuel_on)
             {
                 fuel = 0;
-                stop = wm_fuel_exhausted;
+                stop = WM_STOP_FUEL;
                 goto suspend;
             }
             fuel = WM_NONE - 1u;
@@ -457,7 +457,7 @@ in_place:;
                 continue;
             }
 #endif
-            TRAP(T_OOB_MEMORY);
+            TRAP_WITH(WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS);
         }
         memcpy(&value, mem + address + offset, 4);
         sp[-1] = value;
@@ -485,7 +485,7 @@ in_place:;
                 continue;
             }
 #endif
-            TRAP(T_OOB_MEMORY);
+            TRAP_WITH(WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS);
         }
         memcpy(mem + address + offset, &sp[-1], 4);
         sp -= 2;
@@ -494,7 +494,7 @@ in_place:;
 #endif
         SWITCH(op)
         {
-            CASE(WM_OP_UNREACHABLE) TRAP(WM_ERR_TRAP("trap: unreachable"));
+            CASE(WM_OP_UNREACHABLE) TRAP_WITH(WM_REASON_UNREACHABLE);
             CASE(WM_OP_NOP) NEXT;
             CASE(WM_OP_BLOCK)
             CASE(WM_OP_LOOP) skip_block_type(&pc); NEXT;
@@ -541,7 +541,7 @@ in_place:;
                 {
                     if (fuel_on)
                         rt->fuel = fuel;
-                    return NULL;
+                    return 0;
                 }
                 frame = &rt->frames[--rt->depth];
 #if WM_PREDECODE
@@ -597,12 +597,12 @@ in_place:;
                 WmTable* table = inst->tables[wm_leb_u32(&pc)];
                 uint32_t index = *--sp;
                 if (index >= table->size)
-                    TRAP(WM_ERR_TRAP("trap: undefined element"));
+                    TRAP_WITH(WM_REASON_UNDEFINED_ELEMENT);
                 callee = (WmFunc*)table->elems[index];
                 if (!callee)
-                    TRAP(WM_ERR_TRAP("trap: uninitialized element"));
+                    TRAP_WITH(WM_REASON_UNINITIALIZED_ELEMENT);
                 if (callee->type != type && !wm_func_has_type(callee, type))
-                    TRAP(WM_ERR_TRAP("trap: indirect call type mismatch"));
+                    TRAP_WITH(WM_REASON_INDIRECT_CALL_TYPE_MISMATCH);
                 goto call;
             }
             CASE(WM_OP_DROP)
@@ -696,7 +696,7 @@ in_place:;
                 }
                 i = *--sp;
                 if (i >= t->size)
-                    TRAP(T_OOB_TABLE);
+                    TRAP_WITH(WM_REASON_OUT_OF_BOUNDS_TABLE_ACCESS);
                 if (op == WM_OP_TABLE_SET)
                     t->elems[i] = r;
                 else
@@ -746,7 +746,7 @@ in_place:;
                 offset = wm_leb_u32(&pc);
                 address = *--sp;
                 if (offset > mem_size || wm_out_of_bounds(address, offset + size, mem_size))
-                    TRAP(T_OOB_MEMORY);
+                    TRAP_WITH(WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS);
                 address += offset;
                 if (op >= WM_OP_I32_STORE)
                 {
@@ -804,7 +804,7 @@ in_place:;
                     /* Its object, made the first time it is a value (decision 33). */
                     WmFunc* f = wm_instance_func(inst, wm_leb_u32(&pc));
                     if (!f)
-                        TRAP(E_MEMORY);
+                        TRAP_WITH(WM_REASON_OUT_OF_MEMORY);
                     put_ref(sp, (uintptr_t)f);
                 }
                 sp += WM_REF_SLOTS;
@@ -835,7 +835,7 @@ in_place:;
                 REFRESH();
                 NEXT;
             }
-            DEFAULT TRAP(WM_ERR_TRAP("trap: illegal opcode"));
+            DEFAULT TRAP_WITH(WM_REASON_ILLEGAL_INSTRUCTION);
         }
         continue;
 
@@ -862,17 +862,17 @@ in_place:;
             uint32_t room = callee->param_slots > callee->result_slots ? callee->param_slots : callee->result_slots;
             /* Within the caller's stack, which counts the call's results: this never traps, and never needs to grow. */
             if (args + room > rt->stack_end)
-                TRAP(WM_ERR_EXHAUSTION("exhaustion: call stack exhausted"));
+                TRAP_WITH(WM_REASON_CALL_STACK_EXHAUSTED);
             rt->sp = args + room;
             /* The host may read the fuel, set it, or set it to 0 to stop the program. */
             if (fuel_on)
                 rt->fuel = fuel;
             TRACE_CLEAR();
-            rt->host_trap = NULL;
+            rt->host_trap = 0;
 #if WM_TRACKS_CALLERS
             rt->caller = code, rt->caller_inst = inst;
 #endif
-            if ((trap = callee->host(rt, callee->user, args, inst->memory)) || (trap = rt->host_trap))
+            if ((trap = callee->host(rt, callee->user, args, inst->memory)) || (trap = wm_host_trapped(rt)))
                 TRAP_AFTER_HOST(trap);
             fuel_on = rt->fuel_on && rt->nesting == 1u;
             fuel = fuel_on ? rt->fuel : WM_NONE;
@@ -881,12 +881,12 @@ in_place:;
             if (rt->yielding && rt->nesting == 1u)
             {
                 rt->yielding = 0;
-                stop = wm_yielded;
+                stop = WM_STOP_YIELD;
                 goto suspend;
             }
         }
         else
-            TRAP(WM_ERR_TRAP("trap: unlinked import"));
+            TRAP_WITH(WM_REASON_UNLINKED_IMPORT);
         continue;
 
     call_code:
@@ -939,7 +939,7 @@ in_place:;
                 else
                 {
                     rt->saved.pc = NULL;
-                    result = wm_code_stop;
+                    result = WM_STOP_CODE_MISS;
                 }
                 goto fast_checked;
             }

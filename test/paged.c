@@ -28,11 +28,11 @@ static uint32_t call1(WmRuntime* rt, WmInstance* inst, const char* name, uint32_
     WmExtern f;
     uint32_t args[3] = {a, b, c};
     uint32_t result = 0xDEADBEEFu;
-    WmResult r;
+    int r;
     if (wm_instance_export(inst, name, (uint32_t)strlen(name), &f))
         return 0xDEADBEEFu;
     if ((r = wm_call(rt, f.as.func, args, &result)))
-        printf("  %s: %s\n", name, r);
+        printf("  %s: %s\n", name, why(r));
     return result;
 }
 
@@ -117,7 +117,7 @@ int main(int argc, char** argv)
         check(!wm_memory_pointer(memory, 65536 + wm_frame_size() - 6u, 20, &p) && p == NULL, "a range across frames has none");
         check(!wm_memory_pointer(memory, 100, 3000, &p) && p != NULL,
               "a range in the frames of the former block has a pointer");
-        check(wm_memory_pointer(memory, 4 * 65536 - 4, 8, &p) != NULL && p == NULL, "a range past the end is an error");
+        check(wm_memory_pointer(memory, 4 * 65536 - 4, 8, &p) != 0 && p == 0, "a range past the end is an error");
         check(!wm_memory_pointer(memory, 4 * 65536, 0, &p), "an empty range at the end is not");
         /* Writing through the pointer and reading back by address agree. */
         if (!wm_memory_pointer(memory, 3 * 65536 + 8, 4, &p) && p)

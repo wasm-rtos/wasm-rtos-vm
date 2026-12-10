@@ -41,7 +41,7 @@ typedef struct WmWasiHost
     /* Random bytes; NULL: a generator of the module's own (not for secrets). */
     void (*random)(void* context, void* out, uint32_t length);
     /* proc_exit: the trap that ends the program with the code. */
-    WmResult (*exit)(void* context, WmRuntime* runtime, uint32_t code);
+    int (*exit)(void* context, WmRuntime* runtime, uint32_t code);
 } WmWasiHost;
 
 /*
@@ -49,7 +49,7 @@ typedef struct WmWasiHost
  * user (kept until wm_wasi_free): *out NULL when this module does not
  * answer it (another module, or a file call).
  */
-WmResult wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length, const char* name,
+int wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length, const char* name,
                          uint32_t name_length, WmFunc** out);
 /*
  * A WASI call nothing answered: a function of the type program declares for
@@ -57,7 +57,7 @@ WmResult wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t mo
  * resolver was given (wm_module_import_type). *out NULL for any other
  * module, or a type it cannot make.
  */
-WmResult wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t module_length,
+int wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t module_length,
                                 const char* name, WmFunc** out);
 /* The functions both made, given back. */
 void wm_wasi_free(void);

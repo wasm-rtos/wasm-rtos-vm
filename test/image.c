@@ -21,10 +21,10 @@ static WmFunc* g_back;
 static int g_code_refused;
 
 /* square(n), called back in, with every record that can go gone first. */
-static WmResult host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     uint32_t result = 0;
-    WmResult r;
+    int r;
     (void)user, (void)memory;
     wm_code_cache_trim(0);
     r = wm_call(rt, export_func(g_inst, "square"), slots, &result);
@@ -53,12 +53,12 @@ static void images_freed(void* context, WmModule* module)
     g_freed += module == g_told;
 }
 
-static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
+static int resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
 {
     (void)c, (void)mo, (void)ml, (void)name, (void)nl, (void)k;
     out->kind = WM_EXTERN_FUNC;
     out->as.func = g_back;
-    return NULL;
+    return 0;
 }
 
 /* The code cache's memory, none while g_code_refused. */
@@ -72,34 +72,34 @@ static void* code_allocator(void* ptr, size_t size)
     return g_code_refused ? NULL : realloc(ptr, size);
 }
 
-static WmResult put_code(void* context, const void* data, uint32_t size)
+static int put_code(void* context, const void* data, uint32_t size)
 {
     (void)context;
     if (g_code_size + size > sizeof(g_code))
-        return "exhaustion: image too large";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* image too large */;
     memcpy((uint8_t*)g_code + g_code_size, data, size);
     g_code_size += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult put(void* context, const void* data, uint32_t size)
+static int put(void* context, const void* data, uint32_t size)
 {
     (void)context;
     if (g_length + size > sizeof(g_snapshot))
-        return "exhaustion: snapshot too large";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* snapshot too large */;
     memcpy(g_snapshot + g_length, data, size);
     g_length += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult get(void* context, void* data, uint32_t size)
+static int get(void* context, void* data, uint32_t size)
 {
     (void)context;
     if (g_at + size > g_length)
-        return "malformed: snapshot too short";
+        return wm_fail(WM_EBADPROGRAM, WM_REASON_NONE) /* snapshot too short */;
     memcpy(data, g_snapshot + g_at, size);
     g_at += size;
-    return NULL;
+    return 0;
 }
 
 static uint32_t crc32(const void* data, uint32_t n)
@@ -116,14 +116,14 @@ static uint32_t crc32(const void* data, uint32_t n)
 }
 
 /* Whether a fresh module of bytes maps image (size bytes at offset bytes into a copy). */
-static WmResult map_copy(const uint8_t* bytes, uint32_t size, const uint32_t* image, uint32_t image_size,
+static int map_copy(const uint8_t* bytes, uint32_t size, const uint32_t* image, uint32_t image_size,
                          uint32_t offset)
 {
     static uint32_t copy[(1 << 12) + 1];
     WmModule* module;
-    WmResult r;
+    int r;
     if (wm_module_load(&module, NULL, bytes, size))
-        return "test: cannot load";
+        return wm_fail(WM_EIO, WM_REASON_NONE); /* cannot load */
     memcpy((uint8_t*)copy + offset, image, image_size);
     r = wm_code_image_map(module, (const uint8_t*)copy + offset, image_size);
     wm_module_free(module);
@@ -131,7 +131,7 @@ static WmResult map_copy(const uint8_t* bytes, uint32_t size, const uint32_t* im
 }
 
 /* The image with word at changed by delta, its CRC made again to match unless keep_crc. */
-static WmResult map_changed(const uint8_t* bytes, uint32_t size, uint32_t at, uint32_t delta, int keep_crc)
+static int map_changed(const uint8_t* bytes, uint32_t size, uint32_t at, uint32_t delta, int keep_crc)
 {
     static uint32_t changed[1 << 12];
     uint32_t words = g_code_size / 4u;
@@ -143,12 +143,12 @@ static WmResult map_changed(const uint8_t* bytes, uint32_t size, uint32_t at, ui
 }
 
 /* f(arg) in slices of fuel, each slice resumed from a snapshot in the instance next. */
-static WmResult run_sliced(WmRuntime** rt, WmFunc* f, uint32_t arg, WmInstance* next, uint32_t* result)
+static int run_sliced(WmRuntime** rt, WmFunc* f, uint32_t arg, WmInstance* next, uint32_t* result)
 {
-    WmResult r;
+    int r;
     wm_set_fuel(*rt, 37);
     r = wm_call(*rt, f, &arg, result);
-    while (r == wm_fuel_exhausted)
+    while (r == WM_STOP_FUEL)
     {
         g_length = g_at = 0;
         if ((r = wm_snapshot_write(*rt, g_inst, put, NULL)))
@@ -178,7 +178,7 @@ int main(int argc, char** argv)
     WmInstance* in_place = NULL;
     WmRuntime* rt = wm_runtime_new(test_store(), 64u * 1024u, 100u);
     uint32_t result = 0, arg, words;
-    WmResult r;
+    int r;
     if (f)
         fclose(f);
     if (g)
@@ -193,7 +193,7 @@ int main(int argc, char** argv)
     if (r && wm_module_predecoded(module))
     {
         /* As with UBSan, which makes the interpreter too large: nothing to test. */
-        printf("SKIP the module runs in place: %s\n", wm_module_predecoded(module));
+        printf("SKIP the module runs in place: %s\n", why(wm_module_predecoded(module)));
         wm_module_free(module);
         wm_runtime_free(rt);
         wm_host_function_free(g_back);
@@ -203,16 +203,16 @@ int main(int argc, char** argv)
     words = g_code_size / 4u;
 
     check(!map_copy(bytes, size, g_code, g_code_size, 0), "the image maps into another module of the same bytes");
-    check(map_copy(bytes, size, g_code, g_code_size, 1) == wm_code_image_invalid, "misaligned: refused");
-    check(map_copy(bytes, size, g_code, g_code_size - 4u, 0) == wm_code_image_invalid, "cut: refused");
-    check(map_copy(other, other_size, g_code, g_code_size, 0) == wm_code_image_invalid, "another module: refused");
-    check(map_changed(bytes, size, words - 6u, 1, 0) == wm_code_image_invalid, "another build's tag: refused");
-    check(map_changed(bytes, size, 0, 1, 1) == wm_code_image_invalid, "a record changed: refused by the CRC");
+    check(map_copy(bytes, size, g_code, g_code_size, 1) == -WM_EMISMATCH, "misaligned: refused");
+    check(map_copy(bytes, size, g_code, g_code_size - 4u, 0) == -WM_EMISMATCH, "cut: refused");
+    check(map_copy(other, other_size, g_code, g_code_size, 0) == -WM_EMISMATCH, "another module: refused");
+    check(map_changed(bytes, size, words - 6u, 1, 0) == -WM_EMISMATCH, "another build's tag: refused");
+    check(map_changed(bytes, size, 0, 1, 1) == -WM_EMISMATCH, "a record changed: refused by the CRC");
 #if !defined(WM_HAS_VALIDATION) || WM_HAS_VALIDATION
     /* Every word but the CRC itself, which is made again. Without validation an image with a good CRC is trusted. */
     for (uint32_t at = 0; at + 1u < words; ++at)
-        if (map_changed(bytes, size, at, 0x10000u, 0) != wm_code_image_invalid ||
-            map_changed(bytes, size, at, 1, 0) != wm_code_image_invalid)
+        if (map_changed(bytes, size, at, 0x10000u, 0) != -WM_EMISMATCH ||
+            map_changed(bytes, size, at, 1, 0) != -WM_EMISMATCH)
         {
             snprintf(what, sizeof(what), "word %u changed, the CRC made again: refused", at);
             check(0, what);
@@ -220,7 +220,7 @@ int main(int argc, char** argv)
 #endif
 
     check(!wm_code_image_map(module, g_code, g_code_size), "the image maps before the first instance");
-    check(wm_code_image_map(module, g_code, g_code_size) != NULL, "and only once");
+    check(wm_code_image_map(module, g_code, g_code_size) != 0, "and only once");
     check(!wm_instance_new(&g_inst, test_store(), module, rt, resolve, NULL), "instantiate");
     check(!wm_module_load(&plain, NULL, bytes, size) && !wm_instance_new(&in_place, test_store(), plain, rt, resolve, NULL),
           "a second instance, without the image");
@@ -256,7 +256,7 @@ int main(int argc, char** argv)
         r = wm_call(rt, export_func(g_inst, "outer"), &arg, &result);
         g_code_refused = 0;
         g_length = g_at = 0;
-        if (r == wm_fuel_exhausted && !(r = wm_snapshot_write(rt, g_inst, put, NULL)))
+        if (r == WM_STOP_FUEL && !(r = wm_snapshot_write(rt, g_inst, put, NULL)))
         {
             wm_runtime_free(rt);
             rt = wm_runtime_new(test_store(), 64u * 1024u, 100u);
@@ -280,7 +280,7 @@ int main(int argc, char** argv)
         wm_set_code_images(&images);
         check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == 1 && g_told == module && g_told_size == size,
               "told of a module loaded, with its bytes");
-        check(wm_code_image_map(module, g_code, g_code_size) != NULL, "where its image was mapped");
+        check(wm_code_image_map(module, g_code, g_code_size) != 0, "where its image was mapped");
         check(!wm_instance_new(&g_inst, test_store(), module, rt, resolve, NULL) && wm_code_cache_bytes() == 0, "an instance of it");
         arg = 15;
         check(!wm_call(rt, export_func(g_inst, "fib"), &arg, &result) && result == 610, "runs from the image: fib(15) = 610");

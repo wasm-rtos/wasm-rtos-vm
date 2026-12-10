@@ -130,7 +130,7 @@ int main(void)
         return 1;
     if (wm_module_predecoded(module))
     {
-        printf("SKIP the module runs in place: %s\n", wm_module_predecoded(module));
+        printf("SKIP the module runs in place: %s\n", why(wm_module_predecoded(module)));
         return 0;
     }
 

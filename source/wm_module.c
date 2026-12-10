@@ -15,28 +15,36 @@
 /* Locals beyond this make a module too big for this interpreter. */
 #define MAX_LOCALS 50000u
 
-#define E_EOF WM_ERR_MALFORMED("malformed: unexpected end")
-#define E_LONG WM_ERR_MALFORMED("malformed: integer representation too long")
-#define E_LARGE WM_ERR_MALFORMED("malformed: integer too large")
-#define E_MISMATCH WM_ERR_INVALID("invalid: type mismatch")
-#define E_FLOAT WM_ERR_UNSUPPORTED("unsupported: floating point (built without WM_HAS_FLOAT)")
-#define E_I64 WM_ERR_UNSUPPORTED("unsupported: i64 (built without WM_HAS_I64)")
-#define E_REFS WM_ERR_UNSUPPORTED("unsupported: reference types and table instructions (built without WM_HAS_REF_TYPES)")
-#define E_UNKNOWN_FUNC WM_ERR_INVALID("invalid: unknown function")
-#define E_UNKNOWN_TYPE WM_ERR_INVALID("invalid: unknown type")
-#define E_UNKNOWN_TABLE WM_ERR_INVALID("invalid: unknown table")
-#define E_UNKNOWN_MEMORY WM_ERR_INVALID("invalid: unknown memory")
-#define E_UNKNOWN_GLOBAL WM_ERR_INVALID("invalid: unknown global")
-#define E_MEMORY_SIZE WM_ERR_INVALID("invalid: memory size must be at most 65536 pages (4GiB)")
+#define E_EOF WM_REASON_UNEXPECTED_END
+#define E_LONG WM_REASON_INTEGER_TOO_LONG
+#define E_LARGE WM_REASON_INTEGER_TOO_LARGE
+#define E_MISMATCH WM_REASON_TYPE_MISMATCH
+#define E_FLOAT WM_REASON_NO_FLOAT
+#define E_I64 WM_REASON_NO_I64
+#define E_REFS WM_REASON_NO_REF_TYPES
+#define E_UNKNOWN_FUNC WM_REASON_UNKNOWN_FUNCTION
+#define E_UNKNOWN_TYPE WM_REASON_UNKNOWN_TYPE
+#define E_UNKNOWN_TABLE WM_REASON_UNKNOWN_TABLE
+#define E_UNKNOWN_MEMORY WM_REASON_UNKNOWN_MEMORY
+#define E_UNKNOWN_GLOBAL WM_REASON_UNKNOWN_GLOBAL
+#define E_MEMORY_SIZE WM_REASON_MEMORY_SIZE_TOO_LARGE
 
 typedef struct Reader
 {
     const uint8_t* p;
     const uint8_t* end;
-    WmResult error;
+    int error;
 } Reader;
 
-static void fail(Reader* r, WmResult error)
+/* The first failure of a read: its reason kept (wm_fail_with) only then, so code and reason agree. */
+static void fail(Reader* r, uint32_t reason)
+{
+    if (!r->error && reason)
+        r->error = wm_fail_with(reason);
+}
+
+/* The first failure of a read, made elsewhere already (a part read on its own, a build's limit). */
+static void fail_as(Reader* r, int error)
 {
     if (!r->error)
         r->error = error;
@@ -157,7 +165,7 @@ static const uint8_t* read_name(Reader* r, uint32_t* length)
     if (r->error)
         *length = 0;
     if (WM_HAS_VALIDATION && !r->error && !valid_utf8(name, *length))
-        REJECT(r, WM_ERR_MALFORMED("malformed: malformed UTF-8 encoding"));
+        REJECT(r, WM_REASON_UTF8_ENCODING);
     return name;
 }
 
@@ -166,8 +174,8 @@ static int is_float(uint8_t t) { return t == WM_F32 || t == WM_F64; }
 
 static int is_value_type(uint8_t t) { return (t >= WM_F64 && t <= WM_I32) || is_ref(t); }
 
-/* Why a value type cannot be used in this build, or NULL. */
-static WmResult unsupported(uint8_t t)
+/* Why a value type cannot be used in this build (a reason), or 0. */
+static uint32_t unsupported(uint8_t t)
 {
     if (!WM_HAS_FLOAT && is_float(t))
         return E_FLOAT;
@@ -175,7 +183,7 @@ static WmResult unsupported(uint8_t t)
         return E_I64;
     if (!WM_HAS_REF_TYPES && is_ref(t))
         return E_REFS;
-    return NULL;
+    return 0;
 }
 
 uint32_t wm_type_slots(uint8_t type)
@@ -230,7 +238,7 @@ int wm_func_has_type(const WmFunc* f, const WmType* t)
 static uint8_t check_value_type(Reader* r, uint8_t t)
 {
     if (!is_value_type(t))
-        REJECT(r, WM_ERR_MALFORMED("malformed: malformed value type"));
+        REJECT(r, WM_REASON_VALUE_TYPE);
     else
         fail(r, unsupported(t));
     return t;
@@ -241,15 +249,15 @@ static uint8_t read_ref_type(Reader* r)
 {
     uint8_t t = read_u8(r);
     if (!is_ref(t))
-        REJECT(r, WM_ERR_MALFORMED("malformed: malformed reference type"));
+        REJECT(r, WM_REASON_REFERENCE_TYPE);
     return t;
 }
 
-static void read_limits(Reader* r, WmLimits* limits, uint32_t bound, WmResult too_big)
+static void read_limits(Reader* r, WmLimits* limits, uint32_t bound, uint32_t too_big)
 {
     uint8_t flags = read_u8(r);
     /* Bit 3: a page size follows (memories only, custom page sizes). */
-    uint8_t paged = too_big != NULL && (flags & 8u);
+    uint8_t paged = too_big != 0 && (flags & 8u);
     if ((flags & (uint8_t)~(paged ? 9u : 1u)) != 0)
         REJECT(r, E_LARGE);
     limits->has_max = flags & 1u;
@@ -260,7 +268,7 @@ static void read_limits(Reader* r, WmLimits* limits, uint32_t bound, WmResult to
     {
         uint32_t log2 = read_u32(r);
         if (log2 != 0 && log2 != 16u)
-            fail(r, WM_ERR_INVALID("invalid: invalid custom page size"));
+            fail(r, WM_REASON_CUSTOM_PAGE_SIZE);
         limits->page_log2 = (uint8_t)log2;
         if (log2 == 0)
             bound = 0xFFFFFFFFu;
@@ -268,7 +276,7 @@ static void read_limits(Reader* r, WmLimits* limits, uint32_t bound, WmResult to
     if (limits->min > bound || limits->max > bound)
         REJECT(r, too_big);
     if (limits->has_max && limits->min > limits->max)
-        REJECT(r, WM_ERR_INVALID("invalid: size minimum must not be greater than maximum"));
+        REJECT(r, WM_REASON_SIZE_MINIMUM_ABOVE_MAXIMUM);
 }
 
 /* A new zeroed element at the end of *array, or NULL with the error set. */
@@ -285,7 +293,7 @@ static void* append(Reader* r, void* array, uint32_t* count, size_t size)
         grown = (uint8_t*)wm_realloc(*at, (size_t)(n ? n * 2u : 4u) * size);
         if (!grown)
         {
-            fail(r, E_MEMORY);
+            fail(r, WM_REASON_OUT_OF_MEMORY);
             return NULL;
         }
         *at = grown;
@@ -320,7 +328,7 @@ static void declare(Loader* l, Reader* r, uint32_t func)
         l->declared = (uint8_t*)wm_calloc(l->declared_count / 8u + 1u, 1);
         if (!l->declared)
         {
-            fail(r, E_MEMORY);
+            fail(r, WM_REASON_OUT_OF_MEMORY);
             return;
         }
     }
@@ -391,7 +399,7 @@ static const uint8_t* read_const(Loader* l, Reader* r, uint8_t expected)
                 if (global >= m->global_imports)
                     fail(r, E_UNKNOWN_GLOBAL);
                 else if (m->globals[global].mutable_)
-                    fail(r, WM_ERR_INVALID("invalid: constant expression required"));
+                    fail(r, WM_REASON_CONSTANT_EXPRESSION_REQUIRED);
                 else
                     type = m->globals[global].type;
                 break;
@@ -401,7 +409,7 @@ static const uint8_t* read_const(Loader* l, Reader* r, uint8_t expected)
                 type = op < WM_OP_I64_ADD ? WM_I32 : WM_I64;
                 operation = 1;
                 break;
-            default: fail(r, WM_ERR_INVALID("invalid: constant expression required"));
+            default: fail(r, WM_REASON_CONSTANT_EXPRESSION_REQUIRED);
         }
         if (r->error)
             break;
@@ -410,7 +418,7 @@ static const uint8_t* read_const(Loader* l, Reader* r, uint8_t expected)
         else if (operation)
             --depth;
         else if (depth == WM_CONST_DEPTH)
-            fail(r, WM_ERR_UNSUPPORTED("unsupported: constant expression too deep"));
+            fail(r, WM_REASON_CONSTANT_EXPRESSION_TOO_DEEP);
         else
             ++depth;
     }
@@ -483,7 +491,7 @@ static void push(Validator* v, uint8_t type)
         uint8_t* grown = (uint8_t*)wm_realloc(v->vals, capacity);
         if (!grown)
         {
-            fail(v->r, E_MEMORY);
+            fail(v->r, WM_REASON_OUT_OF_MEMORY);
             return;
         }
         v->vals = grown;
@@ -555,7 +563,7 @@ static Control* push_control(Validator* v, uint8_t kind, const uint8_t* params, 
         Control* grown = (Control*)wm_realloc(v->ctls, capacity * sizeof(Control));
         if (!grown)
         {
-            fail(v->r, E_MEMORY);
+            fail(v->r, WM_REASON_OUT_OF_MEMORY);
             return NULL;
         }
         v->ctls = grown;
@@ -582,7 +590,7 @@ static uint32_t new_side(Validator* v, uint32_t keep)
     WmSide* e;
     /* Entries, offsets and stack sizes must fit the side table's fields. */
     if (v->m->side_count >= WM_SIDE_MAX - 1u || keep >= WM_SIDE_MAX)
-        fail(v->r, WM_ERR_UNSUPPORTED("unsupported: program too big for the side table"));
+        fail(v->r, WM_REASON_PROGRAM_TOO_BIG);
     e = (WmSide*)append(v->r, &v->m->side, &v->m->side_count, sizeof(WmSide));
     if (!e)
         return WM_NONE;
@@ -617,7 +625,7 @@ static Control* label(Validator* v, uint32_t depth)
 {
     if (depth >= v->ctl_count)
     {
-        fail(v->r, WM_ERR_INVALID("invalid: unknown label"));
+        fail(v->r, WM_REASON_UNKNOWN_LABEL);
         return NULL;
     }
     return &v->ctls[v->ctl_count - 1u - depth];
@@ -694,7 +702,7 @@ static void need_memory(Validator* v)
 static void read_zero(Reader* r)
 {
     if (read_u8(r) != 0)
-        REJECT(r, WM_ERR_MALFORMED("malformed: zero byte expected"));
+        REJECT(r, WM_REASON_ZERO_BYTE_EXPECTED);
 }
 
 
@@ -760,9 +768,9 @@ static void validate_misc(Validator* v)
                 need_memory(v);
             }
             if (!l->has_data_count)
-                REJECT(r, WM_ERR_MALFORMED("malformed: data count section required"));
+                REJECT(r, WM_REASON_DATA_COUNT_REQUIRED);
             if (a >= l->data_count)
-                fail(r, WM_ERR_INVALID("invalid: unknown data segment"));
+                fail(r, WM_REASON_UNKNOWN_DATA_SEGMENT);
             three = op == 8u;
             break;
         case WM_FC_MEMORY_COPY:
@@ -777,7 +785,7 @@ static void validate_misc(Validator* v)
             a = read_u32(r);
             b = op == 12u ? read_table_index(v) : WM_NONE;
             if (a >= m->elem_count)
-                fail(r, WM_ERR_INVALID("invalid: unknown elem segment"));
+                fail(r, WM_REASON_UNKNOWN_ELEM_SEGMENT);
             else if (op == 12u && b != WM_NONE && m->elems[a].type != m->tables[b].type)
                 REJECT(r, E_MISMATCH);
             three = op == 12u;
@@ -804,7 +812,7 @@ static void validate_misc(Validator* v)
             pop_expect(v, table_type(v, a));
             pop_expect(v, WM_I32);
             return;
-        default: fail(r, WM_ERR_MALFORMED("malformed: illegal opcode")); return;
+        default: fail(r, WM_REASON_ILLEGAL_OPCODE); return;
     }
     /* The copy, fill and init forms take three i32s. */
     if (three)
@@ -866,7 +874,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
             uint8_t d = WM_ROM8(ACCESS_TYPES + (op - WM_FIRST_ACCESS));
             uint8_t value = WM_ROM8(VALUE_TYPES + ((d >> 2) & 3u));
             if (read_u32(r) > (d & 3u))
-                REJECT(r, WM_ERR_INVALID("invalid: alignment must not be larger than natural"));
+                REJECT(r, WM_REASON_ALIGNMENT_LARGER_THAN_NATURAL);
             read_u32(r);
             need_memory(v);
             if (d & 0x10u)
@@ -902,7 +910,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
             case WM_OP_ELSE:
                 if (c->kind != WM_IF)
                 {
-                    fail(r, WM_ERR_MALFORMED("malformed: else without if"));
+                    fail(r, WM_REASON_ELSE_WITHOUT_IF);
                     break;
                 }
                 pop_types(v, c->results, c->result_count);
@@ -989,7 +997,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                         arity = n;
                         if (n > sizeof(popped))
                         {
-                            REJECT(r, WM_ERR_INVALID("invalid: too many branch values"));
+                            REJECT(r, WM_REASON_TOO_MANY_BRANCH_VALUES);
                             break;
                         }
                         /* Check against the stack, then put back what was there. */
@@ -1052,7 +1060,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                 if (op == WM_OP_SELECT_T)
                 {
                     if (read_u32(r) != 1u)
-                        REJECT(r, WM_ERR_INVALID("invalid: invalid result arity"));
+                        REJECT(r, WM_REASON_INVALID_RESULT_ARITY);
                     t1 = check_value_type(r, read_u8(r));
                     pop_expect(v, WM_I32);
                     pop_expect(v, t1);
@@ -1078,7 +1086,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                 index = read_u32(r);
                 if (index >= v->local_count)
                 {
-                    fail(r, WM_ERR_INVALID("invalid: unknown local"));
+                    fail(r, WM_REASON_UNKNOWN_LOCAL);
                     break;
                 }
                 t = v->locals[index];
@@ -1099,7 +1107,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                 if (op == WM_OP_GLOBAL_GET)
                     push(v, m->globals[index].type);
                 else if (!m->globals[index].mutable_)
-                    REJECT(r, WM_ERR_INVALID("invalid: global is immutable"));
+                    REJECT(r, WM_REASON_GLOBAL_IS_IMMUTABLE);
                 else
                     pop_expect(v, m->globals[index].type);
                 break;
@@ -1138,15 +1146,15 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
             case WM_OP_REF_FUNC:
                 index = read_func_index(v->l, r);
                 if (!r->error && !is_declared(v->l, index))
-                    REJECT(r, WM_ERR_INVALID("invalid: undeclared function reference"));
+                    REJECT(r, WM_REASON_UNDECLARED_FUNCTION_REFERENCE);
                 push(v, WM_FUNCREF);
                 break;
             case WM_OP_PREFIX_FC: validate_misc(v); break;
-            default: fail(r, WM_ERR_MALFORMED("malformed: illegal opcode"));
+            default: fail(r, WM_REASON_ILLEGAL_OPCODE);
         }
     }
     if (r->p != r->end)
-        REJECT(r, WM_ERR_MALFORMED("malformed: section size mismatch"));
+        REJECT(r, WM_REASON_SECTION_SIZE_MISMATCH);
     code->max_stack = v->max_slots;
 }
 
@@ -1176,19 +1184,19 @@ static void read_code(Loader* l, Reader* r, uint32_t index, Validator* v)
         uint32_t count = read_u32(&scan);
         check_value_type(&scan, read_u8(&scan));
         if (count > MAX_LOCALS - total)
-            fail(&scan, WM_ERR_MALFORMED("malformed: too many locals"));
+            fail(&scan, WM_REASON_TOO_MANY_LOCALS);
         else
             total += count;
     }
     if (scan.error)
     {
-        fail(r, scan.error);
+        fail_as(r, scan.error);
         return;
     }
     v->locals = (uint8_t*)wm_realloc(v->locals, total + 1u);
     if (!v->locals)
     {
-        fail(r, E_MEMORY);
+        fail(r, WM_REASON_OUT_OF_MEMORY);
         return;
     }
     v->local_count = total;
@@ -1223,7 +1231,7 @@ static void read_code(Loader* l, Reader* r, uint32_t index, Validator* v)
         code->local_offsets = (uint32_t*)wm_malloc(((size_t)total + 1u) * sizeof(uint32_t));
         if (!code->local_offsets)
         {
-            fail(r, E_MEMORY);
+            fail(r, WM_REASON_OUT_OF_MEMORY);
             return;
         }
         for (uint32_t i = 0; i < total; ++i)
@@ -1239,7 +1247,7 @@ static void read_code(Loader* l, Reader* r, uint32_t index, Validator* v)
     v->slots = 0;
     v->max_slots = 0;
     validate_body(v, type, code);
-    fail(r, body.error);
+    fail_as(r, body.error);
 }
 
 /* ---- Sections ---- */
@@ -1252,7 +1260,7 @@ static void read_types(Loader* l, Reader* r)
     {
         WmType* t;
         if (read_u8(r) != 0x60u)
-            REJECT(r, WM_ERR_MALFORMED("malformed: integer representation too long"));
+            REJECT(r, WM_REASON_INTEGER_TOO_LONG);
         t = (WmType*)append(r, &m->types, &m->type_count, sizeof(WmType));
         if (!t)
             return;
@@ -1271,7 +1279,7 @@ static void read_types(Loader* l, Reader* r)
              */
             if ((slots = slots_of(types, n)) > WM_MAX_SLOTS)
             {
-                fail(r, WM_ERR_UNSUPPORTED("unsupported: a function type of more than 65535 slots"));
+                fail(r, WM_REASON_TOO_MANY_SLOTS);
                 return;
             }
             if (results)
@@ -1296,7 +1304,7 @@ static void read_types(Loader* l, Reader* r)
 static void read_table_type(Reader* r, WmTableType* t)
 {
     t->type = read_ref_type(r);
-    read_limits(r, &t->limits, 0xFFFFFFFFu, NULL);
+    read_limits(r, &t->limits, 0xFFFFFFFFu, 0);
 }
 
 static void read_global_type(Reader* r, WmGlobalType* g)
@@ -1304,13 +1312,13 @@ static void read_global_type(Reader* r, WmGlobalType* g)
     g->type = check_value_type(r, read_u8(r));
     g->mutable_ = read_u8(r);
     if (g->mutable_ > 1u)
-        REJECT(r, WM_ERR_MALFORMED("malformed: malformed mutability"));
+        REJECT(r, WM_REASON_MUTABILITY);
 }
 
 static void add_memory(WmModule* m, Reader* r)
 {
     if (m->memory_count++ > 0)
-        REJECT(r, WM_ERR_INVALID("invalid: multiple memories"));
+        REJECT(r, WM_REASON_MULTIPLE_MEMORIES);
     read_limits(r, &m->memory, 65536u, E_MEMORY_SIZE);
 }
 
@@ -1368,7 +1376,7 @@ static void read_imports(Loader* l, Reader* r)
                 ++m->global_imports;
                 break;
             }
-            default: fail(r, WM_ERR_MALFORMED("malformed: malformed import kind"));
+            default: fail(r, WM_REASON_IMPORT_KIND);
         }
     }
 }
@@ -1436,16 +1444,17 @@ static void read_exports(Loader* l, Reader* r)
             case WM_EXTERN_TABLE: limit = m->table_count; break;
             case WM_EXTERN_MEMORY: limit = m->memory_count; break;
             case WM_EXTERN_GLOBAL: limit = m->global_count; break;
-            default: fail(r, WM_ERR_MALFORMED("malformed: malformed export kind")); return;
+            default: fail(r, WM_REASON_EXPORT_KIND); return;
         }
         if (e->index >= limit)
         {
-            static const char* const unknown[] = {E_UNKNOWN_FUNC, E_UNKNOWN_TABLE, E_UNKNOWN_MEMORY, E_UNKNOWN_GLOBAL};
+            static const uint8_t unknown[] = {WM_REASON_UNKNOWN_FUNCTION, WM_REASON_UNKNOWN_TABLE, WM_REASON_UNKNOWN_MEMORY,
+                                              WM_REASON_UNKNOWN_GLOBAL};
             fail(r, unknown[e->kind]);
         }
         for (uint32_t k = 0; WM_HAS_VALIDATION && k + 1u < m->export_count; ++k)
             if (wm_types_equal(m->exports[k].name, m->exports[k].name_length, e->name, e->name_length))
-                REJECT(r, WM_ERR_INVALID("invalid: duplicate export name"));
+                REJECT(r, WM_REASON_DUPLICATE_EXPORT_NAME);
     }
 }
 
@@ -1457,7 +1466,7 @@ static void read_start(Loader* l, Reader* r)
     {
         const WmType* t = &m->types[m->func_types[m->start]];
         if (t->param_count || t->result_count)
-            REJECT(r, WM_ERR_INVALID("invalid: start function"));
+            REJECT(r, WM_REASON_START_FUNCTION);
     }
 }
 
@@ -1474,7 +1483,7 @@ static void read_elems(Loader* l, Reader* r)
         flags = read_u32(r);
         if (flags > 7u)
         {
-            fail(r, WM_ERR_MALFORMED("malformed: malformed elements segment kind"));
+            fail(r, WM_REASON_ELEMENTS_SEGMENT_KIND);
             return;
         }
         /* Bit 0: passive or declarative; bit 1: explicit table (active) or declarative; bit 2: expressions. */
@@ -1498,7 +1507,7 @@ static void read_elems(Loader* l, Reader* r)
             if (s->expressions)
                 s->type = read_ref_type(r);
             else if (read_u8(r) != 0)
-                REJECT(r, WM_ERR_MALFORMED("malformed: malformed element kind"));
+                REJECT(r, WM_REASON_ELEMENT_KIND);
         }
         s->count = read_u32(r);
         s->items = r->p;
@@ -1521,13 +1530,13 @@ static void read_codes(Loader* l, Reader* r)
     Validator v;
     if (count != l->defined_funcs)
     {
-        fail(r, WM_ERR_MALFORMED("malformed: function and code section have inconsistent lengths"));
+        fail(r, WM_REASON_FUNCTION_AND_CODE_LENGTHS);
         return;
     }
     m->codes = (WmCode*)wm_calloc(count + 1u, sizeof(WmCode));
     if (!m->codes)
     {
-        fail(r, E_MEMORY);
+        fail(r, WM_REASON_OUT_OF_MEMORY);
         return;
     }
     memset(&v, 0, sizeof(v));
@@ -1546,7 +1555,7 @@ static void read_datas(Loader* l, Reader* r)
     WmModule* m = l->m;
     uint32_t count = read_u32(r);
     if (l->has_data_count && count != l->data_count)
-        REJECT(r, WM_ERR_MALFORMED("malformed: data count and data section have inconsistent lengths"));
+        REJECT(r, WM_REASON_DATA_COUNT_AND_DATA_LENGTHS);
     for (uint32_t i = 0; i < count && !r->error; ++i)
     {
         WmDataSegment* s = (WmDataSegment*)append(r, &m->datas, &m->data_count, sizeof(WmDataSegment));
@@ -1555,7 +1564,7 @@ static void read_datas(Loader* l, Reader* r)
             return;
         flags = read_u32(r);
         if (flags > 2u)
-            fail(r, WM_ERR_MALFORMED("malformed: malformed data segment kind"));
+            fail(r, WM_REASON_DATA_SEGMENT_KIND);
         s->mode = flags == 1u ? WM_SEGMENT_PASSIVE : WM_SEGMENT_ACTIVE;
         if (s->mode == WM_SEGMENT_ACTIVE)
         {
@@ -1598,18 +1607,18 @@ static const SectionReader SECTIONS[] = {read_custom,  read_types,   read_import
                                          read_memories, read_globals, read_exports, read_start,     read_elems,
                                          read_codes,   read_datas,   read_data_count};
 
-static WmResult load(Loader* l)
+static int load(Loader* l)
 {
     WmModule* m = l->m;
-    Reader r = {m->bytes, m->bytes + m->size, NULL};
+    Reader r = {m->bytes, m->bytes + m->size, 0};
     uint8_t last = 0;
     uint8_t has_codes = 0;
     static const uint8_t header[8] = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
 
     if (m->size < 4u || !wm_bytes_equal(m->bytes, 4u, header, 4u))
-        return WM_ERR_MALFORMED("malformed: magic header not detected");
+        return WM_FAIL(MAGIC_HEADER);
     if (m->size < 8u || !wm_bytes_equal(m->bytes + 4, 4u, header + 4, 4u))
-        return WM_ERR_MALFORMED("malformed: unknown binary version");
+        return WM_FAIL(UNKNOWN_BINARY_VERSION);
     r.p += 8;
     while (r.p < r.end && !r.error)
     {
@@ -1619,30 +1628,30 @@ static WmResult load(Loader* l)
         if (r.error)
             break;
         if ((uint32_t)(r.end - r.p) < size)
-            return WM_ERR_MALFORMED("malformed: length out of bounds");
+            return WM_FAIL(LENGTH_OUT_OF_BOUNDS);
         section.p = r.p;
         section.end = r.p + size;
-        section.error = NULL;
+        section.error = 0;
         r.p += size;
         if (id >= sizeof(SECTION_ORDER))
-            return WM_ERR_MALFORMED("malformed: malformed section id");
+            return WM_FAIL(SECTION_ID);
         if (id != 0)
         {
             uint8_t order = WM_ROM8(SECTION_ORDER + id);
             if (order <= last)
-                return WM_ERR_MALFORMED("malformed: unexpected content after last section");
+                return WM_FAIL(UNEXPECTED_CONTENT);
             last = order;
         }
         has_codes |= id == 10u;
         SECTIONS[id](l, &section);
         if (!section.error && section.p != section.end)
-            REJECT(&section, WM_ERR_MALFORMED("malformed: section size mismatch"));
-        fail(&r, section.error);
+            REJECT(&section, WM_REASON_SECTION_SIZE_MISMATCH);
+        fail_as(&r, section.error);
     }
     if (!has_codes && l->defined_funcs != 0)
-        fail(&r, WM_ERR_MALFORMED("malformed: function and code section have inconsistent lengths"));
+        fail(&r, WM_REASON_FUNCTION_AND_CODE_LENGTHS);
     if (l->has_data_count && l->data_count != m->data_count)
-        REJECT(&r, WM_ERR_MALFORMED("malformed: data count and data section have inconsistent lengths"));
+        REJECT(&r, WM_REASON_DATA_COUNT_AND_DATA_LENGTHS);
     return r.error;
 }
 
@@ -1658,17 +1667,17 @@ static void trim(void* array, uint32_t count, size_t size)
         *at = fit;
 }
 
-static WmResult load_module(WmModule** out, const uint8_t* bytes, uint32_t size)
+static int load_module(WmModule** out, const uint8_t* bytes, uint32_t size)
 {
     Loader l;
-    WmResult result;
+    int result;
     *out = NULL;
     memset(&l, 0, sizeof(l));
     l.m = (WmModule*)wm_calloc(1, sizeof(WmModule));
     if (!l.m)
         return E_MEMORY;
     if (size >= WM_SIDE_MAX)
-        return WM_ERR_UNSUPPORTED("unsupported: program too big for the side table");
+        return WM_FAIL(PROGRAM_TOO_BIG);
     l.m->bytes = bytes;
     l.m->size = size;
     l.m->start = WM_NONE;
@@ -1689,7 +1698,7 @@ static WmResult load_module(WmModule** out, const uint8_t* bytes, uint32_t size)
     trim(&l.m->datas, l.m->data_count, sizeof(WmDataSegment));
     trim(&l.m->side, l.m->side_count, sizeof(WmSide));
     *out = l.m;
-    return NULL;
+    return 0;
 }
 
 /* Told of each module loaded and freed (decision 31). */
@@ -1698,15 +1707,15 @@ static const WmCodeImages* g_images;
 void wm_set_code_images(const WmCodeImages* images) { g_images = images; }
 
 /* Memory of programs before code (decision 3): with no room for a module, predecoded code goes first. */
-WmResult wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size)
+int wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size)
 {
-    WmResult result;
+    int result;
 #if WM_STORE_BYTES
     /* Everything allocated while it loads is the module's or freed before it returns: charged to its store. */
     WmStore* charged = wm_charge;
     wm_charge = store;
 #endif
-    while ((result = load_module(out, bytes, size)) && !strncmp(result, "exhaustion", 10) && wm_code_drop_one())
+    while ((result = load_module(out, bytes, size)) && result == -WM_ENOMEM && wm_code_drop_one())
         ;
 #if WM_STORE_BYTES
     wm_charge = charged;
@@ -1761,15 +1770,15 @@ void wm_module_free(WmModule* m)
     wm_free(m);
 }
 
-WmResult wm_module_predecoded(const WmModule* m)
+int wm_module_predecoded(const WmModule* m)
 {
 #if WM_PREDECODE
     if (!m->predecode_tried)
-        return WM_ERR_UNSUPPORTED("unsupported: not predecoded before its first instance");
+        return WM_FAIL(NOT_PREDECODED_BEFORE_INSTANCE);
     return m->predecode_result;
 #else
     (void)m;
-    return WM_ERR_UNSUPPORTED("unsupported: built without WM_PREDECODE");
+    return WM_FAIL(NO_PREDECODING);
 #endif
 }
 
@@ -1797,7 +1806,7 @@ uint32_t wm_module_code_bytes(const WmModule* m)
  * noting the stack's height before each instruction in heights if not NULL.
  * The copy's side table and the validator's arrays are the caller's.
  */
-static WmResult validate_again(const WmModule* m, uint32_t index, const uint8_t* stop, uint16_t* heights,
+static int validate_again(const WmModule* m, uint32_t index, const uint8_t* stop, uint16_t* heights,
                                WmModule* shadow, Validator* v)
 {
     Loader l;
@@ -1821,7 +1830,7 @@ static WmResult validate_again(const WmModule* m, uint32_t index, const uint8_t*
 #endif
     r.p = m->code_entries;
     r.end = m->bytes + m->size;
-    r.error = NULL;
+    r.error = 0;
     for (uint32_t i = 0; i < index && !r.error; ++i)
         skip(&r, read_u32(&r));
     read_code(&l, &r, index, v);
@@ -1833,11 +1842,11 @@ static WmResult validate_again(const WmModule* m, uint32_t index, const uint8_t*
 
 #if WM_PREDECODE
 /* The stack's height before each instruction of function index (of the module's own), in their order. */
-WmResult wm_code_heights(const WmModule* m, uint32_t index, uint16_t* heights)
+int wm_code_heights(const WmModule* m, uint32_t index, uint16_t* heights)
 {
     WmModule shadow;
     Validator v;
-    WmResult result = validate_again(m, index, NULL, heights, &shadow, &v);
+    int result = validate_again(m, index, NULL, heights, &shadow, &v);
     wm_free(v.vals);
     wm_free(v.ctls);
     wm_free(v.locals);
@@ -1851,11 +1860,11 @@ WmResult wm_code_heights(const WmModule* m, uint32_t index, uint16_t* heights)
  * One function's side table entries, made again. *out (wm_free) holds
  * them, NULL when the function has none.
  */
-WmResult wm_code_side(const WmModule* m, uint32_t index, WmSide** out)
+int wm_code_side(const WmModule* m, uint32_t index, WmSide** out)
 {
     WmModule shadow;
     Validator v;
-    WmResult result = validate_again(m, index, NULL, NULL, &shadow, &v);
+    int result = validate_again(m, index, NULL, NULL, &shadow, &v);
     wm_free(v.vals);
     wm_free(v.ctls);
     wm_free(v.locals);
@@ -1872,21 +1881,21 @@ WmResult wm_code_side(const WmModule* m, uint32_t index, WmSide** out)
 /*
  * What function index (of the module's own) holds at the instruction that
  * starts at offset in the module: validated again up to it. NULL, or
- * wm_snapshot_invalid when no reachable instruction starts there.
+ * -WM_EMISMATCH when no reachable instruction starts there.
  */
-WmResult wm_code_stack(const WmModule* m, uint32_t index, uint32_t offset, WmCodeStack* out)
+int wm_code_stack(const WmModule* m, uint32_t index, uint32_t offset, WmCodeStack* out)
 {
     WmModule shadow;
     Validator v;
-    WmResult result;
+    int result;
     memset(out, 0, sizeof(*out));
     if (index >= m->func_count - m->func_imports || offset >= m->size)
-        return wm_snapshot_invalid;
+        return WM_FAIL(SNAPSHOT_MISMATCH);
     result = validate_again(m, index, m->bytes + offset, NULL, &shadow, &v);
     wm_free(shadow.side);
     wm_free(v.ctls);
     if (!result && !v.stopped)
-        result = wm_snapshot_invalid;
+        result = WM_FAIL(SNAPSHOT_MISMATCH);
     if (result)
     {
         wm_free(v.vals);
@@ -1900,7 +1909,7 @@ WmResult wm_code_stack(const WmModule* m, uint32_t index, uint32_t offset, WmCod
     out->slots = v.slots;
     out->locals = v.locals;
     out->local_count = v.local_count;
-    return NULL;
+    return 0;
 }
 
 /* What an import or export of this kind and index is (decision 23). */
@@ -2021,7 +2030,7 @@ uint32_t wm_module_tables(const WmModule* m, uint32_t index, WmExternType* out)
 uint32_t wm_module_custom_sections(const WmModule* m, const char* name, uint32_t name_length, uint32_t index,
                                    const uint8_t** bytes, uint32_t* size)
 {
-    Reader r = {m->bytes + 8, m->bytes + m->size, NULL};
+    Reader r = {m->bytes + 8, m->bytes + m->size, 0};
     uint32_t count = 0;
     while (r.p < r.end && !r.error)
     {
@@ -2032,7 +2041,7 @@ uint32_t wm_module_custom_sections(const WmModule* m, const char* name, uint32_t
         length = read_u32(&r);
         section.p = skip(&r, length);
         section.end = r.p;
-        section.error = NULL;
+        section.error = 0;
         if (r.error || id != 0u)
             continue;
         own = read_name(&section, &length);
@@ -2051,7 +2060,7 @@ uint32_t wm_module_custom_sections(const WmModule* m, const char* name, uint32_t
 const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
 {
 #if WM_HAS_TRACE
-    Reader r = {NULL, NULL, NULL};
+    Reader r = {NULL, NULL, 0};
     if (!m || !m->names)
         return NULL;
     r.p = m->bytes + m->names;
@@ -2061,7 +2070,7 @@ const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
         uint8_t id = read_u8(&r);
         uint32_t size = read_u32(&r);
         /* The subsection on its own, so nothing is read past it. */
-        Reader sub = {r.p, NULL, NULL};
+        Reader sub = {r.p, NULL, 0};
         sub.end = skip(&r, size) + size;
         if (r.error)
             return NULL;

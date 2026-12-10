@@ -17,31 +17,31 @@
 static uint8_t g_image[1 << 17];
 static uint32_t g_length, g_at;
 
-static WmResult put(void* context, const void* data, uint32_t size)
+static int put(void* context, const void* data, uint32_t size)
 {
     (void)context;
     if (g_length + size > sizeof(g_image))
-        return "exhaustion: image too large";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* image too large */;
     memcpy(g_image + g_length, data, size);
     g_length += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult get(void* context, void* data, uint32_t size)
+static int get(void* context, void* data, uint32_t size)
 {
     (void)context;
     if (g_at + size > g_length)
-        return "malformed: image too short";
+        return wm_fail(WM_EBADPROGRAM, WM_REASON_NONE) /* image too short */;
     memcpy(data, g_image + g_at, size);
     g_at += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult host_nine(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int host_nine(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)runtime, (void)user, (void)memory;
     slots[0] = 9u;
-    return NULL;
+    return 0;
 }
 
 /* What a host gives the two modules: a memory, a global, a function; functions of the modules are linked after. */
@@ -54,7 +54,7 @@ typedef struct Host
     WmInstance* prog;
 } Host;
 
-static WmResult resolve(void* context, const char* module, uint32_t module_length, const char* name,
+static int resolve(void* context, const char* module, uint32_t module_length, const char* name,
                         uint32_t name_length, uint8_t kind, WmExtern* out)
 {
     Host* h = (Host*)context;
@@ -66,7 +66,7 @@ static WmResult resolve(void* context, const char* module, uint32_t module_lengt
         out->as.global = h->acc;
     else if (name_length == 4 && !memcmp(name, "nine", 4))
         out->as.func = h->nine;
-    return NULL;
+    return 0;
 }
 
 static uint32_t import_index(const WmModule* m, const char* name)
@@ -133,20 +133,20 @@ int main(void)
     for (uint32_t k = 0; k < sizeof(fuels) / sizeof(fuels[0]); ++k)
     {
         WmRuntime* again = wm_runtime_new(test_store(), 64 * 1024, 100);
-        WmResult r;
+        int r;
         g_length = g_at = 0;
         ok = build(&h, lib, prog, 1);
         wm_set_fuel(rt, fuels[k]);
         r = wm_call(rt, export_func(h.prog, "run"), (uint32_t[]){N}, &result);
         snprintf(what, sizeof what, "fuel %u: stopped with frames in both modules, saved from the program", fuels[k]);
-        check(ok && r == wm_fuel_exhausted && !wm_snapshot_write(rt, h.prog, put, NULL), what);
+        check(ok && r == WM_STOP_FUEL && !wm_snapshot_write(rt, h.prog, put, NULL), what);
         unbuild(&h);
         wm_runtime_free(rt);
         rt = again;
         ok = build(&h, lib, prog, 1) && !wm_snapshot_read(rt, h.prog, get, NULL);
         wm_set_fuel(rt, 0xFFFFFFFFu);
         snprintf(what, sizeof what, "fuel %u: the group built again, read, and the call ends as it would have", fuels[k]);
-        check(ok && wm_resume(rt, &result) == NULL && result == WHOLE && g_at == g_length, what);
+        check(ok && wm_resume(rt, &result) == 0 && result == WHOLE && g_at == g_length, what);
         unbuild(&h);
     }
 
@@ -159,14 +159,14 @@ int main(void)
     wm_set_fuel(rt, 0xFFFFFFFFu);
     check(!wm_resume(rt, &result) && result == WHOLE, "and goes on after it was saved");
     unbuild(&h);
-    check(build(&h, lib, prog, 0) && wm_snapshot_read(rt, h.prog, get, NULL) == wm_snapshot_invalid,
+    check(build(&h, lib, prog, 0) && wm_snapshot_read(rt, h.prog, get, NULL) == -WM_EMISMATCH,
           "the program alone, its library not linked: refused");
     unbuild(&h);
     /* The library with one byte more (a custom section at its end): another module, another hash. */
     lib_bytes[lib_size] = 0, lib_bytes[lib_size + 1] = 1, lib_bytes[lib_size + 2] = 0;
     g_at = 0;
     check(!wm_module_load(&other, NULL, lib_bytes, lib_size + 3) && build(&h, other, prog, 1) &&
-              wm_snapshot_read(rt, h.prog, get, NULL) == wm_snapshot_invalid,
+              wm_snapshot_read(rt, h.prog, get, NULL) == -WM_EMISMATCH,
           "a library that is not the one saved: refused");
     unbuild(&h);
     g_at = 0;

@@ -12,24 +12,24 @@
 static uint8_t g_image[1 << 16];
 static uint32_t g_length, g_at;
 
-static WmResult put(void* context, const void* data, uint32_t size)
+static int put(void* context, const void* data, uint32_t size)
 {
     (void)context;
     if (g_length + size > sizeof(g_image))
-        return "test: snapshot too large";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE); /* snapshot too large */
     memcpy(g_image + g_length, data, size);
     g_length += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult get(void* context, void* data, uint32_t size)
+static int get(void* context, void* data, uint32_t size)
 {
     (void)context;
     if (size > g_length - g_at)
-        return "test: snapshot ends early";
+        return wm_fail(WM_EIO, WM_REASON_NONE); /* snapshot ends early */
     memcpy(data, g_image + g_at, size);
     g_at += size;
-    return NULL;
+    return 0;
 }
 
 static uint32_t crc32(const uint8_t* p, uint32_t n)
@@ -96,7 +96,7 @@ int main(int argc, char** argv)
         return 1;
     }
     wm_set_fuel(rt, 500);
-    check(wm_call(rt, run.as.func, NULL, &result) == wm_fuel_exhausted, "stopped in the loop, two references alive");
+    check(wm_call(rt, run.as.func, NULL, &result) == WM_STOP_FUEL, "stopped in the loop, two references alive");
     check(!wm_snapshot_write(rt, inst, put, NULL), "the snapshot is written");
     /* The instance the references were made in goes: the snapshot must not point into it. */
     wm_instance_free(inst);

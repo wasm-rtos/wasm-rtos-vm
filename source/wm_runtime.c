@@ -94,12 +94,12 @@ uint32_t wm_runtime_stack_peak(const WmRuntime* rt)
 }
 
 #if WM_STACK_START
-WmResult wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames)
+int wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames)
 {
     uint32_t had = (uint32_t)(rt->stack_end - rt->stack);
     uint32_t count = rt->max_frames ? rt->max_frames : 1u;
     if (slots > rt->stack_limit || frames > rt->frames_limit || (slots > had && rt->nesting > 1u))
-        return WM_ERR_EXHAUSTION("exhaustion: call stack exhausted");
+        return WM_FAIL(CALL_STACK_EXHAUSTED);
     if (frames > rt->max_frames)
     {
         WmFrame* moved;
@@ -138,21 +138,10 @@ WmResult wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames)
         rt->stack = stack;
         rt->stack_end = stack + size;
     }
-    return NULL;
+    return 0;
 }
 #endif
 
-const char wm_fuel_exhausted[] = "fuel exhausted";
-const char wm_yielded[] = "yielded";
-const char wm_page_wait[] = "waiting for a page";
-/* Only code made for the register loop and paged memory wait for it: without both (AVR) never returned, and no RAM for its text. */
-#if !WM_PREDECODE && !WM_HAS_MMU
-const char wm_memory_wait[] = "";
-#elif WM_TERSE_ERRORS
-const char wm_memory_wait[] = "exhaustion:";
-#else
-const char wm_memory_wait[] = "exhaustion: waiting for memory";
-#endif
 
 void wm_set_fuel(WmRuntime* rt, uint32_t fuel)
 {
@@ -166,16 +155,19 @@ int wm_is_fuel_enabled(const WmRuntime* rt) { return rt->fuel_on; }
 int wm_is_suspended(const WmRuntime* rt) { return rt->suspended; }
 uint32_t wm_call_depth(const WmRuntime* rt) { return rt->depth; }
 
-WmResult wm_yield(WmRuntime* rt)
+int wm_yield(WmRuntime* rt)
 {
     rt->yielding = 1;
-    return NULL;
+    return 0;
 }
 
-WmResult wm_trap(WmRuntime* rt, WmResult trap)
+int wm_trap(WmRuntime* rt, int trap)
 {
     if (!rt->host_trap)
+    {
         rt->host_trap = trap;
+        rt->host_reason = (uint16_t)wm_last_reason();
+    }
     return trap;
 }
 
@@ -183,7 +175,7 @@ WmResult wm_trap(WmRuntime* rt, WmResult trap)
  * After the outermost call ends: results out, stack and frames back as they
  * were. The call's base is a slot's index: the stack may have moved (decision 27).
  */
-static WmResult finish(WmRuntime* rt, WmFunc* f, uint32_t at, uint32_t depth, WmResult result, uint32_t* results)
+static int finish(WmRuntime* rt, WmFunc* f, uint32_t at, uint32_t depth, int result, uint32_t* results)
 {
     uint32_t* base = rt->stack + at;
     --rt->nesting;
@@ -196,7 +188,7 @@ static WmResult finish(WmRuntime* rt, WmFunc* f, uint32_t at, uint32_t depth, Wm
         rt->nest = rt->nest->up;
     }
 #endif
-    if (result == wm_fuel_exhausted || result == wm_yielded || result == wm_page_wait || result == wm_memory_wait)
+    if (result == WM_STOP_FUEL || result == WM_STOP_YIELD || result == WM_STOP_PAGE || result == WM_STOP_MEMORY)
     {
         rt->saved.entry = f;
         rt->saved.base = base;
@@ -212,12 +204,12 @@ static WmResult finish(WmRuntime* rt, WmFunc* f, uint32_t at, uint32_t depth, Wm
     return result;
 }
 
-WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
+int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
 {
     uint32_t* base;
     uint32_t at;
     uint32_t depth = rt->depth;
-    WmResult result;
+    int result;
 #if WM_TRACKS_CALLERS
     /* A host function calling in: its caller keeps its records while this call runs. */
     WmNest nest;
@@ -227,7 +219,7 @@ WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* resul
     if ((uint32_t)(rt->stack_end - rt->sp) < room)
     {
         if (rt->nesting)
-            return WM_ERR_EXHAUSTION("exhaustion: call stack exhausted");
+            return WM_FAIL(CALL_STACK_EXHAUSTED);
         if ((result = wm_stack_room(rt, (size_t)(rt->sp - rt->stack) + room, rt->depth)))
             return result;
     }
@@ -236,7 +228,7 @@ WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* resul
     if (f->param_slots)
     {
         if (!args)
-            return WM_ERR_INVALID("invalid: arguments missing");
+            return WM_FAIL(ARGUMENTS_MISSING);
         memcpy(base, args, f->param_slots * 4u);
     }
 #if WM_HAS_TRACE
@@ -261,23 +253,23 @@ WmResult wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* resul
     if (f->host)
     {
         rt->sp = base + room;
-        rt->host_trap = NULL;
+        rt->host_trap = 0;
         result = f->host(rt, f->user, base, f->instance ? f->instance->memory : NULL);
         if (!result)
-            result = rt->host_trap;
+            result = wm_host_trapped(rt);
         rt->yielding = 0;
     }
     else if (f->code)
         result = wm_execute(rt, f->code, f->instance, 0);
     else
-        result = WM_ERR_TRAP("trap: unlinked import");
+        result = WM_FAIL(UNLINKED_IMPORT);
     return finish(rt, f, at, depth, result, results);
 }
 
-WmResult wm_resume(WmRuntime* rt, uint32_t* results)
+int wm_resume(WmRuntime* rt, uint32_t* results)
 {
     if (!rt->suspended)
-        return WM_ERR_TRAP("trap: nothing to resume");
+        return WM_FAIL(NOTHING_TO_RESUME);
 #if WM_HAS_TRACE
     rt->trap_code = NULL;
 #endif
@@ -289,7 +281,7 @@ WmResult wm_resume(WmRuntime* rt, uint32_t* results)
     ++rt->nesting;
     {
         /* The call's base after it: the stack may have moved (decision 27). */
-        WmResult result = wm_execute(rt, NULL, NULL, 1);
+        int result = wm_execute(rt, NULL, NULL, 1);
         return finish(rt, rt->saved.entry, (uint32_t)(rt->saved.base - rt->stack), rt->saved.entry_depth, result,
                       results);
     }

@@ -3271,3 +3271,206 @@ Cortex-M4 -O2; RISC-V GCC 14.2 -O2; AVR GCC 7.3 -Os for an ATmega328P,
 with `WM_TINY`, and an ATmega2560 with inline operations and computed
 goto. Standard C alone: spec suite 27 724 passed, 0 failed (with ASan and
 UBSan).
+
+## 37. Errors: one set of codes for every brick
+
+**Decided and built (2026-12-10).** The user asked why every brick had
+errors of its own, and for the way the best systems do it.
+
+### Problem
+
+Four kinds of error for one system, and conversions between them:
+
+| Brick | Gives | How the next one reads it |
+|---|---|---|
+| engine | `WmResult`: a static string, its kind first (`"trap: integer divide by zero"`), 109 texts | its own code and the kernel compare the start of the text (`strncmp(r, "exhaustion", 10)`, about 20 places) |
+| devices | `HwStatus`: 34 values, the kernel's among them (`QUEUE_NOT_FOUND`, `MUTEX_NOT_FOUND`, `TASK_DEAD`) | a part's result is made a string again (`HW_PART_ERROR`) |
+| kernel | `OsStatus`, a `typedef` of `HwStatus` | `hw_abi_error` maps it to a program's code; `HW_STATUS_BUSY` is `EBUSY` in one place and `EINUSE` in another |
+| programs | `-WR_E…`: 24 codes, frozen with ABI 1.8 | — |
+
+The texts cost flash and, on AVR, RAM (`WM_TERSE_ERRORS` keeps only the
+kind: 2.3 KB of flash and 2 186 bytes of RAM on an Uno); the kind of an
+error is found by comparing strings; a lower brick holds the names of an
+upper one. Programs alone had the right model: one flat set of codes,
+each with one meaning.
+
+### Decision
+
+- **One set of codes, in the lowest brick**: `wm.h` defines `WM_E…`,
+  positive numbers, the same as the programs' `WR_E…` for the 24 they
+  share (`WM_ENOMEM 4`, `WM_ENOTFOUND 6`, `WM_ETIMEOUT 7`…), and a few
+  only hosts see: `WM_EUNLINKABLE`, `WM_EINPROGRESS`, `WM_EROFS`,
+  `WM_EIO`. Fixed numbers, not the C library's `<errno.h>`, whose
+  numbers differ from one library to another: snapshots and the ABI are
+  the same on every device.
+- **Every call of every brick returns `int`**: 0, or a negative code.
+  `WmResult`, `HwStatus` and `OsStatus` go. A call that has a count or a
+  value to give returns it, positive.
+- **Codes mean one thing each, and say what kind of failure, not of
+  which object**: `-WM_EBADH`, not "mutex not found"; the call says it
+  was a mutex. A directory's end is `-WM_ENOTFOUND`, as programs have
+  always been told; a loader's "not mine" is `OS_NOT_MINE`, positive, no
+  failure.
+- **Every string that carried a reason became one**: the kernel's last
+  error keeps the code and the reason (its text only for the one detail
+  made at run time, which imports are missing); a device that did not
+  come back from deep sleep and a task lost on restoring the system give a
+  reason, not a text; streams that failed give their own status, not a
+  string compared by address.
+- **The engine's kinds are codes too**: a module malformed or invalid is
+  `-WM_EBADPROGRAM`; unlinkable `-WM_EUNLINKABLE`; a trap `-WM_ETRAPPED`;
+  out of memory or of call stack (the standard's exhaustion)
+  `-WM_ENOMEM`; not built or not listed `-WM_EUNSUPPORTED`. The spec suite
+  checks only these kinds.
+- **A call that stopped is no failure**: out of fuel, yielded, waiting
+  for a frame or for memory return a positive value (`WM_STOP_FUEL`,
+  `WM_STOP_YIELD`, `WM_STOP_PAGE`, `WM_STOP_MEMORY`), to go on with
+  `wm_resume`: 0 done, above 0 stopped, below 0 failed. They were strings
+  told apart by their address.
+- **The exact cause apart from the code**: `wm_fail(code, reason)` keeps
+  the reason and returns `-code`; `wm_last_reason()` says which rule a
+  module broke, why a call trapped or why a part was refused
+  (`WM_REASON_INTEGER_DIVIDE_BY_ZERO`), as a signal's code says why a
+  process stopped. The engine runs on one thread at a time, so one value
+  is kept, as `errno` is. A trap in the loops keeps only the reason, a
+  small constant; the code is made from it where the call ends.
+- **Each brick its own reasons, one mechanism**: a reason is a 16-bit
+  number, and each brick owns a range of them (the engine from 0, the
+  devices from 0x1000, the kernel from 0x2000, dylink from 0x3000), its
+  list in a file of its own; the engine knows none but its own.
+- **Texts are parts**: each brick has one listing its reasons' texts
+  (`wm_error_texts`, `hw_error_texts`, `os_error_texts`, `dylink_error_texts`:
+  a table and its first reason), and `wm_reason_text(reason)` looks in
+  those attached; not listed, no byte of text, and a cause prints as its
+  number. `WM_TERSE_ERRORS` and `HW_PART_ERROR` go.
+- **Programs see what they saw**: `hw_abi_error` becomes `-code` for the
+  24 shared codes; the host-only ones map as before (`WM_EROFS` to
+  `WR_EUNSUPPORTED`, a handle's object not found to `WR_EBADH`).
+
+### Devices' and kernel's statuses to codes
+
+| `HwStatus` / `OsStatus` | Code | Programs see |
+|---|---|---|
+| `OK` | 0 | 0 |
+| `ERROR` (one use) | `WM_EIO` | `WR_EINVAL` |
+| `INVALID_ARGUMENT`, `NOT_WAITING` | `WM_EINVAL` | `WR_EINVAL` |
+| `OUT_OF_MEMORY` | `WM_ENOMEM` | `WR_ENOMEM` |
+| `WASM_ERROR` | `WM_EBADPROGRAM` | `WR_EBADPROGRAM` |
+| `TASK_DEAD` | `WM_EDEAD` | `WR_EDEAD` |
+| `TASK_`, `QUEUE_`, `MUTEX_`, `SEMAPHORE_`, `EVENT_GROUP_`, `TIMER_NOT_FOUND` | `WM_EBADH` | `WR_EBADH` |
+| `FILE_NOT_FOUND` | `WM_ENOTFOUND` | `WR_ENOTFOUND` |
+| `BUFFER_TOO_SMALL` | `WM_ETOOLONG` | `WR_ETOOLONG` |
+| `UNSUPPORTED` | `WM_EUNSUPPORTED` | `WR_EUNSUPPORTED` |
+| `READ_ONLY` | `WM_EROFS` | `WR_EUNSUPPORTED` |
+| `OUT_OF_BOUNDS` | `WM_EFAULT` | `WR_EFAULT` |
+| `QUEUE_FULL`, `SEMAPHORE_FULL` | `WM_EFULL` | `WR_EFULL` |
+| `QUEUE_EMPTY` | `WM_EEMPTY` | `WR_EEMPTY` |
+| `TIMEOUT` | `WM_ETIMEOUT` | `WR_ETIMEOUT` |
+| `BUSY` of the devices (taken by another) | `WM_EINUSE` | `WR_EINUSE` where a device is opened, `WR_EBUSY` elsewhere, as before |
+| `BUSY` of the kernel (a task or store busy, a wait cancelled by a suspension) | `WM_EBUSY` | `WR_EBUSY` |
+| `NOT_OWNER` | `WM_ENOTOWNER` | `WR_ENOTOWNER` |
+| `ABORTED` | `WM_EABORTED` | `WR_EABORTED` |
+| `LIMIT_REACHED` | `WM_ELIMIT` | `WR_ELIMIT` |
+| `NOT_A_DIRECTORY`, `IS_A_DIRECTORY` | `WM_ENOTDIR`, `WM_EISDIR` | the same |
+| `NACK`, `BUS_ERROR` | `WM_ENACK`, `WM_EBUS` | the same |
+| `END_OF_DIRECTORY` | `WM_ENOTFOUND` | `WR_ENOTFOUND`, as before |
+| `PENDING` | `WM_EINPROGRESS` | — (never reaches a program) |
+| `NO_READY_TASKS` | `WM_EEMPTY` (nothing to run) | — |
+
+### Why
+
+One flat set of negative codes for every layer, each code with one
+meaning, the detail kept apart and the texts in a table of their own, is
+how operating systems in C report errors, large and embedded alike:
+
+- **Every call returns 0 or a negative code**, from the scheduler to the
+  drivers, with fixed numbers of the system's own rather than a C
+  library's; pointers that may fail carry the code in place of the
+  pointer.
+- **The detail beside the code**: a process stopped by a fault gets the
+  signal and, apart from it, the cause (an integer division by zero);
+  a fatal error of an embedded kernel comes with a reason code; a file
+  call that failed leaves the last error of the process to ask for.
+- **Texts apart**: a function or a table turns a code into words, which
+  a system may leave out or translate.
+- **Codes per object** (a queue's "full", a semaphore's "full") are found
+  only in small real-time kernels; codes with a subsystem packed into
+  their bits in one desktop system; one system that grew two sets of
+  errors from two kernels still converts between them.
+
+WASI defines its errors the same way, and it is the programs' model
+already. Comparing a number is cheaper than comparing a string, and a
+build that wants no text carries none.
+
+### Instead
+
+- **Strings, as now**: the kind found by comparing text; flash and RAM
+  for every message; a lower brick naming an upper one's objects.
+- **Named string constants, compared by their address** (the engine's
+  first form; an interpreter of WebAssembly does so): no table and the
+  text at hand, but every text always in flash and, on AVR, in RAM; an
+  address cannot reach a program through the ABI nor a snapshot, so
+  programs would still need numbers and a conversion; no `switch` on it.
+  Ours had lost even the names: literals compared by their first words.
+- **The C library's `errno` values**: they differ between libraries, so
+  the same program would get other numbers on another board.
+- **A code per object and cause** (`QUEUE_NOT_FOUND`): grows with every
+  object, and says what the call already says.
+- **The cause inside the code** (kind in the high bits, cause in the low):
+  every comparison has to mask; codes stop being the programs' codes.
+
+- **Each brick's reasons in a list of its own** (`wm_reasons.def`,
+  `hw_reasons.def`, `os_reasons.def`, `dylink_reasons.def`), the line
+  giving name, code and text once; the enum, the code of each and the
+  texts are made from it. A failure is `WM_FAIL(name)` (`HW_FAIL`,
+  `OS_FAIL`, `DYLINK_FAIL`).
+- **A trap in a loop is one cold call**: `TRAP_WITH(reason)` calls
+  `trapped_with`, which notes where for the trace and fails with the
+  reason; nothing is shared between the places. The reasons' codes are a
+  table in flash. A host function's trap (`wm_trap`) keeps its reason with
+  its code, taken when the function returns.
+
+### Measured
+
+| | Before | After |
+|---|---:|---:|
+| Uno, `WM_TINY` (`tools/avr-size.sh`), flash | 29 970 B | 30 500 B |
+| Uno, the whole standard, flash | 37 446 B | 38 156 B |
+| Uno, static RAM | 194 B | 78 B |
+| ATmega2560 mini OS (examples), flash | 50 938 B | 51 648 B |
+| ATmega2560 mini OS, static RAM | 1 478 B | 1 194 B |
+
+On AVR every text was in RAM; now a build carries none unless it lists a
+table of texts. The flash grew by a call at each of the places that fail
+outside the loops.
+
+The loops' functions, bytes (GCC 14.2 and 12.3, `-ffunction-sections`):
+
+| | `run_fast` before | after | `wm_execute` before | after |
+|---|---:|---:|---:|---:|
+| Xtensa -O2 | 9 544 | 9 538 | 7 522 | 7 648 |
+| Xtensa -Os | 8 205 | 8 065 | 5 957 | 5 817 |
+| ARM Cortex-M4 -O2 | 14 284 | 14 542 | 10 328 | 10 316 |
+| RISC-V -O2 | 18 514 | 18 242 | 13 764 | 13 828 |
+
+Speed, each pair flashed one after the other, fresh firmware both:
+
+| | Before | After |
+|---|---:|---:|
+| Mac CoreMark, instructions retired (fixed work, least of 5) | 220.11 M | 220.27 M (+0.07%) |
+| ESP32 CoreMark (twice each) | 18.12, 18.12 | 18.43, 18.43 (+1.7%) |
+| ESP32 queue, 500 round trips | 46, 42 ms | 29, 30 ms |
+| Black Pill CoreMark | 11.19 | 10.97 (−2.0%) |
+| Black Pill fib(24), queue | 303 ms, 59 ms | 301–305 ms, 58–59 ms |
+
+The work is the same (the Mac's count). On the Black Pill ARM GCC 12 gives
+`run_fast` other registers: the loop's state in high ones, 156 loads and
+many adds in their 32-bit forms. Four causes were tried and were not it
+(the traps' exits, the runtime's new field, the reason stored without a
+call, `to_integer` specialised again; experiments). The user kept the
+change for the clearer code.
+
+Checks: the spec suite 27 724 passed, 0 failed (also as standard C
+alone); the kernel's tests 94, paged 94, with ASan and UBSan 92, all
+passed; dylink's four builds; the examples, 24, and the mini OS for AVR;
+the ABI's check (1.8, unchanged).

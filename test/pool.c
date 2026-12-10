@@ -20,14 +20,14 @@ static uint32_t g_next_slot;
 static int g_allow_blocks;
 static WmMemory* g_other;
 static WmMemory* g_program_memory;
-static WmResult g_between_result;
+static int g_between_result;
 static int g_pointer_kept;
 
 static int reserve(void* context, int32_t frames) { (void)context, (void)frames; return 1; }
 static int room(void* context, int again) { (void)context; return !again; }
 static void drop(void* context, uint32_t slot) { (void)context, (void)slot; }
 
-static WmResult write_frame(void* context, uint32_t* slot, const uint8_t* frame)
+static int write_frame(void* context, uint32_t* slot, const uint8_t* frame)
 {
     (void)context;
     if (*slot == 0xFFFFFFFFu)
@@ -35,14 +35,14 @@ static WmResult write_frame(void* context, uint32_t* slot, const uint8_t* frame)
     if (!g_slots[*slot])
         g_slots[*slot] = (uint8_t*)malloc(wm_frame_size());
     memcpy(g_slots[*slot], frame, wm_frame_size());
-    return NULL;
+    return 0;
 }
 
-static WmResult read_frame(void* context, uint32_t slot, uint8_t* frame)
+static int read_frame(void* context, uint32_t slot, uint8_t* frame)
 {
     (void)context;
     memcpy(frame, g_slots[slot], wm_frame_size());
-    return NULL;
+    return 0;
 }
 
 static int block(void* context, uint32_t frames) { (void)context; return g_allow_blocks && wm_pager_resident() + frames <= POOL; }
@@ -77,7 +77,7 @@ static int marked(WmMemory* m, uint32_t frames, uint8_t tag)
 }
 
 /* From the program: a pointer into its memory, another memory into one block, the pointer again. */
-static WmResult between(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int between(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     uint8_t* before = NULL;
     uint8_t* after = NULL;
@@ -86,17 +86,17 @@ static WmResult between(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* me
     g_between_result = wm_memory_block_in(g_other);
     wm_memory_pointer(memory, 0, 4, &after);
     g_pointer_kept = before && before == after;
-    return NULL;
+    return 0;
 }
 
 static WmFunc* g_between;
 
-static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* n, uint32_t nl, uint8_t k, WmExtern* out)
+static int resolve(void* c, const char* mo, uint32_t ml, const char* n, uint32_t nl, uint8_t k, WmExtern* out)
 {
     (void)c, (void)mo, (void)ml, (void)n, (void)nl;
     out->kind = k;
     out->as.func = g_between;
-    return NULL;
+    return 0;
 }
 
 int main(int argc, char** argv)
@@ -111,7 +111,7 @@ int main(int argc, char** argv)
     WmModule* module = NULL;
     WmInstance* inst = NULL;
     WmRuntime* rt;
-    WmResult r;
+    int r;
     if (wm_frame_size() != 4096u)
     {
         printf("SKIP the test is laid out for frames of 4 KiB\n");
@@ -133,7 +133,7 @@ int main(int argc, char** argv)
     }
     check(!wm_memory_data(a, NULL) && wm_pager_resident() == 18, "three paged memories, their frames in turn in the pool");
     g_allow_blocks = 1;
-    check(wm_memory_block_in(a) == NULL && wm_memory_data(a, NULL) && wm_memory_block_frames(a) == 6,
+    check(wm_memory_block_in(a) == 0 && wm_memory_data(a, NULL) && wm_memory_block_frames(a) == 6,
           "the first goes into one block all the same: frames moved");
     check(marked(a, 6, 'A') && marked(b, 6, 'B') && marked(c, 6, 'C'), "every frame of the three holds what it held");
     check(wm_pager_resident() == 18, "and RAM holds as many frames as before");
@@ -141,11 +141,11 @@ int main(int argc, char** argv)
     /* 2. Pinned frames in the way of every window: later. */
     for (uint32_t i = 0; i < 6; ++i)
         wm_memory_pin(c, i * wm_frame_size(), 1, 1);
-    check(wm_memory_block_in(b) == wm_page_wait && !wm_memory_data(b, NULL) && marked(b, 6, 'B'),
+    check(wm_memory_block_in(b) == WM_STOP_PAGE && !wm_memory_data(b, NULL) && marked(b, 6, 'B'),
           "with C pinned all over the pool, B stays paged for now");
     for (uint32_t i = 0; i < 6; ++i)
         wm_memory_pin(c, i * wm_frame_size(), 1, -1);
-    check(wm_memory_block_in(b) == NULL && wm_memory_data(b, NULL) && marked(b, 6, 'B') && marked(c, 6, 'C'),
+    check(wm_memory_block_in(b) == 0 && wm_memory_data(b, NULL) && marked(b, 6, 'B') && marked(c, 6, 'C'),
           "unpinned, B goes into one block");
     wm_memory_free(a);
     wm_memory_free(b);
@@ -175,10 +175,10 @@ int main(int argc, char** argv)
     g_allow_blocks = 1;
     check(!wm_call(rt, export_func(inst, "call_host"), NULL, &result) && result == 0,
           "the program calls the host, which asks for the other memory in one block");
-    check(g_between_result == wm_page_wait && !wm_memory_data(g_other, NULL),
+    check(g_between_result == WM_STOP_PAGE && !wm_memory_data(g_other, NULL),
           "every window holds the program's frames, which may not move during its call: later");
     check(g_pointer_kept, "the host's pointer into the program's memory still points at it");
-    check(wm_memory_block_in(g_other) == NULL && wm_memory_data(g_other, NULL) && marked(g_other, 8, 'O'),
+    check(wm_memory_block_in(g_other) == 0 && wm_memory_data(g_other, NULL) && marked(g_other, 8, 'O'),
           "between calls the program's frames may move: the other memory goes into one block");
     {
         int same = 1;
@@ -198,16 +198,16 @@ int main(int argc, char** argv)
     wm_call(rt, export_func(inst, "sum"), NULL, &whole);
     wm_set_fuel(rt, 40);
     r = wm_call(rt, export_func(inst, "sum"), NULL, &result);
-    check(r == wm_fuel_exhausted && !wm_memory_data(g_program_memory, NULL), "the sum stops by fuel, the memory paged");
-    check(wm_memory_block_in(g_program_memory) == NULL && wm_memory_data(g_program_memory, NULL),
+    check(r == WM_STOP_FUEL && !wm_memory_data(g_program_memory, NULL), "the sum stops by fuel, the memory paged");
+    check(wm_memory_block_in(g_program_memory) == 0 && wm_memory_data(g_program_memory, NULL),
           "between two slices it goes into one block");
-    while (r == wm_fuel_exhausted)
+    while (r == WM_STOP_FUEL)
     {
         ++slices;
         wm_set_fuel(rt, 40);
         r = wm_resume(rt, &result);
     }
-    check(r == NULL && result == whole && slices > 0, "and the sum ends as it would have");
+    check(r == 0 && result == whole && slices > 0, "and the sum ends as it would have");
     wm_disable_fuel(rt);
     test_instance_free(inst);
     wm_module_free(module);
