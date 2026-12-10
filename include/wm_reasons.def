@@ -124,7 +124,7 @@ WM_REASON(FRAME_STAYS_IN_RAM, EUNSUPPORTED, "unsupported: this frame cannot leav
 WM_REASON(FRAME_HAS_NO_SLOT, EUNSUPPORTED, "unsupported: this frame has no slot to forget")
 WM_REASON(BLOCK_NEEDS_PAGER, EUNSUPPORTED, "unsupported: only a memory with a pager goes back into one block")
 WM_REASON(PART_STAYS, EUNSUPPORTED, "unsupported: this part stays until shutdown")
-WM_REASON(ALLOCATOR_COMES_FIRST, EUNSUPPORTED, "unsupported: an allocator comes first, before other parts are attached")
+WM_REASON(ALLOCATOR_COMES_FIRST, EUNSUPPORTED, "unsupported: an allocator comes first, before anything is allocated, and once")
 WM_REASON(SNAPSHOT_NOT_SUSPENDED, EUNSUPPORTED, "unsupported: snapshots are of a suspended call of an instance and those linked to it")
 WM_REASON(SNAPSHOT_RUNTIME_NOT_RUNNING, EUNSUPPORTED, "unsupported: a snapshot loads into a runtime that is not running")
 WM_REASON(CALL_OF_UNLINKED_INSTANCE, EUNSUPPORTED, "unsupported: a call of an instance not linked to it is in progress")

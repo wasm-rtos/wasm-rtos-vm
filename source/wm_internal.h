@@ -71,18 +71,10 @@ int wm_fail_with(uint32_t reason);
 /* ---- The engine's allocations, and what a store is charged (wm_store.c) ------------------------------------------ */
 
 struct WmStore;
-#if WM_HAS_ALLOCATOR
 void* wm_malloc(size_t size);
 void* wm_calloc(size_t count, size_t size);
 void* wm_realloc(void* ptr, size_t size);
 void wm_free(void* ptr);
-#else
-#include <stdlib.h>
-#define wm_malloc malloc
-#define wm_calloc calloc
-#define wm_realloc realloc
-#define wm_free free
-#endif
 #if WM_STORE_BYTES
 /*
  * Allocations charged to store (NULL: the engine's, charged to none).
@@ -832,7 +824,10 @@ int wm_paging_add(void);
  * the cache, which they share, out of their accounts.
  */
 void wm_set_code_allocator(WmAllocator allocator);
+/* NULL: the C library's. A test may wrap the C library's after allocations; a host lists a WmAllocatorPart. */
 void wm_set_allocator(WmAllocator allocator);
+/* 1 once the C library's allocator gave memory or another was set: no allocator part may come then. */
+int wm_allocator_fixed(void);
 void wm_set_profile(const WmProfile* profile);
 /* What the parts of wm_part.c set (the kinds call them). */
 void wm_set_pager(const WmPager* pager);

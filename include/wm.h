@@ -95,6 +95,12 @@ typedef struct WmPartKind
     int (*attach)(const WmPart* part);
     /* NULL: attached until wm_parts_detach_all. */
     int (*detach)(const WmPart* part);
+    /*
+     * 1: attached before the other parts of a call, wherever it is listed
+     * (an allocator, which comes before anything is allocated): the order of
+     * a list does not matter.
+     */
+    uint8_t first;
 } WmPartKind;
 
 typedef struct WmModule WmModule;
@@ -146,9 +152,8 @@ uint32_t wm_type_slots(uint8_t type);
 
 /*
  * Every allocation the engine makes goes through allocator when one is
- * listed (WmAllocatorPart, first in a host's list; none: the C library): it
- * works as realloc, and a size of 0 frees ptr. A host can count memory
- * with it.
+ * listed (WmAllocatorPart; none: the C library): it works as realloc, and a
+ * size of 0 frees ptr. A host can count memory with it.
  */
 typedef void* (*WmAllocator)(void* ptr, size_t size);
 /* Allocate as the engine does, through that allocator (as realloc; size 0 frees): for a host's linker, counted alike. */
@@ -387,7 +392,8 @@ void wm_host_function_free(WmFunc* func);
  *     static const WmPart* const parts[] = { &wm_fast, &wm_paging, &env.part };
  *     wm_parts_attach(parts, WM_COUNT(parts));
  *
- * Attached in order; on an error the ones attached by that call are detached
+ * Attached in order, kinds marked first (allocators) before the others
+ * wherever they are listed; on an error the ones attached by that call are detached
  * again, and wm_part_failed names the part. A part attached later
  * (wm_part_attach) is seen by modules instantiated after it. Nothing is
  * copied: a list and its parts stay while attached (static const, in
@@ -448,8 +454,9 @@ extern const WmReasonTexts wm_error_texts;
 
 /*
  * Every allocation of the engine from the host's heap (kind wm_allocator),
- * or its code's (wm_code_allocator): first in a list, before anything is
- * made, as what was made before would be freed by another allocator.
+ * or its code's (wm_code_allocator): attached before the other parts of its
+ * list wherever it is listed, and refused once anything was allocated, as
+ * that would be freed by another allocator.
  */
 typedef struct WmAllocatorPart
 {

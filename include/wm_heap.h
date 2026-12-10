@@ -11,7 +11,7 @@
  *
  *   static uint8_t arena[96 * 1024];
  *   static const WmHeapPart heap = { &wm_heap, arena, sizeof(arena) };
- *   static const WmPart* const parts[] = { &heap.part, ... };   (first in the list)
+ *   static const WmPart* const parts[] = { &heap.part, ... };   (anywhere in the list)
  *
  * or make the heap with wm_heap_new and list allocators over it yourself
  * (a kernel that counts memory wraps them). One thread at a time;
@@ -46,7 +46,7 @@ int wm_heap_check(const WmHeap* heap);
 
 /*
  * A heap made in memory (kind wm_heap), the engine's allocator and code
- * allocator; first in a list, as allocators are. Fails when the memory is
+ * allocator; attached before the rest of its list, as allocators are. Fails when the memory is
  * too small.
  */
 typedef struct WmHeapPart

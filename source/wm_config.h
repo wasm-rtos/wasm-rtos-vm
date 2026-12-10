@@ -121,26 +121,12 @@ typedef uint32_t wm_size;
 #define WM_HAS_REF_TYPES 1
 #endif
 /*
- * Allocation through the host's allocator (WM_HAS_ALLOCATOR, off on AVR,
- * where wm_set_allocator does nothing): otherwise the C library's.
- */
-#ifndef WM_HAS_ALLOCATOR
-#ifdef __AVR__
-#define WM_HAS_ALLOCATOR 0
-#else
-#define WM_HAS_ALLOCATOR 1
-#endif
-#endif
-/*
  * WM_STORE_BYTES (wm.h): a store counts every byte allocated for its
  * objects (decision 25), for a host that reports them: each allocation then
  * carries the store it is charged to and its size, in a header before it,
  * so freeing it, or growing it, charges the same store whatever is being
- * done when. Needs a host allocator (not on AVR).
+ * done when.
  */
-#if WM_STORE_BYTES && !WM_HAS_ALLOCATOR
-#error "WM_STORE_BYTES needs WM_HAS_ALLOCATOR"
-#endif
 
 /* ---- The compiler: asked what it can do, never named ------------------------------------------------------------- */
 

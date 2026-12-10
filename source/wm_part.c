@@ -1,6 +1,6 @@
 /*
- * Parts (decision 35): what is attached, in the order it was, lists of
- * parts as one part, and the engine's own parts (the fast loop, paging,
+ * Parts (decision 35): what is attached, kinds marked first before the
+ * others whatever the order of a list (decision 38), lists of parts as one part, and the engine's own parts (the fast loop, paging,
  * allocators, the profile, the pager, code images, the store's limit).
  * Each kind attaches its parts itself: nothing here knows any kind but the
  * list.
@@ -19,31 +19,64 @@ typedef struct WmAttached
 static WmAttached* g_attached;
 static const WmPart* g_failed;
 
-static void detach_range(const WmPart* const* parts, uint32_t count)
+/*
+ * A call attaches in two passes, the kinds marked first, then the others,
+ * each in the order listed; a list inside is walked in each pass, so
+ * nothing depends on where a part is listed.
+ */
+static void detach_pass(const WmPart* const* parts, uint32_t count, uint8_t first)
 {
     while (count-- > 0u)
-        if ((*parts[count])->detach)
-            (void)(*parts[count])->detach(parts[count]);
+    {
+        const WmPartKind* kind = *parts[count];
+        if (kind == &wm_part_list)
+            detach_pass(((const WmPartList*)parts[count])->parts, ((const WmPartList*)parts[count])->count, first);
+        else if (kind->first == first && kind->detach)
+            (void)kind->detach(parts[count]);
+    }
 }
 
-/* Attach in order; on an error detach those this call attached, and remember which part failed. */
-static int attach_range(const WmPart* const* parts, uint32_t count)
+/* Detach in the opposite order: the others, then the first. */
+static void detach_range(const WmPart* const* parts, uint32_t count)
+{
+    detach_pass(parts, count, 0);
+    detach_pass(parts, count, 1);
+}
+
+/* One pass; on an error detach what this pass attached, and remember which part failed. */
+static int attach_pass(const WmPart* const* parts, uint32_t count, uint8_t first)
 {
     for (uint32_t i = 0; i < count; ++i)
     {
-        int result = (*parts[i])->attach(parts[i]);
+        const WmPartKind* kind = *parts[i];
+        int result;
+        if (kind == &wm_part_list)
+            result = attach_pass(((const WmPartList*)parts[i])->parts, ((const WmPartList*)parts[i])->count, first);
+        else if (kind->first != first)
+            continue;
+        else if ((result = kind->attach(parts[i])) != 0 && !g_failed)
+            g_failed = parts[i];
         if (result)
         {
-            if (!g_failed)
-                g_failed = parts[i];
-            detach_range(parts, i);
+            detach_pass(parts, i, first);
             return result;
         }
     }
     return 0;
 }
 
-static int attach(const WmPart* const* parts, uint32_t count, const WmPart* one)
+static int attach_range(const WmPart* const* parts, uint32_t count)
+{
+    int result;
+    if ((result = attach_pass(parts, count, 1)))
+        return result;
+    if ((result = attach_pass(parts, count, 0)))
+        detach_pass(parts, count, 1);
+    return result;
+}
+
+/* Cold, one copy for wm_parts_attach and wm_part_attach (inlined in both, it doubled). */
+WM_COLD static int attach(const WmPart* const* parts, uint32_t count, const WmPart* one)
 {
     WmAttached* node;
     int result;
@@ -117,7 +150,7 @@ static int list_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_part_list = {"part list", list_attach, list_detach};
+const WmPartKind wm_part_list = {"part list", list_attach, list_detach, 0};
 
 /* ---- The engine's own parts ---------------------------------------------------------------------------------- */
 
@@ -133,15 +166,15 @@ static int paging_attach(const WmPart* part)
     return wm_paging_add();
 }
 
-static const WmPartKind fast_kind = {"fast loop", fast_attach, NULL};
-static const WmPartKind paging_kind = {"paging", paging_attach, NULL};
+static const WmPartKind fast_kind = {"fast loop", fast_attach, NULL, 0};
+static const WmPartKind paging_kind = {"paging", paging_attach, NULL, 0};
 const WmPart wm_fast = &fast_kind;
 const WmPart wm_paging = &paging_kind;
 
-/* Before anything is made: what was made before would be freed by another allocator. */
+/* Before the first allocation, and once: a block is freed by the allocator that made it. */
 static int allocator_attach(const WmPart* part)
 {
-    if (g_attached)
+    if (wm_allocator_fixed())
         return WM_FAIL(ALLOCATOR_COMES_FIRST);
     wm_set_allocator(((const WmAllocatorPart*)part)->allocator);
     return 0;
@@ -153,8 +186,8 @@ static int code_allocator_attach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_allocator = {"allocator", allocator_attach, NULL};
-const WmPartKind wm_code_allocator = {"code allocator", code_allocator_attach, NULL};
+const WmPartKind wm_allocator = {"allocator", allocator_attach, NULL, 1};
+const WmPartKind wm_code_allocator = {"code allocator", code_allocator_attach, NULL, 1};
 
 static int profile_attach(const WmPart* part)
 {
@@ -169,7 +202,7 @@ static int profile_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_profile = {"profile", profile_attach, profile_detach};
+const WmPartKind wm_profile = {"profile", profile_attach, profile_detach, 0};
 
 static int pager_attach(const WmPart* part)
 {
@@ -184,7 +217,7 @@ static int pager_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_pager = {"pager", pager_attach, pager_detach};
+const WmPartKind wm_pager = {"pager", pager_attach, pager_detach, 0};
 
 static int frame_pool_attach(const WmPart* part)
 {
@@ -200,7 +233,7 @@ static int frame_pool_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_frame_pool = {"frame pool", frame_pool_attach, frame_pool_detach};
+const WmPartKind wm_frame_pool = {"frame pool", frame_pool_attach, frame_pool_detach, 0};
 
 static int code_images_attach(const WmPart* part)
 {
@@ -215,7 +248,7 @@ static int code_images_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_code_images = {"code images", code_images_attach, code_images_detach};
+const WmPartKind wm_code_images = {"code images", code_images_attach, code_images_detach, 0};
 
 static int store_limit_attach(const WmPart* part)
 {
@@ -230,4 +263,4 @@ static int store_limit_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_store_limit = {"store limit", store_limit_attach, store_limit_detach};
+const WmPartKind wm_store_limit = {"store limit", store_limit_attach, store_limit_detach, 0};
