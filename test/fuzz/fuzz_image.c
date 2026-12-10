@@ -16,7 +16,7 @@
 
 static int file_write(void* context, const void* data, uint32_t size)
 {
-    return fwrite(data, 1, size, (FILE*)context) == size ? NULL : "fuzz: cannot write a seed";
+    return fwrite(data, 1, size, (FILE*)context) == size ? 0 : wm_fail(WM_EIO, WM_REASON_NONE); /* cannot write a seed */
 }
 
 int LLVMFuzzerInitialize(int* argc, char*** argv);

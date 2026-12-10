@@ -812,10 +812,10 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
  * a place is a constant and a call, with nothing shared between the places
  * for the compiler to keep in a register across the loop.
  */
-static WM_COLD int trapped_with(WmRuntime* rt, const WmCode* code, WmInstance* inst, uint32_t reason)
+static WM_COLD int trapped_with(WmRuntime* rt, WmCode* code, WmInstance* inst, uint32_t reason)
 {
 #if WM_HAS_TRACE
-    rt->trap_code = (WmCode*)code;
+    rt->trap_code = code;
     rt->trap_inst = inst;
     rt->trap_depth = rt->depth;
 #else

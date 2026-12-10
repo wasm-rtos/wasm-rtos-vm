@@ -26,15 +26,15 @@ static int buffer_read(void* context, void* data, uint32_t size)
 {
     Buffer* b = (Buffer*)context;
     if (size > b->size - b->at)
-        return "fuzz: the snapshot ends early";
+        return wm_fail(WM_EIO, WM_REASON_NONE); /* the snapshot ends early */
     memcpy(data, b->data + b->at, size);
     b->at += size;
-    return NULL;
+    return 0;
 }
 
 static int file_write(void* context, const void* data, uint32_t size)
 {
-    return fwrite(data, 1, size, ((Buffer*)context)->out) == size ? NULL : "fuzz: cannot write a seed";
+    return fwrite(data, 1, size, ((Buffer*)context)->out) == size ? 0 : wm_fail(WM_EIO, WM_REASON_NONE); /* cannot write a seed */
 }
 
 static WmModule* g_module;
