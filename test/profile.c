@@ -15,20 +15,20 @@ static uint32_t now(void* context)
     return g_clock += 10u;
 }
 static uint32_t g_ticks;
-static WmResult tick(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int tick(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)rt, (void)user, (void)slots, (void)memory;
     ++g_ticks;
-    return NULL;
+    return 0;
 }
 
 static WmFunc* g_tick;
-static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* n, uint32_t nl, uint8_t k, WmExtern* out)
+static int resolve(void* c, const char* mo, uint32_t ml, const char* n, uint32_t nl, uint8_t k, WmExtern* out)
 {
     (void)c, (void)mo, (void)ml, (void)n, (void)nl;
     out->kind = k;
     out->as.func = g_tick;
-    return NULL;
+    return 0;
 }
 
 int main(void)
@@ -67,7 +67,7 @@ int main(void)
 
     /* Stopped by fuel inside $inner, called from run: the frames, innermost first. */
     wm_set_fuel(rt, 50);
-    check(wm_call(rt, export_func(inst, "run"), &arg, NULL) == wm_fuel_exhausted, "a call stops when its fuel ends");
+    check(wm_call(rt, export_func(inst, "run"), &arg, NULL) == WM_STOP_FUEL, "a call stops when its fuel ends");
     count = wm_frames(rt, frames, 4);
     name = count ? wm_func_name(frames[0].module, frames[0].index, &length) : NULL;
     check(count == 2 && frames[0].module == module && frames[0].index == 1 && frames[1].index == 2,

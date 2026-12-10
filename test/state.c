@@ -11,24 +11,24 @@
 static uint8_t g_image[1 << 16];
 static uint32_t g_length, g_at;
 
-static WmResult put(void* context, const void* data, uint32_t size)
+static int put(void* context, const void* data, uint32_t size)
 {
     (void)context;
     if (g_length + size > sizeof(g_image))
-        return "exhaustion: image too large";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* image too large */;
     memcpy(g_image + g_length, data, size);
     g_length += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult get(void* context, void* data, uint32_t size)
+static int get(void* context, void* data, uint32_t size)
 {
     (void)context;
     if (g_at + size > g_length)
-        return "malformed: image too short";
+        return wm_fail(WM_EBADPROGRAM, WM_REASON_NONE) /* image too short */;
     memcpy(data, g_image + g_at, size);
     g_at += size;
-    return NULL;
+    return 0;
 }
 
 int main(int argc, char** argv)
@@ -49,13 +49,13 @@ int main(int argc, char** argv)
     check(size && !wm_module_load(&module, NULL, bytes, size) && !wm_instance_new(&inst, test_store(), module, rt, NULL, NULL), "instantiate");
     if (!inst)
         return 1;
-    check(wm_call(rt, export_func(inst, "grow"), (uint32_t[]){3, 0, 0}, &result) == NULL && result == 1, "grow to 4 pages");
+    check(wm_call(rt, export_func(inst, "grow"), (uint32_t[]){3, 0, 0}, &result) == 0 && result == 1, "grow to 4 pages");
     wm_call(rt, export_func(inst, "fill"), args, &result);
-    check(wm_call(rt, export_func(inst, "sum"), args, &whole) == NULL, "sum it whole");
+    check(wm_call(rt, export_func(inst, "sum"), args, &whole) == 0, "sum it whole");
 
     /* The same sum stopped half way, its state written without the memory. */
     wm_set_fuel(rt, 600);
-    check(wm_call(rt, export_func(inst, "sum"), args, &result) == wm_fuel_exhausted, "a sum stopped by fuel");
+    check(wm_call(rt, export_func(inst, "sum"), args, &result) == WM_STOP_FUEL, "a sum stopped by fuel");
     check(!wm_snapshot_write_state(rt, inst, put, NULL), "its state, without the 256 KiB memory");
     state_length = g_length;
     wm_memory_read(wm_instance_memory(inst), 65536, &before, 4);
@@ -90,7 +90,7 @@ int main(int argc, char** argv)
               "written again right after it loads, the state is the same bytes");
     }
     wm_disable_fuel(rt);
-    check(wm_resume(rt, &result) == NULL && result == whole, "the sum goes on and ends as it would have");
+    check(wm_resume(rt, &result) == 0 && result == whole, "the sum goes on and ends as it would have");
 
     /* A full snapshot of it still has the memory, and a state one needs it. */
     g_length = g_at = 0;

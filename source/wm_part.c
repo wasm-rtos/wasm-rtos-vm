@@ -27,11 +27,11 @@ static void detach_range(const WmPart* const* parts, uint32_t count)
 }
 
 /* Attach in order; on an error detach those this call attached, and remember which part failed. */
-static WmResult attach_range(const WmPart* const* parts, uint32_t count)
+static int attach_range(const WmPart* const* parts, uint32_t count)
 {
     for (uint32_t i = 0; i < count; ++i)
     {
-        WmResult result = (*parts[i])->attach(parts[i]);
+        int result = (*parts[i])->attach(parts[i]);
         if (result)
         {
             if (!g_failed)
@@ -40,16 +40,16 @@ static WmResult attach_range(const WmPart* const* parts, uint32_t count)
             return result;
         }
     }
-    return NULL;
+    return 0;
 }
 
-static WmResult attach(const WmPart* const* parts, uint32_t count, const WmPart* one)
+static int attach(const WmPart* const* parts, uint32_t count, const WmPart* one)
 {
     WmAttached* node;
-    WmResult result;
+    int result;
     g_failed = NULL;
     if (!parts && count)
-        return WM_ERR_INVALID("invalid: no parts");
+        return WM_FAIL(NO_PARTS);
     if ((result = attach_range(parts, count)))
         return result;
     /* After the parts: an allocator among them makes the record too. */
@@ -63,32 +63,32 @@ static WmResult attach(const WmPart* const* parts, uint32_t count, const WmPart*
     node->count = count;
     node->next = g_attached;
     g_attached = node;
-    return NULL;
+    return 0;
 }
 
-WmResult wm_parts_attach(const WmPart* const* parts, uint32_t count) { return attach(parts, count, NULL); }
+int wm_parts_attach(const WmPart* const* parts, uint32_t count) { return attach(parts, count, NULL); }
 
-WmResult wm_part_attach(const WmPart* part) { return attach(&part, 1, part); }
+int wm_part_attach(const WmPart* part) { return attach(&part, 1, part); }
 
 /* The part whose attach failed last, for a host's message: its kind's name. */
 const WmPart* wm_part_failed(void) { return g_failed; }
 
-WmResult wm_part_detach(const WmPart* part)
+int wm_part_detach(const WmPart* part)
 {
-    WmResult result;
+    int result;
     for (WmAttached** at = &g_attached; *at; at = &(*at)->next)
         if ((*at)->one == part)
         {
             WmAttached* node = *at;
             if (!(*part)->detach)
-                return WM_ERR_UNSUPPORTED("unsupported: this part stays until shutdown");
+                return WM_FAIL(PART_STAYS);
             if ((result = (*part)->detach(part)))
                 return result;
             *at = node->next;
             wm_free(node);
-            return NULL;
+            return 0;
         }
-    return WM_ERR_INVALID("invalid: part not attached alone (wm_part_attach)");
+    return WM_FAIL(PART_NOT_ALONE);
 }
 
 void wm_parts_detach_all(void)
@@ -104,30 +104,30 @@ void wm_parts_detach_all(void)
 
 /* ---- A list of parts as one part ------------------------------------------------------------------------------- */
 
-static WmResult list_attach(const WmPart* part)
+static int list_attach(const WmPart* part)
 {
     const WmPartList* list = (const WmPartList*)part;
     return attach_range(list->parts, list->count);
 }
 
-static WmResult list_detach(const WmPart* part)
+static int list_detach(const WmPart* part)
 {
     const WmPartList* list = (const WmPartList*)part;
     detach_range(list->parts, list->count);
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_part_list = {"part list", list_attach, list_detach};
 
 /* ---- The engine's own parts ---------------------------------------------------------------------------------- */
 
-static WmResult fast_attach(const WmPart* part)
+static int fast_attach(const WmPart* part)
 {
     (void)part;
     return wm_fast_add();
 }
 
-static WmResult paging_attach(const WmPart* part)
+static int paging_attach(const WmPart* part)
 {
     (void)part;
     return wm_paging_add();
@@ -139,95 +139,95 @@ const WmPart wm_fast = &fast_kind;
 const WmPart wm_paging = &paging_kind;
 
 /* Before anything is made: what was made before would be freed by another allocator. */
-static WmResult allocator_attach(const WmPart* part)
+static int allocator_attach(const WmPart* part)
 {
     if (g_attached)
-        return WM_ERR_UNSUPPORTED("unsupported: an allocator comes first, before other parts are attached");
+        return WM_FAIL(ALLOCATOR_COMES_FIRST);
     wm_set_allocator(((const WmAllocatorPart*)part)->allocator);
-    return NULL;
+    return 0;
 }
 
-static WmResult code_allocator_attach(const WmPart* part)
+static int code_allocator_attach(const WmPart* part)
 {
     wm_set_code_allocator(((const WmAllocatorPart*)part)->allocator);
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_allocator = {"allocator", allocator_attach, NULL};
 const WmPartKind wm_code_allocator = {"code allocator", code_allocator_attach, NULL};
 
-static WmResult profile_attach(const WmPart* part)
+static int profile_attach(const WmPart* part)
 {
     wm_set_profile((const WmProfile*)part);
-    return NULL;
+    return 0;
 }
 
-static WmResult profile_detach(const WmPart* part)
+static int profile_detach(const WmPart* part)
 {
     (void)part;
     wm_set_profile(NULL);
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_profile = {"profile", profile_attach, profile_detach};
 
-static WmResult pager_attach(const WmPart* part)
+static int pager_attach(const WmPart* part)
 {
     wm_set_pager((const WmPager*)part);
-    return NULL;
+    return 0;
 }
 
-static WmResult pager_detach(const WmPart* part)
+static int pager_detach(const WmPart* part)
 {
     (void)part;
     wm_set_pager(NULL);
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_pager = {"pager", pager_attach, pager_detach};
 
-static WmResult frame_pool_attach(const WmPart* part)
+static int frame_pool_attach(const WmPart* part)
 {
     const WmFramePool* pool = (const WmFramePool*)part;
     wm_set_frame_pool(pool->memory, pool->frames);
-    return NULL;
+    return 0;
 }
 
-static WmResult frame_pool_detach(const WmPart* part)
+static int frame_pool_detach(const WmPart* part)
 {
     (void)part;
     wm_set_frame_pool(NULL, 0);
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_frame_pool = {"frame pool", frame_pool_attach, frame_pool_detach};
 
-static WmResult code_images_attach(const WmPart* part)
+static int code_images_attach(const WmPart* part)
 {
     wm_set_code_images((const WmCodeImages*)part);
-    return NULL;
+    return 0;
 }
 
-static WmResult code_images_detach(const WmPart* part)
+static int code_images_detach(const WmPart* part)
 {
     (void)part;
     wm_set_code_images(NULL);
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_code_images = {"code images", code_images_attach, code_images_detach};
 
-static WmResult store_limit_attach(const WmPart* part)
+static int store_limit_attach(const WmPart* part)
 {
     wm_set_store_growing(((const WmStoreLimit*)part)->growing);
-    return NULL;
+    return 0;
 }
 
-static WmResult store_limit_detach(const WmPart* part)
+static int store_limit_detach(const WmPart* part)
 {
     (void)part;
     wm_set_store_growing(NULL);
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_store_limit = {"store limit", store_limit_attach, store_limit_detach};

@@ -893,3 +893,25 @@ the fields of modules, functions and runtimes for records
 validator keeps, and the callers' tracking. It changes the loop in place
 and the structures, so it is a setting, not a part.
 
+### The Black Pill's 2% with one set of error codes
+
+**Kept anyway** · 2026-12-10
+
+**Tried.** With decision 37 CoreMark on the Black Pill went from 11.19 to
+10.97, while the Mac retired the same instructions and the ESP32 gained
+1.7%. ARM GCC 12 put the register loop's state in high registers: 156
+loads and many adds became 32-bit. Tried on copies, counting `ldr.w` in
+`run_fast` (main 284, the change 403):
+
+| Try | `ldr.w` |
+|---|---:|
+| the traps through one exit and `stop` | 403 |
+| a host trap's reason not through a call | 403 |
+| the traps returning a constant (no call at all) | 391 |
+| the reason stored as a plain write, no call | 403 |
+| `to_integer` returning a reason, to be specialised again | 403 |
+
+**Why kept.** No form of the code tried gave the registers back; the
+register allocator decides for the whole function, so any later change
+could move them again. The user kept the clearer code.
+

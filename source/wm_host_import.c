@@ -71,7 +71,7 @@ int wm_signature(const char* signature, uint8_t params[16], uint32_t* param_coun
     return 0;
 }
 
-WmResult wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out)
+int wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out)
 {
     WmShared* node;
     uint8_t params[16];
@@ -83,10 +83,10 @@ WmResult wm_host_function_shared(const char* signature, WmHostFunction function,
         if (node->function == function && strcmp(node->signature, signature) == 0)
         {
             *out = node->func;
-            return NULL;
+            return 0;
         }
     if (wm_signature(signature, params, &param_count, &result, &result_count) != 0)
-        return WM_ERR_INVALID("invalid: host function signature");
+        return WM_FAIL(HOST_FUNCTION_SIGNATURE);
     if (!(node = (WmShared*)wm_malloc(sizeof(WmShared) + strlen(signature) + 1u)))
         return E_MEMORY;
     /* Shared by every module: the engine's, charged to no store. */
@@ -100,7 +100,7 @@ WmResult wm_host_function_shared(const char* signature, WmHostFunction function,
     node->next = g_shared;
     g_shared = node;
     *out = node->func;
-    return NULL;
+    return 0;
 }
 
 static int name_is(const char* text, uint32_t length, const char* name)
@@ -108,7 +108,7 @@ static int name_is(const char* text, uint32_t length, const char* name)
     return strlen(name) == length && memcmp(text, name, length) == 0;
 }
 
-WmResult wm_host_import_find(const WmModule* program, const char* module, uint32_t module_length, const char* name,
+int wm_host_import_find(const WmModule* program, const char* module, uint32_t module_length, const char* name,
                              uint32_t name_length, WmFunc** out)
 {
     *out = NULL;
@@ -122,32 +122,32 @@ WmResult wm_host_import_find(const WmModule* program, const char* module, uint32
                         return wm_host_function_shared(t->functions[i].signature, t->functions[i].function, out);
             if (t->find)
             {
-                WmResult result = t->find(program, module, module_length, name, name_length, absent, out);
+                int result = t->find(program, module, module_length, name, name_length, absent, out);
                 if (result || *out)
                     return result;
             }
         }
-    return NULL;
+    return 0;
 }
 
-WmResult wm_host_imports_resolve(void* program, const char* module, uint32_t module_length, const char* name,
+int wm_host_imports_resolve(void* program, const char* module, uint32_t module_length, const char* name,
                                  uint32_t name_length, uint8_t kind, WmExtern* out)
 {
     out->kind = kind;
     out->as.func = NULL;
     if (kind != WM_EXTERN_FUNC)
-        return WM_ERR_UNLINKABLE("unlinkable: host tables give only functions");
+        return WM_FAIL(HOST_TABLES_ONLY_FUNCTIONS);
     return wm_host_import_find((const WmModule*)program, module, module_length, name, name_length, &out->as.func);
 }
 
 /* Last, or with first before the tables attached so far. */
-static WmResult table_attach(const WmPart* part, int first)
+static int table_attach(const WmPart* part, int first)
 {
     const WmHostImports* table = (const WmHostImports*)part;
     WmTableNode** at = &g_tables;
     WmTableNode* node;
     if (!table->functions && !table->find)
-        return WM_ERR_INVALID("invalid: a host import table with no functions and no find");
+        return WM_FAIL(HOST_IMPORTS_EMPTY);
     if (!(node = (WmTableNode*)wm_malloc(sizeof(WmTableNode))))
         return E_MEMORY;
     while (!first && *at)
@@ -155,15 +155,15 @@ static WmResult table_attach(const WmPart* part, int first)
     node->table = table;
     node->next = *at;
     *at = node;
-    return NULL;
+    return 0;
 }
 
-static WmResult tables_attach(const WmPart* part) { return table_attach(part, 0); }
+static int tables_attach(const WmPart* part) { return table_attach(part, 0); }
 
-static WmResult tables_attach_first(const WmPart* part) { return table_attach(part, 1); }
+static int tables_attach_first(const WmPart* part) { return table_attach(part, 1); }
 
 /* The last table gone takes the shared functions with it: modules that used them are gone by then. */
-static WmResult tables_detach(const WmPart* part)
+static int tables_detach(const WmPart* part)
 {
     for (WmTableNode** at = &g_tables; *at; at = &(*at)->next)
         if ((*at)->table == (const WmHostImports*)part)
@@ -183,7 +183,7 @@ static WmResult tables_detach(const WmPart* part)
             g_shared = next;
         }
     }
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_host_imports = {"host imports", tables_attach, tables_detach};

@@ -205,7 +205,7 @@ cc -std=c11 -O1 -g $flags -fsanitize=address,undefined source/*.c tools/wm-spec.
 python3 tools/spec.py \$B/wm-spec "\$SPEC" >/dev/null 2>&1 && echo "spec ($label): ok" || { echo "spec ($label): FAIL"; fail=1; }
 EOF
 done <<'EOF'
-small|-DWM_SMALL_SIZES -DWM_TERSE_ERRORS=1
+small|-DWM_SMALL_SIZES
 switch|-DWM_COMPUTED_GOTO=0
 in place|-DWM_PREDECODE=0
 fused|-DWM_PREDECODE=0 -DWM_FUSE=1

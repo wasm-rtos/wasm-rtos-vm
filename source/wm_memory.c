@@ -113,7 +113,7 @@ uint32_t wm_memory_grow(WmMemory* mem, uint32_t delta)
 
 /* ---- Reading and writing across frames ---- */
 
-WmResult wm_memory_pointer(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out)
+int wm_memory_pointer(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out)
 {
     WM_MEMORY_CHANGES(memory);
     *out = NULL;
@@ -122,56 +122,56 @@ WmResult wm_memory_pointer(WmMemory* memory, uint32_t address, uint32_t length, 
     if (memory->data)
     {
         *out = memory->data + address;
-        return NULL;
+        return 0;
     }
 #if WM_HAS_MMU
     return wm_paging_ops->pointer(memory, address, length, out);
 #else
-    return NULL;
+    return 0;
 #endif
 }
 
-WmResult wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t length)
+int wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t length)
 {
     uint8_t* to = (uint8_t*)out;
     if (!in_bounds(memory, address, length))
         return E_OOB;
     /* Nothing to copy: no buffer is needed (memcpy wants one even for 0 bytes). */
     if (!length)
-        return NULL;
+        return 0;
     if (memory->data)
     {
         memcpy(to, memory->data + address, length);
-        return NULL;
+        return 0;
     }
 #if WM_HAS_MMU
     return wm_paging_ops->read(memory, address, to, length);
 #else
-    return NULL;
+    return 0;
 #endif
 }
 
-WmResult wm_memory_write(WmMemory* memory, uint32_t address, const void* data, uint32_t length)
+int wm_memory_write(WmMemory* memory, uint32_t address, const void* data, uint32_t length)
 {
     const uint8_t* from = (const uint8_t*)data;
     WM_MEMORY_CHANGES(memory);
     if (!in_bounds(memory, address, length))
         return E_OOB;
     if (!length)
-        return NULL;
+        return 0;
     if (memory->data)
     {
         memcpy(memory->data + address, from, length);
-        return NULL;
+        return 0;
     }
 #if WM_HAS_MMU
     return wm_paging_ops->write(memory, address, from, length);
 #else
-    return NULL;
+    return 0;
 #endif
 }
 
-WmResult wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length)
+int wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length)
 {
     WM_MEMORY_CHANGES(memory);
     if (!in_bounds(memory, address, length))
@@ -179,16 +179,16 @@ WmResult wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint3
     if (memory->data)
     {
         memset(memory->data + address, value, length);
-        return NULL;
+        return 0;
     }
 #if WM_HAS_MMU
     return wm_paging_ops->fill(memory, address, value, length);
 #else
-    return NULL;
+    return 0;
 #endif
 }
 
-WmResult wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length)
+int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length)
 {
     WM_MEMORY_CHANGES(memory);
     uint8_t chunk[64];
@@ -197,32 +197,32 @@ WmResult wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t l
     if (memory->data)
     {
         memmove(memory->data + to, memory->data + from, length);
-        return NULL;
+        return 0;
     }
     /* In chunks, from the end when the destination is after the source, so overlaps copy right. */
     while (length)
     {
         uint32_t n = length < sizeof(chunk) ? length : (uint32_t)sizeof(chunk);
         uint32_t at = to <= from ? 0 : length - n;
-        WmResult result;
+        int result;
         if ((result = wm_memory_read(memory, from + at, chunk, n)) || (result = wm_memory_write(memory, to + at, chunk, n)))
             return result;
         if (to <= from)
             to += n, from += n;
         length -= n;
     }
-    return NULL;
+    return 0;
 }
 
-WmResult wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int delta)
+int wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int delta)
 {
 #if WM_HAS_MMU
     if (!in_bounds(memory, address, length))
         return E_OOB;
     /* A block with a pager counts its pins too: it does not leave RAM while one is held. Marks are paging's. */
-    return memory->marks && length ? wm_paging_ops->pin(memory, address, length, delta) : NULL;
+    return memory->marks && length ? wm_paging_ops->pin(memory, address, length, delta) : 0;
 #else
     (void)memory, (void)address, (void)length, (void)delta;
-    return NULL;
+    return 0;
 #endif
 }

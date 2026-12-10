@@ -504,20 +504,20 @@ int wm_heap_check(const WmHeap* h)
 static WmHeap* g_heap;
 
 /* Through the allocator's kind, which checks it comes first. */
-static WmResult heap_attach(const WmPart* part)
+static int heap_attach(const WmPart* part)
 {
     static const WmAllocatorPart bottom = {&wm_allocator, wm_heap_allocator};
     const WmHeapPart* own = (const WmHeapPart*)part;
     WmHeap* heap = wm_heap_new(own->memory, own->bytes);
-    WmResult error;
+    int error;
 
     if (!heap)
-        return WM_ERR_INVALID("invalid: the heap's memory is too small");
-    if ((error = wm_allocator.attach(&bottom.part)) != NULL)
+        return WM_FAIL(HEAP_TOO_SMALL);
+    if ((error = wm_allocator.attach(&bottom.part)) != 0)
         return error;
     g_heap = heap;
     wm_set_code_allocator(wm_heap_code_allocator);
-    return NULL;
+    return 0;
 }
 
 const WmPartKind wm_heap = {"heap", heap_attach, NULL};

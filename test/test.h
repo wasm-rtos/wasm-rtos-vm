@@ -14,6 +14,15 @@
 
 static int g_failures;
 
+/* What a result says, for a message: the last reason's text (the engine's texts attached), or ok or stopped. */
+static inline const char* why(int r)
+{
+    static int attached;
+    if (!attached)
+        attached = 1, wm_part_attach(&wm_error_texts.part);
+    return r < 0 ? wm_reason_text(wm_last_reason()) : r > 0 ? "stopped" : "ok";
+}
+
 static inline void check(int ok, const char* what)
 {
     printf("%s %s\n", ok ? "PASS" : "FAIL", what);

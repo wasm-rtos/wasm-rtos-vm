@@ -33,26 +33,26 @@ static int room(void* context, int again)
     return !again;
 }
 
-static WmResult write_frame(void* context, uint32_t* slot, const uint8_t* frame)
+static int write_frame(void* context, uint32_t* slot, const uint8_t* frame)
 {
     (void)context;
     if (g_fail_writes)
-        return "exhaustion: the test's store says no";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* the test's store says no */;
     if (*slot == 0xFFFFFFFFu)
         *slot = g_next_slot++;
     if (!g_slots[*slot])
         g_slots[*slot] = (uint8_t*)malloc(wm_frame_size());
     memcpy(g_slots[*slot], frame, wm_frame_size());
     ++g_written;
-    return NULL;
+    return 0;
 }
 
-static WmResult read_frame(void* context, uint32_t slot, uint8_t* frame)
+static int read_frame(void* context, uint32_t slot, uint8_t* frame)
 {
     (void)context;
     memcpy(frame, g_slots[slot], wm_frame_size());
     ++g_read;
-    return NULL;
+    return 0;
 }
 
 static void drop(void* context, uint32_t slot) { (void)context, (void)slot; }
@@ -79,7 +79,7 @@ int main(int argc, char** argv)
     WmMemory* memory;
     uint32_t pages = 1, whole = 0, result = 0, slices = 0, value = 0;
     unsigned long written;
-    WmResult r;
+    int r;
     if (f)
         fclose(f);
     if (!wm_frame_size())
@@ -103,7 +103,7 @@ int main(int argc, char** argv)
     check(!wm_call(rt, export_func(inst, "sum"), &pages, &whole), "fill and sum it whole");
     wm_set_fuel(rt, 30);
     r = wm_call(rt, export_func(inst, "sum"), &pages, &result);
-    check(r == wm_fuel_exhausted, "the same sum stops by fuel");
+    check(r == WM_STOP_FUEL, "the same sum stops by fuel");
     written = g_written;
     {
         /* The frames fill wrote: those, and only those, need a copy. */
@@ -119,19 +119,19 @@ int main(int argc, char** argv)
                     break;
                 }
         }
-        check(wm_memory_block_out(memory) == NULL && wm_memory_data(memory, NULL) == NULL &&
+        check(wm_memory_block_out(memory) == 0 && wm_memory_data(memory, NULL) == 0 &&
                   wm_memory_block_frames(memory) == 0,
               "between two slices the block goes out: the memory is paged");
         check(wm_pager_resident() == 0, "no frame of it is in RAM");
         check(g_written - written == nonzero && nonzero > 0, "the frames fill wrote were stored, the zero ones not");
     }
-    while (r == wm_fuel_exhausted)
+    while (r == WM_STOP_FUEL)
     {
         ++slices;
         if (slices == 3)
         {
             /* Some frames came back by touch, the rest (with small frames) are in storage: all go back into one block. */
-            check(wm_memory_block_in(memory) == NULL && wm_memory_data(memory, NULL) != NULL &&
+            check(wm_memory_block_in(memory) == 0 && wm_memory_data(memory, NULL) != 0 &&
                       wm_memory_block_frames(memory) == frames_per_page,
                   "a few slices later the memory goes back into one block");
             check(wm_memory_stored(memory) == 0 && wm_pager_resident() == frames_per_page,
@@ -140,7 +140,7 @@ int main(int argc, char** argv)
         wm_set_fuel(rt, 30);
         r = wm_resume(rt, &result);
     }
-    check(r == NULL && result == whole && slices > 3,
+    check(r == 0 && result == whole && slices > 3,
           "the sum goes on paged, then in one block again, and ends as it would have");
     wm_disable_fuel(rt);
     test_instance_free(inst);
@@ -153,7 +153,7 @@ int main(int argc, char** argv)
     value = 0x5A5A5A5Au;
     wm_memory_write(memory, 65536u + 12u, &value, 4);
     written = g_written;
-    check(wm_memory_block_out(memory) == NULL && g_written - written == 1,
+    check(wm_memory_block_out(memory) == 0 && g_written - written == 1,
           "only the one frame written goes to storage");
     value = 0;
     wm_memory_read(memory, 65536u + 12u, &value, 4);
@@ -166,16 +166,16 @@ int main(int argc, char** argv)
     memory = wm_memory_new(test_store(), 1, 4, 16);
     value = 7;
     wm_memory_write(memory, 0, &value, 4);
-    check(wm_memory_pin(memory, 0, 16, 1) == NULL && wm_memory_block_out(memory) != NULL && wm_memory_data(memory, NULL),
+    check(wm_memory_pin(memory, 0, 16, 1) == 0 && wm_memory_block_out(memory) != 0 && wm_memory_data(memory, NULL),
           "a pinned range keeps the block in RAM");
     wm_memory_pin(memory, 0, 16, -1);
-    check(wm_memory_block_out(memory) == NULL && wm_memory_pin(memory, 0, 16, 1) == NULL &&
-              wm_memory_block_in(memory) == wm_page_wait && wm_memory_data(memory, NULL) == NULL,
+    check(wm_memory_block_out(memory) == 0 && wm_memory_pin(memory, 0, 16, 1) == 0 &&
+              wm_memory_block_in(memory) == WM_STOP_PAGE && wm_memory_data(memory, NULL) == NULL,
           "a pinned frame keeps a paged memory paged: try again later");
     wm_memory_pin(memory, 0, 16, -1);
-    check(wm_memory_block_in(memory) == NULL && wm_memory_data(memory, NULL) != NULL, "unpinned, it goes back into one block");
+    check(wm_memory_block_in(memory) == 0 && wm_memory_data(memory, NULL) != 0, "unpinned, it goes back into one block");
     g_fail_writes = 1;
-    check(wm_memory_block_out(memory) != NULL && wm_memory_data(memory, NULL) && wm_memory_block_frames(memory),
+    check(wm_memory_block_out(memory) != 0 && wm_memory_data(memory, NULL) && wm_memory_block_frames(memory),
           "a write that fails keeps the block");
     g_fail_writes = 0;
     value = 0;

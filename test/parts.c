@@ -25,57 +25,57 @@ typedef struct Note
     char letter;
 } Note;
 
-static WmResult note_attach(const WmPart* part)
+static int note_attach(const WmPart* part)
 {
     char letter = ((const Note*)part)->letter;
     if (letter == 'x')
-        return "unsupported: x never attaches";
+        return wm_fail(WM_EUNSUPPORTED, WM_REASON_NONE) /* x never attaches */;
     log_add(letter);
-    return NULL;
+    return 0;
 }
 
-static WmResult note_detach(const WmPart* part)
+static int note_detach(const WmPart* part)
 {
     log_add((char)(((const Note*)part)->letter - 'a' + 'A'));
-    return NULL;
+    return 0;
 }
 
 static const WmPartKind note = {"note", note_attach, note_detach};
 static const Note a = {&note, 'a'}, b = {&note, 'b'}, c = {&note, 'c'}, d = {&note, 'd'};
 static const Note e = {&note, 'e'}, f = {&note, 'f'}, x = {&note, 'x'}, g = {&note, 'g'};
 
-static WmResult add(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int add(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)rt, (void)user, (void)memory;
     slots[0] = slots[0] + slots[1];
-    return NULL;
+    return 0;
 }
 
-static WmResult twice(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int twice(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)rt, (void)user, (void)memory;
     slots[0] *= 2u;
-    return NULL;
+    return 0;
 }
 
-static WmResult thrice(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int thrice(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)rt, (void)user, (void)memory;
     slots[0] *= 3u;
-    return NULL;
+    return 0;
 }
 
 static const WmHostImport env_functions[] = {{"add", "i(ii)", add}};
 static const WmHostImports env = {&wm_host_imports, "env", env_functions, WM_COUNT(env_functions), NULL};
 
 /* A table that finds its functions itself: "extra" only, twice or (asked as the last word) thrice. */
-static WmResult extra_find(const WmModule* program, const char* module, uint32_t module_length, const char* name,
+static int extra_find(const WmModule* program, const char* module, uint32_t module_length, const char* name,
                            uint32_t name_length, int absent, WmFunc** out)
 {
     (void)program, (void)name, (void)name_length;
     if (module_length != 5 || memcmp(module, "extra", 5) != 0)
-        return NULL;
-    return absent ? wm_host_function_shared("i(i)", thrice, out) : NULL;
+        return 0;
+    return absent ? wm_host_function_shared("i(i)", thrice, out) : 0;
 }
 
 static const WmHostImports extra = {&wm_host_imports, NULL, NULL, 0, extra_find};
@@ -92,7 +92,7 @@ static uint8_t* load(const char* path, uint32_t* size)
 }
 
 /* run(n) of a fresh instance linked by the tables: (n + 1) * k, or 0 when it does not link. */
-static uint32_t run(WmModule* module, uint32_t n, WmResult* error)
+static uint32_t run(WmModule* module, uint32_t n, int* error)
 {
     WmRuntime* rt = wm_runtime_new(test_store(), 4096, 16);
     WmInstance* inst = NULL;
@@ -113,38 +113,38 @@ int main(void)
     static const WmPart* const failing[] = {&e.part, &f.part, &x.part, &g.part};
     static const WmPart* const tables[] = {&env.part, &extra.part};
     WmModule* module = NULL;
-    WmResult error = NULL;
+    int error = 0;
     uint32_t size = 0;
     uint8_t* bytes = load("test/parts.wasm", &size);
 
-    check(wm_parts_attach(parts, WM_COUNT(parts)) == NULL && strcmp(g_log, "abcd") == 0,
+    check(wm_parts_attach(parts, WM_COUNT(parts)) == 0 && strcmp(g_log, "abcd") == 0,
           "a list attaches in order, a list inside it in its place");
     g_log[0] = 0;
-    check(wm_parts_attach(failing, WM_COUNT(failing)) != NULL && strcmp(g_log, "efFE") == 0 &&
+    check(wm_parts_attach(failing, WM_COUNT(failing)) != 0 && strcmp(g_log, "efFE") == 0 &&
               wm_part_failed() == &x.part && strcmp((*wm_part_failed())->name, "note") == 0,
           "an error undoes what its call attached, the last first, and names the part");
-    check(wm_part_detach(&wm_fast) != NULL, "a part not attached alone is not detached");
+    check(wm_part_detach(&wm_fast) != 0, "a part not attached alone is not detached");
 
-    check(wm_module_load(&module, NULL, bytes, size) == NULL, "the module loads");
-    check(run(module, 4, &error) == 0 && error != NULL, "without tables a module with imports does not link");
-    check(wm_parts_attach(tables, WM_COUNT(tables)) == NULL, "host import tables attach");
-    check(run(module, 4, &error) == 15 && error == NULL,
+    check(wm_module_load(&module, NULL, bytes, size) == 0, "the module loads");
+    check(run(module, 4, &error) == 0 && error != 0, "without tables a module with imports does not link");
+    check(wm_parts_attach(tables, WM_COUNT(tables)) == 0, "host import tables attach");
+    check(run(module, 4, &error) == 15 && error == 0,
           "linked by the tables: env.add by name, extra.twice as the last word of find (thrice)");
     {
         WmFunc *a = NULL, *b = NULL;
-        check(wm_host_function_shared("i(ii)", add, &a) == NULL && wm_host_function_shared("i(ii)", add, &b) == NULL &&
+        check(wm_host_function_shared("i(ii)", add, &a) == 0 && wm_host_function_shared("i(ii)", add, &b) == 0 &&
                   a == b && a != NULL,
               "a function is made once and shared");
-        check(wm_host_function_shared("i(q)", add, &a) != NULL, "a signature with no such type is refused");
+        check(wm_host_function_shared("i(q)", add, &a) != 0, "a signature with no such type is refused");
     }
-    check(wm_part_attach(&extra_twice.part) == NULL && run(module, 4, &error) == 10,
+    check(wm_part_attach(&extra_twice.part) == 0 && run(module, 4, &error) == 10,
           "a table attached later that has the name links it before any find's last word (twice)");
-    check(wm_part_detach(&extra_twice.part) == NULL, "a table attached alone detaches");
+    check(wm_part_detach(&extra_twice.part) == 0, "a table attached alone detaches");
 
     g_log[0] = 0;
     wm_parts_detach_all();
     check(strcmp(g_log, "DCBA") == 0, "everything detaches, the last first, lists inside out");
-    check(run(module, 4, &error) == 0 && error != NULL, "with the tables gone the module no longer links");
+    check(run(module, 4, &error) == 0 && error != 0, "with the tables gone the module no longer links");
     wm_module_free(module);
     free(bytes);
     return summary();

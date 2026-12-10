@@ -273,44 +273,6 @@ typedef uint32_t wm_size;
 #define WM_OP static WM_NOINLINE
 #endif
 
-/* ---- How errors read --------------------------------------------------------------------------------------------- */
-
-/*
- * Error messages. Terse errors (the default on AVR, where string constants
- * take RAM) keep only the kind: "trap", "invalid" and so on.
- */
-#ifndef WM_TERSE_ERRORS
-#ifdef __AVR__
-#define WM_TERSE_ERRORS 1
-#else
-#define WM_TERSE_ERRORS 0
-#endif
-#endif
-
-#if WM_TERSE_ERRORS
-extern const char wm_error_malformed[];
-extern const char wm_error_invalid[];
-extern const char wm_error_unlinkable[];
-extern const char wm_error_trap[];
-extern const char wm_error_exhaustion[];
-extern const char wm_error_unsupported[];
-#define WM_ERR_MALFORMED(text) wm_error_malformed
-#define WM_ERR_INVALID(text) wm_error_invalid
-#define WM_ERR_UNLINKABLE(text) wm_error_unlinkable
-#define WM_ERR_TRAP(text) wm_error_trap
-#define WM_ERR_EXHAUSTION(text) wm_error_exhaustion
-#define WM_ERR_UNSUPPORTED(text) wm_error_unsupported
-#else
-#define WM_ERR_MALFORMED(text) text
-#define WM_ERR_INVALID(text) text
-#define WM_ERR_UNLINKABLE(text) text
-#define WM_ERR_TRAP(text) text
-#define WM_ERR_EXHAUSTION(text) text
-#define WM_ERR_UNSUPPORTED(text) text
-#endif
-/* The heap had no room: the one error every part of the engine gives for it. */
-#define E_MEMORY WM_ERR_EXHAUSTION("exhaustion: out of memory")
-
 /* ---- Tables and programs in flash (AVR) -------------------------------------------------------------------------- */
 
 /* Read-only tables: in flash on AVR, read with WM_ROM8 and WM_ROM32. */

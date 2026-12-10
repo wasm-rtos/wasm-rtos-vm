@@ -37,7 +37,7 @@ static int room(void* context, int again)
     return 1;
 }
 
-static WmResult write_frame(void* context, uint32_t* slot, const uint8_t* frame)
+static int write_frame(void* context, uint32_t* slot, const uint8_t* frame)
 {
     (void)context;
     if (*slot == 0xFFFFFFFFu)
@@ -46,14 +46,14 @@ static WmResult write_frame(void* context, uint32_t* slot, const uint8_t* frame)
         g_slots[*slot] = (uint8_t*)malloc(wm_frame_size());
     memcpy(g_slots[*slot], frame, wm_frame_size());
     ++g_written;
-    return NULL;
+    return 0;
 }
 
-static WmResult read_frame(void* context, uint32_t slot, uint8_t* frame)
+static int read_frame(void* context, uint32_t slot, uint8_t* frame)
 {
     (void)context;
     memcpy(frame, g_slots[slot], wm_frame_size());
-    return NULL;
+    return 0;
 }
 
 static void drop(void* context, uint32_t slot) { (void)context, (void)slot; }
@@ -68,7 +68,7 @@ static int block(void* context, uint32_t frames)
 static const WmPager g_pager = {&wm_pager, NULL, reserve, room, write_frame, read_frame, drop, NULL, NULL, NULL, block};
 
 static WmInstance* g_paged_inst;
-static WmResult resolve(void* user, const char* module, uint32_t module_len, const char* name, uint32_t name_len,
+static int resolve(void* user, const char* module, uint32_t module_len, const char* name, uint32_t name_len,
                         uint8_t kind, WmExtern* out)
 {
     (void)user, (void)module, (void)module_len, (void)kind;
@@ -233,7 +233,7 @@ int main(void)
     /* 4. A run stopped by fuel and resumed after its memory was copied: the copies do not hold. */
     {
         uint32_t pages = 2;
-        WmResult r;
+        int r;
         memory = fresh(module, rt, &inst);
         free(before);
         before = contents(memory, bytes_in);
@@ -241,7 +241,7 @@ int main(void)
         r = wm_call(rt, export_func(inst, "add"), &pages, NULL);
         wm_disable_fuel(rt);
         clean_all(memory);
-        while (r == wm_fuel_exhausted)
+        while (r == WM_STOP_FUEL)
             r = wm_resume(rt, NULL);
         for (uint32_t at = 0; at < bytes_in; at += 4096)
         {
@@ -253,7 +253,7 @@ int main(void)
         written = g_written;
         wm_memory_block_out(memory);
         after = contents(memory, bytes_in);
-        check(r == NULL && g_written > written && !memcmp(before, after, bytes_in),
+        check(r == 0 && g_written > written && !memcmp(before, after, bytes_in),
               "a run resumed after the copies were made changes the memory, and it is written again");
         free(after);
     }

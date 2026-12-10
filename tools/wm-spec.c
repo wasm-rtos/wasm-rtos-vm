@@ -19,6 +19,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * A failure as the spec suite reads it: the reason's text, which starts with
+ * its kind; a failure of the tool's own (no reason) by its code's kind.
+ */
+static const char* text_of(int result)
+{
+    const char* text = wm_reason_text(wm_last_reason());
+    if (result > 0)
+        return "stopped";
+    if (*text)
+        return text;
+    switch (-result)
+    {
+        case WM_ETRAPPED: return "trap:";
+        case WM_ENOMEM: return "exhaustion:";
+        case WM_EUNLINKABLE: return "unlinkable:";
+        case WM_EBADPROGRAM: return "invalid:";
+        default: return "unsupported:";
+    }
+}
+
 /* The store this program's objects are made in (decision 25): one for the whole run. */
 static WmStore* test_store(void)
 {
@@ -66,27 +87,27 @@ static void* code_allocator(void* ptr, size_t size)
     return g_code_refused ? NULL : realloc(ptr, size);
 }
 
-static WmResult image_put(void* context, const void* data, uint32_t size)
+static int image_put(void* context, const void* data, uint32_t size)
 {
     uint32_t** image = (uint32_t**)context;
     uint32_t* grown = (uint32_t*)realloc(*image, g_image_size + size);
     if (!grown)
-        return "spec: out of memory for an image";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE); /* out of memory for an image */
     memcpy((uint8_t*)grown + g_image_size, data, size);
     *image = grown;
     g_image_size += size;
-    return NULL;
+    return 0;
 }
 
 /* The module's image, written and mapped; a module that cannot be predecoded goes on without. */
 static void map_image(WmModule* module, uint32_t at)
 {
-    WmResult result;
+    int result;
     g_code_refused = 0;
     g_image_size = 0;
     result = wm_code_image_write(module, image_put, &g_images[at]);
     if (!result && (result = wm_code_image_map(module, g_images[at], g_image_size)))
-        printf("error image: %s\n", result);
+        printf("error image: %s\n", text_of(result));
     g_code_refused = WM_SPEC_IMAGE == 1;
 }
 #endif
@@ -129,13 +150,13 @@ static WmGlobal* g_globals[4];
 static WmTable* g_table;
 static WmMemory* g_memory;
 
-static WmResult print_host(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int print_host(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)runtime;
     (void)user;
     (void)slots;
     (void)memory;
-    return NULL;
+    return 0;
 }
 
 static void make_spectest(void)
@@ -176,7 +197,7 @@ static WmInstance* find(Named* list, int count, const char* name, uint32_t lengt
     return NULL;
 }
 
-static WmResult resolve(void* context, const char* module, uint32_t module_length, const char* name,
+static int resolve(void* context, const char* module, uint32_t module_length, const char* name,
                         uint32_t name_length, uint8_t kind, WmExtern* out)
 {
     (void)context;
@@ -191,34 +212,34 @@ static WmResult resolve(void* context, const char* module, uint32_t module_lengt
             {
                 out->kind = WM_EXTERN_FUNC;
                 out->as.func = g_print[i];
-                return NULL;
+                return 0;
             }
         for (int i = 0; i < 4; ++i)
             if (text_is(name, name_length, globals[i]))
             {
                 out->kind = WM_EXTERN_GLOBAL;
                 out->as.global = g_globals[i];
-                return NULL;
+                return 0;
             }
         if (text_is(name, name_length, "table"))
         {
             out->kind = WM_EXTERN_TABLE;
             out->as.table = g_table;
-            return NULL;
+            return 0;
         }
         if (text_is(name, name_length, "memory"))
         {
             out->kind = WM_EXTERN_MEMORY;
             out->as.memory = g_memory;
-            return NULL;
+            return 0;
         }
-        return "unlinkable: unknown import";
+        return wm_fail(WM_EUNLINKABLE, WM_REASON_UNKNOWN_IMPORT);
     }
     {
         WmInstance* instance = find(g_registered, g_registered_count, module, module_length);
         if (!instance)
-            return "unlinkable: unknown import";
-        return wm_instance_export(instance, name, name_length, out) ? "unlinkable: unknown import" : NULL;
+            return wm_fail(WM_EUNLINKABLE, WM_REASON_UNKNOWN_IMPORT);
+        return wm_instance_export(instance, name, name_length, out) ? wm_fail(WM_EUNLINKABLE, WM_REASON_UNKNOWN_IMPORT) : 0;
     }
 }
 
@@ -307,7 +328,7 @@ static void command(char* line)
         uint8_t* bytes = read_file(words[1], &size);
         WmModule* module;
         WmInstance* instance;
-        WmResult result;
+        int result;
         if (!bytes)
         {
             printf("error cannot read %s\n", words[1]);
@@ -316,7 +337,7 @@ static void command(char* line)
         result = wm_module_load(&module, NULL, bytes, size);
         if (result || words[0][0] == 'c')
         {
-            printf(result ? "error %s\n" : "ok\n", result);
+            printf(result ? "error %s\n" : "ok\n", result ? text_of(result) : "");
             if (!result)
                 wm_module_free(module);
             free(bytes);
@@ -330,7 +351,7 @@ static void command(char* line)
         result = wm_instance_new(&instance, test_store(), module, g_runtime, resolve, NULL);
         if (result)
         {
-            printf("error %s\n", result);
+            printf("error %s\n", text_of(result));
             return;
         }
         if (strcmp(words[3], "1") == 0)
@@ -388,7 +409,7 @@ static void command(char* line)
             uint32_t results[256] = {0};
             uint32_t at = 0;
             WmFunc* f = ext.as.func;
-            WmResult result;
+            int result;
             for (int i = 3; i < count; ++i)
             {
                 char* colon = strchr(words[i], ':');
@@ -418,7 +439,7 @@ static void command(char* line)
 #endif
             if (result)
             {
-                printf("error %s\n", result);
+                printf("error %s\n", text_of(result));
                 return;
             }
             printf("ok");
@@ -460,7 +481,7 @@ static int take_one(void)
     uint32_t at;
     for (uint32_t step = 0; step < 3u * wm_pager_resident() && wm_pager_hand(&m, &at); ++step)
         if (wm_memory_frame_look(m, at) == 0)
-            return wm_memory_frame_take(m, at) == NULL && ++g_taken;
+            return wm_memory_frame_take(m, at) == 0 && ++g_taken;
     return 0;
 }
 
@@ -475,14 +496,14 @@ static int test_room(void* context, int again)
     return 1;
 }
 
-static WmResult test_write(void* context, uint32_t* slot, const uint8_t* frame)
+static int test_write(void* context, uint32_t* slot, const uint8_t* frame)
 {
     uint32_t i = 0;
     (void)context;
     if (*slot != 0xFFFFFFFFu)
     {
         memcpy(g_slots[*slot], frame, wm_frame_size());
-        return NULL;
+        return 0;
     }
     while (i < g_slot_count && g_slots[i])
         ++i;
@@ -490,24 +511,24 @@ static WmResult test_write(void* context, uint32_t* slot, const uint8_t* frame)
     {
         uint8_t** slots = (uint8_t**)realloc(g_slots, (g_slot_count * 2u + 8u) * sizeof(uint8_t*));
         if (!slots)
-            return "exhaustion: no storage";
+            return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* no storage */;
         memset(slots + g_slot_count, 0, (g_slot_count + 8u) * sizeof(uint8_t*));
         g_slots = slots;
         g_slot_count = g_slot_count * 2u + 8u;
     }
     if (!(g_slots[i] = (uint8_t*)malloc(wm_frame_size())))
-        return "exhaustion: no storage";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* no storage */;
     memcpy(g_slots[i], frame, wm_frame_size());
     *slot = i;
-    return NULL;
+    return 0;
 }
 
-static WmResult test_read(void* context, uint32_t slot, uint8_t* frame)
+static int test_read(void* context, uint32_t slot, uint8_t* frame)
 {
     (void)context;
     memcpy(frame, g_slots[slot], wm_frame_size());
     ++g_back;
-    return NULL;
+    return 0;
 }
 
 static void test_drop(void* context, uint32_t slot)
@@ -522,6 +543,7 @@ static const WmPager g_test_pager = {&wm_pager, NULL, test_reserve, test_room, t
 
 int main(void)
 {
+    wm_part_attach(&wm_error_texts.part);
 #ifndef WM_SPEC_BARE
     wm_fast_add();
     wm_paging_add();

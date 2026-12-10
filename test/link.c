@@ -62,10 +62,10 @@ static int loads(uint32_t count, uint8_t type)
     uint32_t size;
     uint8_t* bytes = wide_type(count, type, &size);
     WmModule* m = NULL;
-    WmResult result = wm_module_load(&m, NULL, bytes, size);
+    int result = wm_module_load(&m, NULL, bytes, size);
     wm_module_free(m);
     free(bytes);
-    return result == NULL;
+    return result == 0;
 }
 
 static int is(const char* s, uint32_t length, const char* want)
@@ -74,24 +74,24 @@ static int is(const char* s, uint32_t length, const char* want)
 }
 
 /* Functions are left for wm_instance_link_function; the global is the host's. */
-static WmResult resolve(void* context, const char* module, uint32_t module_length, const char* name,
+static int resolve(void* context, const char* module, uint32_t module_length, const char* name,
                         uint32_t name_length, uint8_t kind, WmExtern* out)
 {
     (void)context, (void)module, (void)module_length, (void)name, (void)name_length;
     out->kind = kind;
     if (kind == WM_EXTERN_GLOBAL)
         out->as.global = g_base;
-    return NULL;
+    return 0;
 }
 
-static WmResult host_twice(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
+static int host_twice(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)runtime, (void)user, (void)memory;
     slots[0] *= 2u;
-    return NULL;
+    return 0;
 }
 
-static uint32_t call(WmRuntime* rt, WmInstance* inst, const char* name, WmResult* error)
+static uint32_t call(WmRuntime* rt, WmInstance* inst, const char* name, int* error)
 {
     uint32_t result = 0;
     *error = wm_call(rt, export_func(inst, name), NULL, &result);
@@ -114,7 +114,7 @@ int main(void)
     WmExtern e;
     WmTable* table;
     const uint8_t* bytes;
-    WmResult r;
+    int r;
 
     g_base = wm_global_new(test_store(), WM_I64, 0, 1u);
     add_section(prog_bytes, &prog_size, "wasm-rtos.test", "abc");
@@ -171,27 +171,27 @@ int main(void)
     check(!wm_instance_new(&lib_inst, test_store(), lib, rt, NULL, NULL) && !wm_instance_new(&inst, test_store(), prog, rt, resolve, NULL),
           "the library, then the program with its functions unresolved");
     call(rt, inst, "run", &r);
-    check(r != NULL, "an unlinked import traps");
-    check(wm_instance_link_function(inst, 0, export_func(lib_inst, "add")) == NULL &&
-              call(rt, inst, "run", &r) == 5 && r == NULL,
+    check(r != 0, "an unlinked import traps");
+    check(wm_instance_link_function(inst, 0, export_func(lib_inst, "add")) == 0 &&
+              call(rt, inst, "run", &r) == 5 && r == 0,
           "add linked: run gives 2 + 3");
-    check(wm_instance_link_function(inst, 0, export_func(lib_inst, "add")) != NULL,
+    check(wm_instance_link_function(inst, 0, export_func(lib_inst, "add")) != 0,
           "linking it again is refused");
-    check(wm_instance_link_function(inst, 1, export_func(lib_inst, "add")) != NULL,
+    check(wm_instance_link_function(inst, 1, export_func(lib_inst, "add")) != 0,
           "a function of another type is refused");
-    check(wm_instance_link_function(inst, 3, export_func(lib_inst, "seven")) != NULL &&
-              wm_instance_link_function(inst, 1, NULL) != NULL,
+    check(wm_instance_link_function(inst, 3, export_func(lib_inst, "seven")) != 0 &&
+              wm_instance_link_function(inst, 1, NULL) != 0,
           "past the function imports, or nothing, is refused");
     check(!wm_instance_new(&other, test_store(), prog, rt, resolve, NULL) &&
-              wm_instance_link_function(inst, 2, export_func(other, "twice")) != NULL,
+              wm_instance_link_function(inst, 2, export_func(other, "twice")) != 0,
           "another instance's import, still unlinked, is refused as the target");
-    check(wm_instance_link_function(inst, 1, export_func(lib_inst, "seven")) == NULL &&
-              call(rt, inst, "indirect", &r) == 7 && r == NULL,
+    check(wm_instance_link_function(inst, 1, export_func(lib_inst, "seven")) == 0 &&
+              call(rt, inst, "indirect", &r) == 7 && r == 0,
           "seven linked: the table entry made of the import calls it");
-    check(wm_instance_link_function(inst, 2, twice) == NULL && call(rt, inst, "doubled", &r) == 42 && r == NULL,
+    check(wm_instance_link_function(inst, 2, twice) == 0 && call(rt, inst, "doubled", &r) == 42 && r == 0,
           "a host function linked: doubled gives 42");
-    check(wm_instance_link_function(other, 2, export_func(inst, "twice")) == NULL &&
-              wm_instance_link_function(other, 0, export_func(lib_inst, "add")) == NULL &&
+    check(wm_instance_link_function(other, 2, export_func(inst, "twice")) == 0 &&
+              wm_instance_link_function(other, 0, export_func(lib_inst, "add")) == 0 &&
               call(rt, other, "doubled", &r) == 42 && call(rt, other, "run", &r) == 5,
           "once linked, an import is a target for another instance");
 
@@ -214,18 +214,18 @@ int main(void)
     check(wm_global_get(g_base) == 77u, "a global the host made, set by the host");
 
     /* Tables. */
-    check(wm_instance_export(inst, "table", 5, &e) == NULL && wm_table_size(e.as.table) == 1 &&
+    check(wm_instance_export(inst, "table", 5, &e) == 0 && wm_table_size(e.as.table) == 1 &&
               wm_table_get(e.as.table, 0) != NULL && wm_table_get(e.as.table, 1) == NULL,
           "the program's table: 1 entry, set by its element segment; past it, NULL");
     table = wm_table_new(test_store(), WM_FUNCREF, 2u, 2u);
-    check(wm_table_get(table, 0) == NULL && wm_table_set(table, 1, export_func(lib_inst, "seven")) == NULL &&
+    check(wm_table_get(table, 0) == 0 && wm_table_set(table, 1, export_func(lib_inst, "seven")) == 0 &&
               wm_table_get(table, 1) == export_func(lib_inst, "seven"),
           "a new table: null, then set and read back");
-    check(wm_table_set(table, 2, NULL) != NULL && wm_table_set(table, 1, NULL) == NULL && wm_table_get(table, 1) == NULL,
+    check(wm_table_set(table, 2, NULL) != 0 && wm_table_set(table, 1, NULL) == 0 && wm_table_get(table, 1) == 0,
           "past its end refused; set to null");
     wm_table_free(table);
     table = wm_table_new(test_store(), WM_EXTERNREF, 1u, 1u);
-    check(wm_table_set(table, 0, twice) != NULL && wm_table_get(table, 0) == NULL, "an externref table: refused");
+    check(wm_table_set(table, 0, twice) != 0 && wm_table_get(table, 0) == 0, "an externref table: refused");
     wm_table_free(table);
 
     /* A function's slots fit 16 bits: a type of more is refused, by its slots (i64 takes two), not its count. */

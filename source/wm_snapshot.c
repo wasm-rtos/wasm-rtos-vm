@@ -48,14 +48,13 @@
 /* Zero runs shorter than this are written as data. */
 #define MIN_ZERO_RUN 32u
 
-const char wm_snapshot_invalid[] = "snapshot does not fit this module or runtime";
 
 typedef struct Stream
 {
     WmSnapshotWrite write;
     WmSnapshotRead read;
     void* context;
-    WmResult error;
+    int error;
     uint32_t crc;
 } Stream;
 
@@ -198,7 +197,7 @@ static int add_ref(Group* g, uint8_t type, uintptr_t ref)
 }
 
 /* The group of inst, the same for the same links: what a snapshot is written of and read into. */
-static WmResult group_make(Group* g, WmInstance* inst)
+static int group_make(Group* g, WmInstance* inst)
 {
     int ok = add((void***)&g->insts, &g->count, inst);
     for (uint32_t i = 0; ok && i < g->count; ++i)
@@ -232,7 +231,7 @@ static WmResult group_make(Group* g, WmInstance* inst)
         group_free(g);
         return E_MEMORY;
     }
-    return NULL;
+    return 0;
 }
 
 /* A function's number across the group, or WM_NONE: the instance that holds its object, else (a host's) an import bound to it. */
@@ -251,13 +250,13 @@ static uint32_t group_index(const Group* g, const WmFunc* f)
     return WM_NONE;
 }
 
-/* The function of that number, its object made if it has none yet (decision 33): wm_snapshot_invalid past the group. */
-static WmResult group_func(const Group* g, uint32_t number, WmFunc** out)
+/* The function of that number, its object made if it has none yet (decision 33): -WM_EMISMATCH past the group. */
+static int group_func(const Group* g, uint32_t number, WmFunc** out)
 {
     for (uint32_t i = 0; i < g->count; ++i)
         if (number - g->bases[i] < g->insts[i]->module->func_count)
-            return (*out = wm_instance_func(g->insts[i], number - g->bases[i])) ? NULL : E_MEMORY;
-    return wm_snapshot_invalid;
+            return (*out = wm_instance_func(g->insts[i], number - g->bases[i])) ? 0 : E_MEMORY;
+    return WM_FAIL(SNAPSHOT_MISMATCH);
 }
 
 /* The number of a function that runs, its code in its instance: its own index there; WM_NONE outside the group. */
@@ -308,7 +307,7 @@ typedef struct Place
     uint32_t fp;
 } Place;
 
-static WmResult place_of(const WmRuntime* rt, WmCode* code, WmInstance* inst, const uint8_t* pc, const WmSide* st,
+static int place_of(const WmRuntime* rt, WmCode* code, WmInstance* inst, const uint8_t* pc, const WmSide* st,
                          const uint32_t* fp, int inplace, Place* out)
 {
     const WmModule* m = inst->module;
@@ -325,7 +324,7 @@ static WmResult place_of(const WmRuntime* rt, WmCode* code, WmInstance* inst, co
     {
         out->offset = (uint32_t)(pc - m->bytes);
         out->side = code->side + (uint32_t)(st - code->tail->side);
-        return NULL;
+        return 0;
     }
 #else
     (void)inplace;
@@ -337,7 +336,7 @@ static WmResult place_of(const WmRuntime* rt, WmCode* code, WmInstance* inst, co
 #endif
     out->offset = (uint32_t)(pc - m->bytes);
     out->side = (uint32_t)(st - m->side);
-    return NULL;
+    return 0;
 }
 
 static void put_place(Stream* s, const Group* g, const Place* p)
@@ -391,15 +390,15 @@ static int same_type(const WmType* a, const WmType* b)
  * as high as the innermost frame's code says. With refs (one byte a
  * slot, zeroed), where function references start on the stack.
  */
-static WmResult walk(const Place* places, uint32_t count, uint32_t base, uint32_t stack_slots, int check, uint8_t* refs)
+static int walk(const Place* places, uint32_t count, uint32_t base, uint32_t stack_slots, int check, uint8_t* refs)
 {
-    WmResult result = NULL;
+    int result = 0;
     WmCodeStack at;
     WmCodeStack before;
     memset(&at, 0, sizeof(at));
     memset(&before, 0, sizeof(before));
     if (check && (!count || places[0].fp != base))
-        return wm_snapshot_invalid;
+        return WM_FAIL(SNAPSHOT_MISMATCH);
     for (uint32_t k = 0; k < count && !result; ++k)
     {
         const Place* p = &places[k];
@@ -426,12 +425,12 @@ static WmResult walk(const Place* places, uint32_t count, uint32_t base, uint32_
                 /* Short of heap it says so (the task waits, wasm-rtos decision 19); a caller not at a call is invalid. */
                 memset(&before, 0, sizeof(before));
                 if (!result)
-                    result = wm_snapshot_invalid;
+                    result = WM_FAIL(SNAPSHOT_MISMATCH);
                 break;
             }
         }
         if (check && at.side != p->side)
-            result = wm_snapshot_invalid;
+            result = WM_FAIL(SNAPSHOT_MISMATCH);
         operands = at.types;
         operand_count = at.count;
         operand_slots = at.slots;
@@ -447,27 +446,27 @@ static WmResult walk(const Place* places, uint32_t count, uint32_t base, uint32_
             uint32_t args = next_type->param_count + (op == WM_OP_CALL_INDIRECT);
             uint32_t arg_slots = next->code->param_slots + (op == WM_OP_CALL_INDIRECT);
             if (op != WM_OP_CALL && op != WM_OP_CALL_INDIRECT)
-                result = wm_snapshot_invalid;
+                result = WM_FAIL(SNAPSHOT_MISMATCH);
             else if (check && op == WM_OP_CALL && !calls(p->inst, index, next))
-                result = wm_snapshot_invalid;
+                result = WM_FAIL(SNAPSHOT_MISMATCH);
             else if (check && op == WM_OP_CALL_INDIRECT && !same_type(next_type, &m->types[index]))
-                result = wm_snapshot_invalid;
+                result = WM_FAIL(SNAPSHOT_MISMATCH);
             else if (before.count < args || before.slots < arg_slots)
-                result = wm_snapshot_invalid;
+                result = WM_FAIL(SNAPSHOT_MISMATCH);
             operands = before.types;
             operand_count = before.count - args;
             operand_slots = before.slots - arg_slots;
             end = next->fp;
             if (check && next->fp != p->fp + code->param_slots + code->local_slots + operand_slots)
-                result = wm_snapshot_invalid;
+                result = WM_FAIL(SNAPSHOT_MISMATCH);
         }
         else if (check && stack_slots != p->fp + code->param_slots + code->local_slots + operand_slots)
-            result = wm_snapshot_invalid;
+            result = WM_FAIL(SNAPSHOT_MISMATCH);
         if (!result && refs)
         {
             uint32_t slot = mark_refs(at.locals, at.local_count, p->fp, end, refs);
             if (slot == WM_NONE || mark_refs(operands, operand_count, slot, end, refs) == WM_NONE)
-                result = wm_snapshot_invalid;
+                result = WM_FAIL(SNAPSHOT_MISMATCH);
         }
     }
     wm_free(at.types), wm_free(at.locals), wm_free(before.types), wm_free(before.locals);
@@ -475,7 +474,7 @@ static WmResult walk(const Place* places, uint32_t count, uint32_t base, uint32_
 }
 
 /* A position read back, checked roughly against the module and the stack; walk checks the rest. */
-static WmResult get_place(Stream* s, const Group* g, Place* out, uint32_t stack_slots)
+static int get_place(Stream* s, const Group* g, Place* out, uint32_t stack_slots)
 {
     const WmModule* m;
     uint32_t index = get32(s);
@@ -485,12 +484,12 @@ static WmResult get_place(Stream* s, const Group* g, Place* out, uint32_t stack_
     if (s->error)
         return s->error;
     if (!group_code_at(g, index, &out->code, &out->inst))
-        return wm_snapshot_invalid;
+        return WM_FAIL(SNAPSHOT_MISMATCH);
     m = out->inst->module;
     if (out->offset >= m->size || out->code->body > m->bytes + out->offset ||
         out->code->end < m->bytes + out->offset || out->side > m->side_count || out->fp > stack_slots)
-        return wm_snapshot_invalid;
-    return NULL;
+        return WM_FAIL(SNAPSHOT_MISMATCH);
+    return 0;
 }
 
 static void set_place(WmRuntime* rt, const Place* p, WmCode** code, WmInstance** inst, const uint8_t** pc,
@@ -511,16 +510,16 @@ static void set_place(WmRuntime* rt, const Place* p, WmCode** code, WmInstance**
  * record. The records are made here, once every frame is on the runtime,
  * so that making some cannot drop others the snapshot stopped in.
  */
-static WmResult to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, const WmSide** st, uint8_t* inplace,
+static int to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, const WmSide** st, uint8_t* inplace,
                           int makes_code)
 {
     WmModule* m = inst->module;
-    WmResult result = NULL;
+    int result = 0;
     if (!WM_RUNS_FAST(m))
-        return NULL;
+        return 0;
     if (code->records || makes_code)
         result = wm_fast_ops->load(m, code);
-    if (!(code->records || makes_code) || (result && !strncmp(result, "exhaustion", 10)))
+    if (!(code->records || makes_code) || result == -WM_ENOMEM)
     {
         /* Without records (decision 21): the function runs in place by itself, here too. */
         WmTail* tail;
@@ -529,7 +528,7 @@ static WmResult to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, co
         *st = tail->side + wm_fast_ops->sides_before(m, code, (uint32_t)(*pc - m->bytes));
         if (inplace)
             *inplace = 2;
-        return NULL;
+        return 0;
     }
     if (result)
         return result;
@@ -542,15 +541,15 @@ static WmResult to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, co
         {
             *pc = (const uint8_t*)(const void*)(code->records + e.cell);
             *st = NULL;
-            return NULL;
+            return 0;
         }
         if (!inplace)
-            return wm_snapshot_invalid;
+            return WM_FAIL(SNAPSHOT_MISMATCH);
         if ((result = wm_fast_ops->side(m, code, &tail)))
             return result;
         *st = tail->side + wm_fast_ops->sides_before(m, code, offset);
         *inplace = 1;
-        return NULL;
+        return 0;
     }
 }
 #endif
@@ -565,36 +564,36 @@ static uint64_t put_ref_index(const Group* g, uint8_t type, uintptr_t ref)
     return index == WM_NONE ? WM_NONE : (uint64_t)index + 1u;
 }
 
-static WmResult get_ref_index(const Group* g, uint8_t type, uint64_t value, uintptr_t* out)
+static int get_ref_index(const Group* g, uint8_t type, uint64_t value, uintptr_t* out)
 {
     WmFunc* f;
-    WmResult result;
+    int result;
     if (type != WM_FUNCREF || value == 0)
     {
         *out = (uintptr_t)value;
-        return NULL;
+        return 0;
     }
     if (value > 0xFFFFFFFFu)
-        return wm_snapshot_invalid;
+        return WM_FAIL(SNAPSHOT_MISMATCH);
     if ((result = group_func(g, (uint32_t)(value - 1u), &f)))
         return result;
     *out = (uintptr_t)f;
-    return NULL;
+    return 0;
 }
 
 /* The memory section of a state snapshot: the memory stays where it is. */
 #define KEPT_MEMORY 0xFFFFFFFFu
 
-static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context,
+static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context,
                                int with_memory)
 {
     const WmSuspended* saved = &rt->saved;
     uint32_t stack_slots;
-    Stream s = {write, NULL, context, NULL, 0xFFFFFFFFu};
+    Stream s = {write, NULL, context, 0, 0xFFFFFFFFu};
     Group g;
     Place* places;
     uint8_t* refs = NULL;
-    WmResult result = NULL;
+    int result = 0;
 
     memset(&g, 0, sizeof(g));
     if ((result = group_make(&g, (WmInstance*)(uintptr_t)inst)))
@@ -602,7 +601,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
     if (!rt->suspended || saved->entry_depth != 0 || group_index(&g, saved->entry) == WM_NONE)
     {
         group_free(&g);
-        return WM_ERR_UNSUPPORTED("unsupported: snapshots are of a suspended call of an instance and those linked to it");
+        return WM_FAIL(SNAPSHOT_NOT_SUSPENDED);
     }
     stack_slots = (uint32_t)(saved->sp - rt->stack);
 #if WM_PREDECODE
@@ -624,7 +623,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
     {
         const WmFrame* f = &rt->frames[i];
         if (group_number(&g, i == rt->depth ? saved->code : f->code, i == rt->depth ? saved->inst : f->inst) == WM_NONE)
-            result = WM_ERR_UNSUPPORTED("unsupported: a call of an instance not linked to it is in progress");
+            result = WM_FAIL(CALL_OF_UNLINKED_INSTANCE);
         else if (i == rt->depth)
             result = place_of(rt, saved->code, saved->inst, saved->pc, saved->st, saved->fp, saved->inplace, &places[i]);
         else
@@ -677,7 +676,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
             memcpy(&ref, &rt->stack[i], sizeof(ref) < WM_REF_SLOTS * 4u ? sizeof(ref) : WM_REF_SLOTS * 4u);
             index = put_ref_index(&g, WM_FUNCREF, ref);
             if (index == WM_NONE)
-                s.error = WM_ERR_UNSUPPORTED("unsupported: a reference to a function of no linked instance on the stack");
+                s.error = WM_FAIL(UNLINKED_FUNCTION_ON_STACK);
             put32(&s, (uint32_t)index);
             for (uint32_t k = 1; k < WM_REF_SLOTS; ++k)
                 put32(&s, 0);
@@ -758,7 +757,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
         if (gl->type == WM_FUNCREF || gl->type == WM_EXTERNREF)
             value = put_ref_index(&g, gl->type, (uintptr_t)gl->value);
         if (value == WM_NONE && gl->type == WM_FUNCREF)
-            s.error = WM_ERR_UNSUPPORTED("unsupported: a reference to a function of no linked instance in a global");
+            s.error = WM_FAIL(UNLINKED_FUNCTION_IN_GLOBAL);
         put64(&s, value);
     }
     for (uint32_t i = 0; i < g.table_count; ++i)
@@ -769,7 +768,7 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
         {
             uint64_t value = put_ref_index(&g, t->type, t->elems[k]);
             if (value == WM_NONE && t->type == WM_FUNCREF)
-                s.error = WM_ERR_UNSUPPORTED("unsupported: a reference to a function of no linked instance in a table");
+                s.error = WM_FAIL(UNLINKED_FUNCTION_IN_TABLE);
             put64(&s, value);
         }
     }
@@ -783,12 +782,12 @@ static WmResult snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSn
     return s.error;
 }
 
-WmResult wm_snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context)
+int wm_snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context)
 {
     return snapshot_write(rt, inst, write, context, 1);
 }
 
-WmResult wm_snapshot_write_state(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context)
+int wm_snapshot_write_state(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context)
 {
     return snapshot_write(rt, inst, write, context, 0);
 }
@@ -797,24 +796,24 @@ WmResult wm_snapshot_write_state(const WmRuntime* rt, const WmInstance* inst, Wm
  * The header, the frames and the stack, checked before anything of the
  * group changes; then the rest, read straight into it.
  */
-static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
+static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
 {
     WmSuspended* saved = &rt->saved;
     uint32_t* pages = NULL;
     uint32_t stack_slots, depth, entry, base;
     WmFunc* entry_func = NULL;
-    WmResult result = NULL;
+    int result = 0;
     Place* places;
     uint8_t* refs = NULL;
 
     if (get32(s) != WM_SNAPSHOT_MAGIC || get32(s) != WM_SNAPSHOT_VERSION || get32(s) != (g->stack_refs ? WM_REF_SLOTS : 0u) ||
         get32(s) != g->count)
-        return s->error ? s->error : wm_snapshot_invalid;
+        return s->error ? s->error : -WM_EMISMATCH;
     for (uint32_t i = 0; i < g->count; ++i)
         if (get32(s) != module_hash(g->insts[i]->module))
-            return s->error ? s->error : wm_snapshot_invalid;
+            return s->error ? s->error : -WM_EMISMATCH;
     if (get32(s) != g->memory_count)
-        return s->error ? s->error : wm_snapshot_invalid;
+        return s->error ? s->error : -WM_EMISMATCH;
     if (!(pages = (uint32_t*)wm_malloc(((size_t)g->memory_count + 1u) * sizeof(uint32_t))))
         return E_MEMORY;
     for (uint32_t i = 0; !result && i < g->memory_count; ++i)
@@ -824,7 +823,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         pages[i] = get32(s);
         if (!s->error && (memory->page_log2 != page_log2 || pages[i] < memory->pages ||
                           (memory->max_pages != WM_NONE && pages[i] > memory->max_pages)))
-            result = wm_snapshot_invalid;
+            result = WM_FAIL(SNAPSHOT_MISMATCH);
     }
     stack_slots = get32(s);
     depth = get32(s);
@@ -837,7 +836,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         result = group_func(g, entry, &entry_func);
     if (!result && (stack_slots > rt->stack_limit || depth > rt->frames_limit || base > stack_slots ||
                     !entry_func->code))
-        result = wm_snapshot_invalid;
+        result = WM_FAIL(SNAPSHOT_MISMATCH);
     /* The stack and the frames as large as the call's (decision 27). */
     if (!result && (depth > rt->max_frames || stack_slots > (uint32_t)(rt->stack_end - rt->stack)))
         result = wm_stack_room(rt, stack_slots, depth);
@@ -863,7 +862,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         result = s->error;
     if (!result && WM_HAS_VALIDATION &&
         (places[0].code != entry_func->code || places[0].inst != entry_func->instance))
-        result = wm_snapshot_invalid;
+        result = WM_FAIL(SNAPSHOT_MISMATCH);
     if (!result && g->stack_refs && !(refs = (uint8_t*)wm_calloc(stack_slots + 1u, 1)))
         result = E_MEMORY;
     if (!result && (WM_HAS_VALIDATION || refs))
@@ -875,7 +874,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
             uintptr_t ref;
             for (uint32_t k = 1; k < WM_REF_SLOTS; ++k)
                 if (rt->stack[i + k])
-                    result = wm_snapshot_invalid;
+                    result = WM_FAIL(SNAPSHOT_MISMATCH);
             if (!result && !(result = get_ref_index(g, WM_FUNCREF, rt->stack[i], &ref)))
                 memcpy(&rt->stack[i], &ref, sizeof(ref) < WM_REF_SLOTS * 4u ? sizeof(ref) : WM_REF_SLOTS * 4u);
             i += WM_REF_SLOTS - 1u;
@@ -936,7 +935,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                 length = get32(s);
             }
             if (s->error || zeros > size - at || length > size - at - zeros)
-                return s->error ? s->error : wm_snapshot_invalid;
+                return s->error ? s->error : -WM_EMISMATCH;
             at += zeros;
 #if WM_HAS_MMU
             if (!memory->data)
@@ -956,7 +955,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                 get(s, memory->data + at, length);
             at += length;
             if (zeros == 0 && length == 0)
-                return wm_snapshot_invalid;
+                return WM_FAIL(SNAPSHOT_MISMATCH);
         }
     }
 
@@ -983,7 +982,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         {
             uintptr_t* elems;
             if (size < t->size || (t->max != WM_NONE && size > t->max) || size > 10000000u)
-                return wm_snapshot_invalid;
+                return WM_FAIL(SNAPSHOT_MISMATCH);
             elems = (uintptr_t*)wm_realloc(t->elems, ((size_t)size + 1u) * sizeof(uintptr_t));
             if (!elems)
                 return E_MEMORY;
@@ -1004,7 +1003,7 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         /* Fuzzing builds skip it, as is the custom, so mutated snapshots reach the checks above. */
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
         if (get32(s) != crc && !s->error)
-            return wm_snapshot_invalid;
+            return WM_FAIL(SNAPSHOT_MISMATCH);
 #else
         (void)crc;
         (void)get32(s);
@@ -1031,16 +1030,16 @@ static WmResult snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         return result;
     }
 #endif
-    return NULL;
+    return 0;
 }
 
-WmResult wm_snapshot_read(WmRuntime* rt, WmInstance* inst, WmSnapshotRead read, void* context)
+int wm_snapshot_read(WmRuntime* rt, WmInstance* inst, WmSnapshotRead read, void* context)
 {
-    Stream s = {NULL, read, context, NULL, 0xFFFFFFFFu};
+    Stream s = {NULL, read, context, 0, 0xFFFFFFFFu};
     Group g;
-    WmResult result;
+    int result;
     if (rt->suspended || rt->depth || rt->nesting)
-        return WM_ERR_UNSUPPORTED("unsupported: a snapshot loads into a runtime that is not running");
+        return WM_FAIL(SNAPSHOT_RUNTIME_NOT_RUNNING);
     memset(&g, 0, sizeof(g));
     if ((result = group_make(&g, inst)))
         return result;

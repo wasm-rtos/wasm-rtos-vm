@@ -21,7 +21,7 @@ static int room(void* context, int again)
 }
 
 /* A new slot for every write: the first free one. */
-static WmResult write(void* context, uint32_t* slot, const uint8_t* frame)
+static int write(void* context, uint32_t* slot, const uint8_t* frame)
 {
     (void)context;
     if (*slot != 0xFFFFFFFFu)
@@ -33,16 +33,16 @@ static WmResult write(void* context, uint32_t* slot, const uint8_t* frame)
             memcpy(g_slots[i], frame, wm_frame_size());
             *slot = i;
             ++g_writes;
-            return NULL;
+            return 0;
         }
-    return "exhaustion: no slot";
+    return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* no slot */;
 }
 
-static WmResult read(void* context, uint32_t slot, uint8_t* frame)
+static int read(void* context, uint32_t slot, uint8_t* frame)
 {
     (void)context;
     memcpy(frame, g_slots[slot], wm_frame_size());
-    return NULL;
+    return 0;
 }
 
 static void drop(void* context, uint32_t slot)

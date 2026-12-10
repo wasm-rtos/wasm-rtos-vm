@@ -17,10 +17,10 @@ static WmInstance* g_inst;
 static WmFunc* g_back;
 
 /* square(n), called back in, with every record that can go gone first. */
-static WmResult host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+static int host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     uint32_t result = 0;
-    WmResult r;
+    int r;
     (void)user, (void)memory;
     wm_code_cache_trim(0);
     r = wm_call(rt, export_func(g_inst, "square"), slots, &result);
@@ -29,41 +29,41 @@ static WmResult host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* 
     return r;
 }
 
-static WmResult resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
+static int resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
 {
     (void)c, (void)mo, (void)ml, (void)name, (void)nl, (void)k;
     out->kind = WM_EXTERN_FUNC;
     out->as.func = g_back;
-    return NULL;
+    return 0;
 }
 
-static WmResult put(void* context, const void* data, uint32_t size)
+static int put(void* context, const void* data, uint32_t size)
 {
     (void)context;
     if (g_length + size > sizeof(g_image))
-        return "exhaustion: image too large";
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* image too large */;
     memcpy(g_image + g_length, data, size);
     g_length += size;
-    return NULL;
+    return 0;
 }
 
-static WmResult get(void* context, void* data, uint32_t size)
+static int get(void* context, void* data, uint32_t size)
 {
     (void)context;
     if (g_at + size > g_length)
-        return "malformed: image too short";
+        return wm_fail(WM_EBADPROGRAM, WM_REASON_NONE) /* image too short */;
     memcpy(data, g_image + g_at, size);
     g_at += size;
-    return NULL;
+    return 0;
 }
 
 /* f(arg) in slices of fuel, each slice resumed in a new runtime from a snapshot of the last. */
-static WmResult run_sliced(WmRuntime** rt, WmFunc* f, uint32_t arg, uint32_t* result)
+static int run_sliced(WmRuntime** rt, WmFunc* f, uint32_t arg, uint32_t* result)
 {
-    WmResult r;
+    int r;
     wm_set_fuel(*rt, 37);
     r = wm_call(*rt, f, &arg, result);
-    while (r == wm_fuel_exhausted)
+    while (r == WM_STOP_FUEL)
     {
         g_length = g_at = 0;
         if ((r = wm_snapshot_write(*rt, g_inst, put, NULL)))
@@ -103,7 +103,7 @@ int main(int argc, char** argv)
     if (wm_module_predecoded(module))
     {
         /* As with UBSan, which makes the interpreter too large: nothing to test. */
-        printf("SKIP the module runs in place: %s\n", wm_module_predecoded(module));
+        printf("SKIP the module runs in place: %s\n", why(wm_module_predecoded(module)));
         return 0;
     }
     check(wm_code_cache_bytes() == 0, "no records before the first call");

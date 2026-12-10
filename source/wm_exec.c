@@ -22,12 +22,12 @@
 #error "wasm-rtos-vm needs a little-endian target"
 #endif
 
-WmResult wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint32_t dst, uint32_t src, uint32_t count);
+int wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint32_t dst, uint32_t src, uint32_t count);
 
-#define T_OOB_MEMORY WM_ERR_TRAP("trap: out of bounds memory access")
-#define T_OOB_TABLE WM_ERR_TRAP("trap: out of bounds table access")
-#define T_DIVIDE WM_ERR_TRAP("trap: integer divide by zero")
-#define T_OVERFLOW WM_ERR_TRAP("trap: integer overflow")
+#define T_OOB_MEMORY WM_FAIL(OUT_OF_BOUNDS_MEMORY_ACCESS)
+#define T_OOB_TABLE WM_FAIL(OUT_OF_BOUNDS_TABLE_ACCESS)
+#define T_DIVIDE WM_FAIL(INTEGER_DIVIDE_BY_ZERO)
+#define T_OVERFLOW WM_FAIL(INTEGER_OVERFLOW)
 
 /* Memory accesses 0x28-0x3E: log2 of the size, 4 sign-extends, 8 is a 64-bit value (i64 and f64 are odd). */
 static const uint8_t WM_ROM ACCESS[WM_OP_I64_STORE32 - WM_OP_I32_LOAD + 1] = {
@@ -204,7 +204,7 @@ static WM_ALWAYS_INLINE uint8_t* tlb_host(const WmTlb* tlb, uint32_t ea, uint32_
  * result is sp after it, or NULL with *trap set.
  */
 static WM_NOINLINE uint32_t* paged_access(WmTlb* tlb, WmMemory* memory, uint8_t op, uint32_t offset, uint32_t* sp,
-                                          WmResult* trap)
+                                          int* trap)
 {
     uint8_t d = WM_ROM8(ACCESS + (op - WM_FIRST_ACCESS));
     uint8_t size = (uint8_t)(1u << (d & 3u));
@@ -319,7 +319,7 @@ static inline uint32_t popcnt32(uint32_t x) { return (uint32_t)popcnt64(x); }
 #include "wm_defs.def"
 
 /* Ops whose operands are i32: results by wm_numeric. */
-WM_OP uint32_t* op_i32(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
+WM_OP uint32_t* op_i32(uint8_t op, uint8_t d, uint32_t* sp, int* trap)
 {
     uint32_t b = (d & WM_NUM_BINARY) ? *--sp : 0;
     uint32_t a = *--sp;
@@ -392,7 +392,7 @@ WM_OP uint32_t* op_i32(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
 
 #if WM_HAS_I64
 /* Ops whose operands are i64. */
-WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
+WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, int* trap)
 {
     uint64_t b = 0;
     uint64_t a;
@@ -491,7 +491,7 @@ WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
 #endif
 #if WM_HAS_FLOAT
 /* Float to integer by kind: 0 i32, 1 u32, 2 i64, 3 u64. NaN and values out of range trap or saturate. */
-static WmResult to_integer(double x, uint8_t kind, int saturate, uint64_t* out)
+static int to_integer(double x, uint8_t kind, int saturate, uint64_t* out)
 {
     static const double low[] = {-2147483649.0, -1.0, 0.0, -1.0};
     static const double high[] = {2147483648.0, 4294967296.0, 9223372036854775808.0, 18446744073709551616.0};
@@ -500,9 +500,9 @@ static WmResult to_integer(double x, uint8_t kind, int saturate, uint64_t* out)
     if (x != x)
     {
         if (!saturate)
-            return WM_ERR_TRAP("trap: invalid conversion to integer");
+            return WM_FAIL(INVALID_CONVERSION_TO_INTEGER);
         *out = 0;
-        return NULL;
+        return 0;
     }
     /* i64's lower bound is itself representable, so it is the one compared with <. */
     if (kind == 2u ? x < -9223372036854775808.0 : x <= low[kind])
@@ -510,14 +510,14 @@ static WmResult to_integer(double x, uint8_t kind, int saturate, uint64_t* out)
         if (!saturate)
             return T_OVERFLOW;
         *out = min[kind];
-        return NULL;
+        return 0;
     }
     if (x >= high[kind])
     {
         if (!saturate)
             return T_OVERFLOW;
         *out = max[kind];
-        return NULL;
+        return 0;
     }
     if (kind == 0u)
         *out = (uint32_t)(int32_t)x;
@@ -527,7 +527,7 @@ static WmResult to_integer(double x, uint8_t kind, int saturate, uint64_t* out)
         *out = (uint64_t)(int64_t)x;
     else
         *out = (uint64_t)x;
-    return NULL;
+    return 0;
 }
 
 /* min and max: a NaN in gives a NaN out, and -0 is less than +0. */
@@ -545,7 +545,7 @@ static double min_max(double a, double b, int max)
  * which is exact, and every f32 result is computed in float. Saturating
  * conversions come as 0xE0 plus their 0xFC sub-opcode.
  */
-WM_OP uint32_t* op_float(uint8_t op, uint8_t d, uint32_t* sp, WmResult* trap)
+WM_OP uint32_t* op_float(uint8_t op, uint8_t d, uint32_t* sp, int* trap)
 {
     int wide = (d & 3u) == WM_NUM_F64;
     uint64_t ab = 0;
@@ -672,7 +672,7 @@ static uint32_t grow_table(WmTable* t, uint32_t delta, uintptr_t init)
 uint32_t wm_table_grow(WmTable* table, uint32_t delta) { return grow_table(table, delta, 0); }
 
 /* A helper's trap: noted in *trap, and NULL for the stack. */
-static uint32_t* trapped(WmResult* trap, WmResult e)
+static uint32_t* trapped(int* trap, int e)
 {
     *trap = e;
     return NULL;
@@ -682,12 +682,12 @@ static uint32_t* trapped(WmResult* trap, WmResult e)
  * The bulk memory and table instructions after 0xFC: all but the saturating
  * conversions. The stack after it, or NULL and *trap, as the numeric helpers.
  */
-static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32_t* sp, WmResult* trap)
+static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32_t* sp, int* trap)
 {
     WmMemory* memory = inst->memory;
     wm_size mem_size = memory ? WM_MEMORY_SIZE(memory) : 0;
     uint32_t a = 0;
-    WmResult result = NULL;
+    int result = 0;
 #if WM_HAS_REF_TYPES
     uint32_t b;
     WmTable* t = NULL;
@@ -807,6 +807,25 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
 #endif
 
 /*
+ * A trap of a loop's own, by its reason: each place calls this one cold
+ * function, which notes where for the trace and fails with the reason, so
+ * a place is a constant and a call, with nothing shared between the places
+ * for the compiler to keep in a register across the loop.
+ */
+static WM_COLD int trapped_with(WmRuntime* rt, WmCode* code, WmInstance* inst, uint32_t reason)
+{
+#if WM_HAS_TRACE
+    rt->trap_code = code;
+    rt->trap_inst = inst;
+    rt->trap_depth = rt->depth;
+#else
+    (void)rt, (void)code, (void)inst;
+#endif
+    return wm_fail_with(reason);
+}
+#define TRAP_WITH(reason) return trapped_with(rt, code, inst, (reason))
+
+/*
  * The loop in place: room for the frame just made (the frames have one more
  * than max_frames) and the stack below END, grown when there is none
  * (decision 27); fp and sp go through rt->saved, which the growing moves,
@@ -831,7 +850,7 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
     do                                                                                                         \
     {                                                                                                          \
         if (rt->depth > rt->max_frames || (END) > rt->stack_end)                                               \
-            TRAP(WM_ERR_EXHAUSTION("exhaustion: call stack exhausted"));                                       \
+            TRAP(WM_FAIL(CALL_STACK_EXHAUSTED));                                       \
     } while (0)
 #endif
 
@@ -916,24 +935,24 @@ static void profile_start(void)
 #if WM_PREDECODE
 /*
  * Records for a function about to run, in a module that runs predecoded
- * (decision 21): NULL when it has them; wm_code_alone when it runs in place
+ * (decision 21): NULL when it has them; WM_STOP_CODE_ALONE when it runs in place
  * by itself, its side table made, because the runtime makes no code or its
  * records found no room after the cache let go what it could. Any other
  * error ends the call.
  */
-static WmResult code_or_alone(WmRuntime* rt, WmCode* code, WmInstance* inst)
+static int code_or_alone(WmRuntime* rt, WmCode* code, WmInstance* inst)
 {
     WmTail* tail;
-    WmResult result;
+    int result;
     if (code->records || rt->makes_code)
     {
         result = wm_fast_ops->load(inst->module, code);
-        if (!result || strncmp(result, "exhaustion", 10) != 0)
+        if (result != -WM_ENOMEM)
             return result;
     }
     if ((result = wm_fast_ops->side(inst->module, code, &tail)))
         return result;
-    return wm_code_alone;
+    return WM_STOP_CODE_ALONE;
 }
 #endif
 
@@ -944,27 +963,27 @@ static WmResult code_or_alone(WmRuntime* rt, WmCode* code, WmInstance* inst)
  * the stack grown to hold it, the callee's locals zeroed as the loop would
  * have; it goes on from its start. Past the limits, or in a call a host
  * function made (its pointers into the stack), the call stack is exhausted;
- * short of heap, it stays there and waits (wm_memory_wait, decision 26).
+ * short of heap, it stays there and waits (WM_STOP_MEMORY, decision 26).
  */
-static WmResult grow_for_call(WmRuntime* rt)
+static int grow_for_call(WmRuntime* rt)
 {
     const WmCode* c = rt->saved.code;
     size_t need = (size_t)(rt->saved.sp - rt->stack) + c->max_stack;
     int short_stack = rt->saved.sp + c->max_stack > rt->stack_end;
     if (need > rt->stack_limit || rt->depth > rt->frames_limit || (short_stack && rt->nesting > 1u))
-        return WM_ERR_EXHAUSTION("exhaustion: call stack exhausted");
+        return WM_FAIL(CALL_STACK_EXHAUSTED);
     if ((short_stack || rt->depth > rt->max_frames) && wm_stack_room(rt, need, rt->depth))
-        return wm_memory_wait;
+        return WM_STOP_MEMORY;
     zero_slots(rt->saved.fp + c->param_slots, c->local_slots);
-    return NULL;
+    return 0;
 }
 
 /*
  * The outermost call's function found no heap for its code at its start:
  * it stays there, as a call the register loop stopped for room, and waits
- * (wm_memory_wait, decision 26); resumed, it is grown for and tries again.
+ * (WM_STOP_MEMORY, decision 26); resumed, it is grown for and tries again.
  */
-static WmResult wait_at_start(WmRuntime* rt, WmCode* code, WmInstance* inst)
+static int wait_at_start(WmRuntime* rt, WmCode* code, WmInstance* inst)
 {
     rt->saved.entry_depth = rt->depth;
     rt->saved.code = code;
@@ -975,7 +994,7 @@ static WmResult wait_at_start(WmRuntime* rt, WmCode* code, WmInstance* inst)
     rt->saved.sp = rt->sp + code->param_slots + code->local_slots;
     rt->saved.inplace = 0;
     rt->suspended = 1;
-    return wm_memory_wait;
+    return WM_STOP_MEMORY;
 }
 #endif
 
