@@ -48,6 +48,7 @@ the build before the experiment; ±0 is within noise.
 | [A TLB of 16 entries, not 64](#a-tlb-of-16-entries-not-64) | kept | | ±0 | |
 | [Every memory paged once there is a pager](#every-memory-paged-once-there-is-a-pager) | replaced | | −10% | |
 | [A block gathered from the heap](#a-block-gathered-from-the-heap) | replaced by a pool | no block | | |
+| [A process in one block, or its objects in regions of its own](#a-process-in-one-block-or-its-objects-in-regions-of-its-own) | rejected: paging does it | | churn ×4.5 with paging | |
 | [Dirty frames](#dirty-frames) | kept | SD writes −38% | | |
 | **Records and code** | | | | |
 | [Records in 32-bit cells](#records-in-32-bit-cells) | kept, a trade | −6% | −11% | −8%, in the OS ×2.06 |
@@ -62,6 +63,7 @@ the build before the experiment; ±0 is within noise.
 | **Building** | | | | |
 | [ESP32 Arduino's default flags](#esp32-arduinos-default-flags) | flags set | about +20% | | |
 | [No `WM_PREDECODE`: the register loop by `wm_fast` alone](#no-wm_predecode-the-register-loop-by-wm_fast-alone) | rejected | | | +1968 B flash |
+| [One exit for an instance's failures](#one-exit-for-an-instances-failures) | rejected | | | Uno +40 B flash |
 
 ## Dispatch
 
@@ -915,3 +917,61 @@ loads and many adds became 32-bit. Tried on copies, counting `ldr.w` in
 register allocator decides for the whole function, so any later change
 could move them again. The user kept the clearer code.
 
+### One exit for an instance's failures
+
+**Rejected** · 2026-12-11
+
+**Tried.** With decision 40, looking for the Uno's flash in code: the
+failure paths of making an instance (`instantiate` in `wm_instance.c`),
+each `wm_instance_free(inst); return result;`, sent through one `goto` to
+a single exit.
+
+**Measured.** Uno set without validation, i64 and reference types
+(`tools/avr-size.sh`): +40 bytes; with `-flto` +184.
+
+**Why.** Larger, and no clearer than paths that each say what they
+return.
+
+### A process in one block, or its objects in regions of its own
+
+**Rejected** · 2026-12-11
+
+**Tried.** Whether processes that start and end leave the heap in holes
+(external fragmentation), and what cures it: a process in one block, as
+consoles and early systems without an MMU kept one; its objects in
+regions of its own; compaction; or the paging there is. On a computer:
+the kernel and the engine on a heap of the engine's own of 104 KB (a
+Black Pill's), tasks of one program whose memories grow by 1 to 24 KB.
+Churn: 4000 steps, a task made or deleted at random, five seeds, counting
+the tasks that started and grew their memory. Without churn: tasks of one
+size made until one is refused. A test first counted a task not yet
+scheduled as refused (round robin); it now runs until the task has had
+its turn.
+
+**Measured.** Without paging the holes are real: 24 KB free and no piece
+over 3.3 KB; about 40% of refusals had the memory in sum. Every task
+leaves some 25 small blocks among other tasks' blocks.
+
+| Variant | Without churn (memory 1, 4, 16 KB) | Churn, tasks started (mean of 5) |
+|---|---|---:|
+| As built, no `wm_paging` | 20, 11, 4 | 352 |
+| Regions of the store's own, a TLSF heap in each of 2 KB | 8, 5, 3 | 581 |
+| The same, small objects only, 1 KB | 10, 7, 3 | 796 |
+| Regions as a bump pointer and a count, 1–2 KB | 13–14, 8, 4 | ~590 |
+| Big blocks from the heap's top, small from the bottom | 20, 10, 4 | 346 |
+| **`wm_paging` listed, as the boards list it** | 13, 8, 4 | **~1600** |
+| `wm_paging` and a page store, 8 to 16 frames of RAM | 25, 23, 23 | ~1600 |
+
+**Why.** Grouping a process's objects helps under churn, but each form
+cost 30 to 60% of the tasks without it: a TLSF heap's control is 750 to
+1000 bytes in a small region (64-bit), a bump region keeps what its
+reallocations left. One block per process frees one hole but needs one as
+large to start, the variable partitions of the 1960s, which lose memory
+to holes unless they compact; compaction would at best have saved the
+40% (×3). Paging already does better: a memory the heap has no block for
+is made of frames of one size, which leave no holes, and the refusals
+with memory in sum fell from about 850 to 0–21 a run. The boards list
+`wm_paging` (`boardtest.c`, `sketch.cpp`), so they have it; a host that
+starts and ends many programs lists it too. Only the cost stays: a memory
+of 1 KB paged takes a 4 KB frame (13 tasks without churn, against 20 in
+blocks), which a smaller `WM_FRAME_SIZE` would lower.

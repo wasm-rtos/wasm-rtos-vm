@@ -15,7 +15,7 @@ fail=0
 python3 tools/check-api.py || fail=1
 cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Wcast-qual -Werror source/*.c tools/wm-spec.c -lm \
     -o build/quick-werror && echo "build:         ok" || { echo "build:         FAIL"; exit 1; }
-for mode in "" "-DWM_FUSE=1" -DWM_PREDECODE=0 -DWM_MEMORY_ALWAYS_PAGED=1 -DWM_SPEC_PAGER=3 -DWM_SPEC_IN_PLACE=2; do
+for mode in "" "-DWM_FUSE=0" -DWM_PREDECODE=0 -DWM_MEMORY_ALWAYS_PAGED=1 -DWM_SPEC_PAGER=3 -DWM_SPEC_IN_PLACE=2; do
     cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 $mode source/*.c tools/wm-spec.c -lm -o build/quick-spec || exit 1
     python3 tools/spec.py build/quick-spec "$SPEC" > /dev/null && echo "spec:          ok ${mode:-(predecoded)}" ||
         { echo "spec:          FAIL $mode"; fail=1; }
@@ -49,7 +49,7 @@ if [ "${SHA:-0}" = 1 ]; then
         done | shasum | cut -c1-12
     }
     same() { [ "$(code "$base" "$@")" = "$(code . "$@")" ] && echo "same" || echo "CHANGED"; }
-    echo "machine code:  Mac -O2 $(same cc objdump -O2), as for chips $(same cc objdump -O2 -DWM_FUSE=1)"
+    echo "machine code:  Mac -O2 $(same cc objdump -O2), unfused $(same cc objdump -O2 -DWM_FUSE=0)"
     [ -x "$XTENSA-gcc" ] && echo "machine code:  Xtensa -O2 $(same "$XTENSA-gcc" "$XTENSA-objdump" -O2 -mlongcalls)"
     git worktree remove --force "$base"
 fi

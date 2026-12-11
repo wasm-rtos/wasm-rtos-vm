@@ -130,7 +130,7 @@ jobs:
           -DWM_HAS_VALIDATION=0
           -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0
           -DWM_HAS_FLOAT=0
-          -DWM_FUSE=1
+          -DWM_FUSE=0
           -DWM_INLINE_OPS=0
           -DWM_PROFILE=1
           -DWM_FRAME_SIZE=0 -DWM_PREDECODE=0
@@ -215,8 +215,8 @@ jobs:
           tools/fuzz.sh diff 60
           tools/fuzz.sh snapshot 60
           tools/fuzz.sh image 60
-          tools/fuzz.sh run 30 chips
-          tools/fuzz.sh diff 30 chips
+          tools/fuzz.sh run 30 unfused
+          tools/fuzz.sh diff 30 unfused
           tools/fuzz.sh run 30 paged
           tools/fuzz.sh diff 30 paged
 

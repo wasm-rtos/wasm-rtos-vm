@@ -3656,3 +3656,96 @@ board's checks 27/27, CoreMark among them 18.43 and 18.42, fib(24) 161 and
 The Uno's budget (30 720 bytes) has 24 left. A module is 8 bytes of RAM
 smaller. `test/profile.c` checks `wm_trace` for a trap in the loop and
 one in a host function, with names; it fails when either note is broken.
+
+## 40. A board's set is the user's: `wm_options.h`, one default for every processor
+
+**Decided and built (2026-12-11).** The settings without platform names,
+and the Uno's flash found in code.
+
+### Problem
+
+- Defaults were chosen by the platform's name (`__AVR__`, `__XTENSA__`,
+  `ESP_PLATFORM`): inline numeric functions, dispatch, fusing, tables in
+  flash, the stack and frame sizes, `WM_IRAM`. A board's needs were the
+  library's choice, and a board the sources do not name got none of them.
+- `WM_TINY` was a preset for one chip.
+- The Uno had 24 bytes left of its 30 720, and the test program of 656
+  bytes could not load on a real Uno: the most heap a module took while
+  loading was twice what it kept (1 149 bytes against 585).
+
+### Decision
+
+- **`wm_options.h`**: the engine includes it when it is on the include
+  path (`__has_include`); a board's set is the user's file, or `-D`.
+  Every option has one default, the same on every processor; no platform
+  is named in the sources. An AVR's set, as the size checks build it, is
+  `tools/avr/wm_options.h`; a sketch's is in wasm-rtos-examples.
+- **`WM_TINY`, `WM_IRAM` and `WM_PROGRAM_IN_FLASH` are gone**, and each
+  stops the build saying what to set: the three `WM_HAS_...`, `WM_HOT`
+  for where the loop goes, `WM_RD8` for how a program in flash is read.
+- **`WM_SMALL_PROGRAMS`**, named by what it does: programs below 64 KiB,
+  the side table in 16 bits a field. A block being read (`Control`) now
+  keeps its numbers in the same widths (`wm_side_t`, `wm_count_t`): 38
+  bytes on AVR, 22 now; a program whose slots pass the width is refused
+  (`WM_REASON_PROGRAM_TOO_BIG`).
+- **The stack of blocks grows by 4**, not by doubling: nesting is shallow,
+  and a doubled stack sat unused through the load.
+- **`WM_FUSE` is 1 everywhere** by default, as on every chip; it was 0 by
+  the names of desktop processors, which now set it themselves. The checks,
+  the fuzzers and CI build the unfused loop as the variant, where they
+  built the fused one.
+- **What a build leaves out is not read further**: without reference types
+  their instructions fail at once, in the body and in `0xFC`; without i64
+  a signed LEB is read in 32 bits.
+
+### Why
+
+A setting named by a platform hides what it does and helps no board the
+sources do not know. One default and a file of the user's make every board
+the same to the engine. The Uno's bytes came from work a small build does
+not need, so every other build's code stays as it was.
+
+### Instead
+
+- Presets per board in the library: the boards' sets are the user's.
+- One exit for an instance's failures: Uno +40 bytes
+  ([experiments.md](experiments.md#one-exit-for-an-instances-failures)).
+- Growing the side table by half, not doubling: it needs a capacity in
+  every array `append` grows, where now the count alone says when to grow
+  (decision 7).
+- Counting first: decision 7.
+
+### Measured
+
+Objects compared byte for byte against `main`, each compiler with the set
+that gives what `main` chose for it (`WM_INLINE_OPS 0` and `WM_IMM` inline
+for Xtensa, `WM_FUSE 0` for clang): ARM, RISC-V, Xtensa and clang differ
+only in `wm_module.o`, by the stack of blocks growing by 4 (with it as
+before, all 16 objects are identical); AVR with `tools/avr/wm_options.h`
+identical before the Uno's changes.
+
+| | `main` | After |
+|---|---:|---:|
+| Uno, no validation, i64 or reference types (`tools/avr-size.sh`), flash / static RAM | 30 696 / 82 | 29 902 / 82 |
+| ATmega328P, full engine | 38 496 | 38 150 |
+| `wm_module.o`, ARM Cortex-M4 -O2 | 14 121 | 14 109 |
+| Xtensa -O2 | 15 643 | 15 639 |
+| RISC-V -O2 | 19 143 | 19 135 |
+| clang -O2 (Mac) | 31 971 | 31 947 |
+
+On a real Uno (Arduino core and `Serial`, the engine with the Uno's set),
+a test program of 656 bytes: on `main` the firmware is 32 660 bytes of
+32 256 and does not fit, and without the changes to loading the module is
+refused for memory. After: it loads, the most heap taken while loading
+1 061 bytes, and runs fib(15) in 321 ms, a loop of 20 000 in 3 841 ms,
+a bubble sort of 64 bytes four times in 3 117 ms and a CRC-32 of 64 bytes
+in 135 ms, the same results as on a computer. The spec suite passes in the
+Uno's set and with `WM_SMALL_PROGRAMS` 1 and validation on (27 724 of
+27 724).
+
+On the boards, flashed fresh: the Black Pill's checks 25/25 twice, CoreMark
+11.00 as on `main` (decision 39), fib(24) 304 ms, 500 queue round trips in
+58 ms. The ESP32's checks 27/27 with its set in a `wm_options.h` (inline
+operations off, immediates inline, the loop in IRAM as `WM_HOT`, what
+`main` chose for Xtensa and `WM_IRAM` gave), CoreMark alone 18.64 on each
+of five code layouts.

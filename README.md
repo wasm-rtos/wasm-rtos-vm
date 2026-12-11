@@ -36,7 +36,7 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
   paging, tables of host functions, lists inside lists (a board, a set of
   libraries); what no list names is not linked. Host functions are listed
   by module, name and signature and made once for every module.
-- **Small.** On an ATmega328P (Uno): 38.2 KB of flash and 78 B of static
+- **Small.** On an ATmega328P (Uno): 38.2 KB of flash and 82 B of static
   RAM for the whole standard; less without the parts a program does not
   need. Values live in 32-bit slots, so stacks stay small on 8- and 32-bit
   chips.
@@ -80,32 +80,41 @@ into a chain of comparisons; about 20% faster).
 
 ### Options
 
-Defaults are chosen per processor; set any of them with `-D`.
+Every option has one default, the same on every processor. Set any of
+them with `-D`, or in a file `wm_options.h` on the include path, which the
+engine includes when it is there: a board's set is the user's own
+([tools/avr/wm_options.h](tools/avr/wm_options.h) is an AVR's, as the size
+checks build it).
 
 | Option | Default | Effect |
 |---|---|---|
-| `WM_TINY` | off | the smallest engine for chips like an Uno's: `WM_HAS_VALIDATION`, `WM_HAS_I64` and `WM_HAS_REF_TYPES` 0 unless given |
-| `WM_HAS_FLOAT` | 1 where `double` has 64 bits (not AVR) | f32 and f64; 0 refuses modules that use them |
+| `WM_HAS_FLOAT` | 1 where `double` has 64 bits | f32 and f64; 0 refuses modules that use them |
 | `WM_HAS_I64` | 1 | 64-bit integers |
 | `WM_HAS_REF_TYPES` | 1 | reference types and table instructions (`call_indirect` stays) |
 | `WM_HAS_VALIDATION` | 1 | check modules as the standard requires; 0 trusts them (smaller, faster to load) |
-| `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop can be listed (`wm_fast`): 2–3 times faster than in place, costs RAM for decoded code; linked only when listed |
-| `WM_STACK_START` | 512 (0 on AVR) | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
-| `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |
-| `WM_IRAM` | off | ESP32: the interpreter loop in IRAM (see [docs/internals.md](docs/internals.md#esp32)) |
+| `WM_SMALL_PROGRAMS` | 0 | 1: programs below 64 KiB, the side table and a block's counts in 16 bits a field, half the RAM |
+| `WM_PREDECODE` | as `WM_COMPUTED_GOTO` | the register loop can be listed (`wm_fast`): 2–3 times faster than in place, costs RAM for decoded code; linked only when listed |
+| `WM_COMPUTED_GOTO` | 1 where the compiler speaks GNU C | dispatch by computed goto; 0: a `switch`, smaller |
+| `WM_INLINE_OPS` | 1 | numeric functions built into the loop; 0: one copy of each, smaller, and a compact loop where code runs through a small cache |
+| `WM_FUSE` | 1 | the loop in place fuses the commonest pairs: faster on microcontrollers, 0 faster where branch prediction makes dispatch cheap |
+| `WM_HOT` | empty | an attribute for the interpreter's loop (a section in fast RAM, say) |
+| `WM_IMM` | empty | how a short immediate is read: `WM_ALWAYS_INLINE` where calls cost much |
+| `WM_ROM`, `WM_ROM8`, `WM_ROM32`, `WM_RD8` | plain | where tables are placed and how they and a module's bytes are read (flash plain loads cannot reach) |
+| `WM_STACK_START` | 512 | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
+| `WM_FRAME_SIZE` | 4096 | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |
 | `WM_MAX_PAGES` | 65536 (65535 with 32-bit pointers) | a memory grows no further than this many 64 KiB pages |
 
 A module that needs a part left out is refused when it loads, with
 `-WM_EUNSUPPORTED`.
 
-Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh`; 1 KB is 1000 bytes):
+Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh` with its set; 1 KB is 1000 bytes):
 
 | Build | Flash | RAM |
 |---|---|---|
-| WebAssembly 2.0, extended constant expressions | 38.2 KB | 78 B |
-| without i64 and reference types | 34.2 KB | 78 B |
-| without validation | 34.4 KB | 78 B |
-| `WM_TINY`: without validation, i64 and reference types | 30.5 KB | 78 B |
+| WebAssembly 2.0, extended constant expressions | 38.2 KB | 82 B |
+| without i64 and reference types | 33.2 KB | 82 B |
+| without validation | 34.6 KB | 82 B |
+| without validation, i64 and reference types (an Uno's) | 29.9 KB | 82 B |
 
 Errors carry no text unless `wm_error_texts` is listed (decision 37): a
 build that lists it has the engine's texts in flash (and, on AVR, in RAM).

@@ -52,8 +52,13 @@ WM_NOINLINE uint32_t wm_leb_u32_long(const uint8_t** p)
     return value;
 }
 
+static WM_NOINLINE uint32_t imm_s32_long(const uint8_t** p);
+
 uint64_t wm_leb_s64(const uint8_t** p)
 {
+    /* Without i64 no value needs more than 32 bits: read it in 32, as a small chip shifts 64 bits slowly. */
+    if (!WM_HAS_I64)
+        return (uint64_t)(int64_t)(int32_t)imm_s32_long(p);
     uint64_t value = 0;
     uint8_t shift = 0;
     uint8_t byte;

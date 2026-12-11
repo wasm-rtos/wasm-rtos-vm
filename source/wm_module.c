@@ -437,21 +437,22 @@ const uint8_t WM_ROM wm_numeric[128] = {
 
 /* ---- Function bodies ---- */
 
+/* A block being read: its numbers fit the side table's fields (WM_SIDE_MAX: none), so it is as small. */
 typedef struct Control
 {
     uint8_t kind;
     uint8_t unreachable;
-    uint32_t height;
-    uint32_t slots;
+    wm_side_t height;
+    wm_side_t slots;
     const uint8_t* params;
     const uint8_t* results;
-    uint32_t param_count;
-    uint32_t result_count;
+    wm_count_t param_count;
+    wm_count_t result_count;
     /* Side entries waiting for this block's end, linked through their pc. */
-    uint32_t pending;
-    uint32_t if_entry;
-    uint32_t loop_pc;
-    uint32_t loop_st;
+    wm_side_t pending;
+    wm_side_t if_entry;
+    wm_side_t loop_pc;
+    wm_side_t loop_st;
 } Control;
 
 typedef struct Validator
@@ -559,7 +560,8 @@ static Control* push_control(Validator* v, uint8_t kind, const uint8_t* params, 
         return NULL;
     if (v->ctl_count == v->ctl_capacity)
     {
-        uint32_t capacity = v->ctl_capacity ? v->ctl_capacity * 2u : 4u;
+        /* Four blocks more at a time: nesting is shallow, and a doubled stack would sit unused through the load. */
+        uint32_t capacity = v->ctl_capacity + 4u;
         Control* grown = (Control*)wm_realloc(v->ctls, capacity * sizeof(Control));
         if (!grown)
         {
@@ -572,14 +574,17 @@ static Control* push_control(Validator* v, uint8_t kind, const uint8_t* params, 
     c = &v->ctls[v->ctl_count++];
     memset(c, 0, sizeof(*c));
     c->kind = kind;
+    /* Below 64 KiB a value takes a byte of code at least, but a slot count may pass the fields' width. */
+    if (WM_SMALL_PROGRAMS && v->slots >= WM_SIDE_MAX)
+        fail(v->r, WM_REASON_PROGRAM_TOO_BIG);
     c->height = v->val_count;
     c->slots = v->slots;
     c->params = params;
     c->param_count = param_count;
     c->results = results;
     c->result_count = result_count;
-    c->pending = WM_NONE;
-    c->if_entry = WM_NONE;
+    c->pending = WM_SIDE_MAX;
+    c->if_entry = WM_SIDE_MAX;
     push_types(v, params, param_count);
     return c;
 }
@@ -598,14 +603,14 @@ static uint32_t new_side(Validator* v, uint32_t keep)
     return v->m->side_count - 1u;
 }
 
-static void patch(WmModule* m, uint32_t head, uint32_t pc, uint32_t st)
+static void patch(WmModule* m, wm_side_t head, uint32_t pc, uint32_t st)
 {
-    while (head != WM_NONE)
+    while (head != WM_SIDE_MAX)
     {
-        uint32_t next = m->side[head].pc;
+        wm_side_t next = m->side[head].pc;
         m->side[head].pc = (wm_side_t)pc;
         m->side[head].st = (wm_side_t)st;
-        head = next == WM_SIDE_MAX ? WM_NONE : next;
+        head = next;
     }
 }
 
@@ -751,7 +756,10 @@ static void validate_misc(Validator* v)
     uint32_t b;
     uint8_t three = 1;
     if (!WM_HAS_REF_TYPES && op >= 12u)
+    {
         fail(r, E_REFS);
+        return;
+    }
     if (op <= 7u)
     {
         apply_numeric(v, (uint8_t)(((op & 2u) ? WM_NUM_F64 : WM_NUM_F32) | (op >= 4u ? WM_NUM_WIDE : 0)));
@@ -885,7 +893,10 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
             continue;
         }
         if (!WM_HAS_REF_TYPES && (op == WM_OP_TABLE_GET || op == WM_OP_TABLE_SET || (op >= WM_OP_REF_NULL && op <= WM_OP_REF_FUNC)))
+        {
             fail(r, E_REFS);
+            continue;
+        }
         switch (op)
         {
             case WM_OP_UNREACHABLE: set_unreachable(v); break;
@@ -924,7 +935,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                 m->side[c->if_entry].st = m->side_count;
                 m->side[index].pc = c->pending;
                 c->pending = index;
-                c->if_entry = WM_NONE;
+                c->if_entry = WM_SIDE_MAX;
                 c->kind = WM_ELSE;
                 c->unreachable = 0;
                 v->val_count = c->height;
@@ -940,7 +951,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                 pop_types(v, done.results, done.result_count);
                 if (v->val_count != done.height)
                     REJECT(r, E_MISMATCH);
-                if (done.if_entry != WM_NONE)
+                if (done.if_entry != WM_SIDE_MAX)
                 {
                     m->side[done.if_entry].pc = target;
                     m->side[done.if_entry].st = m->side_count;

@@ -264,7 +264,8 @@ once.
 
 ## ESP32
 
-`-DWM_IRAM` places the interpreter loop in IRAM, about 10 KB of heap less.
+A user who puts the interpreter loop in IRAM (`WM_HOT` as `IRAM_ATTR`) has
+about 10 KB of heap less.
 Code runs from flash through a 32 KB cache, and with the loop in IRAM a
 kernel that switches programs often has the cache to itself: on a classic
 ESP32 with wasm-rtos, 500 round trips between two programs through a queue
