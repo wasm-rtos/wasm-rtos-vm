@@ -474,6 +474,8 @@ typedef struct Validator
     const uint8_t* stop;
     const uint8_t* prev;
     uint8_t stopped;
+    /* Validating a function again: the entries its table was made for (their count is known), 0: grown as they come. */
+    uint32_t side_room;
     /* Told of each call (wm_module_stack_need): the function called (WM_NONE through a table) and its type. */
     void (*note)(struct Validator* v, uint32_t func, uint32_t type);
     struct StackCall* calls;
@@ -600,7 +602,12 @@ static uint32_t new_side(Validator* v, uint32_t keep)
     /* Entries, offsets and stack sizes must fit the side table's fields. */
     if (v->m->side_count >= WM_SIDE_MAX - 1u || keep >= WM_SIDE_MAX)
         fail(v->r, WM_REASON_PROGRAM_TOO_BIG);
-    e = (WmSide*)append(v->r, &v->m->side, &v->m->side_count, sizeof(WmSide));
+    if (!WM_PREDECODE || !v->side_room)
+        e = (WmSide*)append(v->r, &v->m->side, &v->m->side_count, sizeof(WmSide));
+    else if (v->m->side_count < v->side_room)
+        e = (WmSide*)memset(&v->m->side[v->m->side_count++], 0, sizeof(WmSide));
+    else
+        e = NULL, fail(v->r, WM_REASON_PROGRAM_TOO_BIG);
     if (!e)
         return WM_NONE;
     e->keep = keep;
@@ -1838,11 +1845,21 @@ static int validate_again(const WmModule* m, uint32_t index, const uint8_t* stop
 {
     Loader l;
     Reader r;
+    uint32_t entries = 0;
+    /* Its entries are as many as at load: with the register loop their table is made at that size at once (decision 43). */
+    if (WM_PREDECODE)
+    {
+        uint32_t defined = m->func_count - m->func_imports;
+        entries = (index + 1u < defined ? m->codes[index + 1u].side : m->side_count) - m->codes[index].side;
+    }
     *shadow = *m;
     memset(&l, 0, sizeof(l));
     memset(v, 0, sizeof(*v));
     shadow->side = NULL;
     shadow->side_count = 0;
+    if (entries && !(shadow->side = (WmSide*)wm_malloc((size_t)entries * sizeof(WmSide))))
+        return WM_FAIL(OUT_OF_MEMORY);
+    v->side_room = entries;
     l.m = shadow;
     l.again = 1;
     l.has_data_count = 1;

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A function's records made with nothing grown** (decision 43): its side
+  table entries, the map's places and the branches to fix are counted
+  from its code and made once at that size. `printf_core`'s records at its
+  call: 77.4 KB -> 64.8 KB at once; copies of a 40 KB program with
+  `printf` predecoded at the call: Black Pill 2 -> 4, ESP32 12 -> 16. Speed
+  the same, Uno the same.
+
 - **Records counted at load, made at their size** (decision 42): the
   check that a predecoded module's functions can be made counts their
   records instead of making them, and a function's records are made at
