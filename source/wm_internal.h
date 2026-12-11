@@ -262,6 +262,8 @@ typedef struct WmCode
 #if WM_PREDECODE
     /* Its records found no room when the module was predecoded (1): tried at its next call; 2: refused there too, in place for good. */
     uint8_t unchecked;
+    /* How many cells its records take, once counted (wm_fast_predecode) or made: made at that size at once; 0 not yet. */
+    uint16_t cells;
 #endif
     /* What the loop in place needs to run part or all of it (wm_reg_side), or NULL. */
     WmTail* tail;
@@ -868,7 +870,7 @@ extern const uint8_t wm_numeric[128];
 /* Each handler's offset from the first, by kind; NULL when they span more than 16 bits can reach. */
 const uint16_t* wm_fast_handlers(void);
 /* side: the function's side table entries. */
-int wm_predecode(WmModule* module, WmCode* code, const WmSide* side);
+int wm_predecode(WmModule* module, WmCode* code, const WmSide* side, int keep);
 void wm_module_predecode(WmModule* module);
 void wm_fast_predecode(WmModule* module);
 /* The module's functions run predecoded: their records come from the code cache. */
@@ -881,7 +883,7 @@ void wm_fast_predecode(WmModule* module);
  * the fast loop, where every running function is known.
  */
 int wm_code_load(WmModule* m, WmCode* code);
-int wm_code_make(WmModule* module, WmCode* code, const WmSide* side);
+int wm_code_make(WmModule* module, WmCode* code, const WmSide* side, int keep);
 int wm_code_side(const WmModule* module, uint32_t index, WmSide** out);
 #if WM_PREDECODE
 enum

@@ -66,7 +66,7 @@ int wm_code_image_write(WmModule* m, WmSnapshotWrite write, void* context)
     {
         WmCode* code = &m->codes[i];
         int made = !code->records;
-        if (made && (o.error = wm_code_make(m, code, NULL)))
+        if (made && (o.error = wm_code_make(m, code, NULL, 1)))
             break;
         index[i] = at;
         at += code->record_cells;
@@ -132,7 +132,7 @@ int wm_code_image_map(WmModule* m, const void* image, uint32_t size)
         uint32_t count = index[i + 1u] - index[i];
         int made = !code->records, same;
         int result;
-        if (made && (result = wm_code_make(m, code, m->side ? m->side + code->side : NULL)))
+        if (made && (result = wm_code_make(m, code, m->side ? m->side + code->side : NULL, 1)))
             return result;
         same = code->record_cells == count && !memcmp(code->records, words + index[i], (size_t)count * sizeof(WmCell));
         if (made)

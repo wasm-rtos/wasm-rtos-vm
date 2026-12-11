@@ -167,11 +167,11 @@ static int is_branch(uint8_t op)
 }
 
 typedef struct RegFind RegFind;
-static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find);
+static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find, int keep);
 
-int wm_predecode(WmModule* m, WmCode* code, const WmSide* side)
+int wm_predecode(WmModule* m, WmCode* code, const WmSide* side, int keep)
 {
-    return reg_translate(m, code, side, NULL);
+    return reg_translate(m, code, side, NULL, keep);
 }
 
 /*
@@ -240,8 +240,10 @@ typedef struct
     uint32_t last_slot;
     uint8_t last_kind;
     uint8_t kind;
-    /* Translated again only to find a place (RegFind): the cells are not kept. */
+    /* The cells are not kept: translated only to count them, or to find a place (RegFind). */
     uint8_t scratch;
+    /* Translated only to find a place: no places, no map. */
+    uint8_t finding;
     /* The places the register loop is entered at, in order, for the records' map. */
     WmTailEntry* places;
     uint32_t place_count, place_capacity;
@@ -474,7 +476,7 @@ static int reg_commutes(uint8_t op)
 /* A place the register loop can be entered from the stack machine's frame: its offset in the module and its record. */
 static void reg_entry(RegOut* o, uint32_t offset, uint32_t cell, uint32_t charge, uint32_t sides, uint32_t top)
 {
-    if (o->scratch || o->error)
+    if (o->finding || o->error)
         return;
     if (sides > 0xFFFFu)
     {
@@ -626,7 +628,11 @@ struct RegFind
     RegValue before[WM_REG_PENDING];
 };
 
-static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find)
+/*
+ * keep 0: the records are counted, not kept (code->cells), with the same
+ * checks; a function's records are then made at that size at once.
+ */
+static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find, int keep)
 {
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
@@ -649,9 +655,10 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     o->handlers = wm_fast_handlers();
     o->last = UINT32_MAX;
     o->base = frame_base;
-    o->scratch = find != NULL;
-    /* About half a cell per byte of the body (CoreMark: 15.3 KB of records for 7.3 KB of code); it grows if not. */
-    o->hint = (uint32_t)(code->end - code->body) / 2u + 16u;
+    o->scratch = !keep;
+    o->finding = find != NULL;
+    /* Their count when known; else about half a cell per byte of the body (0.66 at the median), and they grow. */
+    o->hint = code->cells ? code->cells : (uint32_t)(code->end - code->body) / 2u + 16u;
     if (!o->handlers)
         o->error = WM_FAIL(HANDLERS_TOO_FAR_APART);
     /* The instructions, and the labels: where branches land, so the frame there must be the stack machine's. */
@@ -1186,21 +1193,25 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
 #undef FIXUP_AT
     if (seg_cell != UINT32_MAX && !o->error && !o->scratch)
         o->cells[seg_cell].u32 = (o->cells[seg_cell].u32 & 0xFFFFu) | ((seg_count > 0xFFFFu ? 0xFFFFu : seg_count) << 16);
-    for (uint32_t i = 0; !o->error && !o->scratch && i < fixup_count; ++i)
+    for (uint32_t i = 0; !o->error && !o->finding && i < fixup_count; ++i)
     {
         const RegLabel* l = reg_label(labels, label_count, fixups[i].pc);
         if (!l || l->cell == UINT32_MAX)
             o->error = WM_FAIL(BRANCH_CANNOT_BE_PLACED);
+        else if (o->scratch)
+            continue;
         else if (fixups[i].in_head)
             o->cells[fixups[i].cell].u32 = (o->cells[fixups[i].cell].u32 & 0xFFFFu) |
                                           ((uint32_t)(uint16_t)(int16_t)((int32_t)l->cell - (int32_t)fixups[i].head) << 16);
         else
             o->cells[fixups[i].cell].s32 = (int32_t)l->cell - (int32_t)fixups[i].head;
     }
-    if (!o->error && !o->scratch)
+    if (!o->error && !o->finding)
         reg_map(o, (uint32_t)(code->body - m->bytes));
     if (!o->error && o->count > 0x7FFFu)
         o->error = E_DOES_NOT_FIT;
+    if (!o->error && !o->finding)
+        code->cells = (uint16_t)o->count;
     if (!o->error && !o->scratch && o->count)
     {
         /* The cells were written in the code area: they become the records, cut to their size. */
@@ -1420,7 +1431,7 @@ static int reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, 
     if (!find)
         return E_MEMORY;
     find->cell = cell;
-    result = reg_translate(m, code, code->tail->side, find);
+    result = reg_translate(m, code, code->tail->side, find, 0);
     if (!result && !find->found)
         result = WM_FAIL(NO_ACCESS_AT_STOP);
     if (!result)
@@ -1450,8 +1461,9 @@ int wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint
 /*
  * Predecoding only speeds the module up. Whether every function can be
  * predecoded is found when the first instance has its memory: each one is
- * predecoded once (other modules' records go if there is no room) and its
- * records let go, and the side table goes too. The records the module then
+ * translated once, its records counted and not kept (code->cells; other
+ * modules' records go if there is no room for the translation), and the
+ * side table goes too. The records the module then
  * runs on are made at each function's first call, from its side table
  * entries made again (wm_code_side), and come and go with the code cache
  * (wm_code.c). A module that cannot be predecoded, or without the memory to
@@ -1467,13 +1479,10 @@ void wm_fast_predecode(WmModule* m)
     /* A code image was made from these functions: they can be (wm_code_image_map checked it). */
     for (uint32_t i = 0; !predecoded && !m->image && i < defined; ++i)
     {
-        predecoded = wm_code_make(m, &m->codes[i], m->side + m->codes[i].side);
+        predecoded = wm_code_make(m, &m->codes[i], m->side + m->codes[i].side, 0);
         /* No room for its records now: the function's, not the module's; it runs in place while they find none (decision 21). */
         if (predecoded == -WM_ENOMEM)
             m->codes[i].unchecked = 1, predecoded = 0;
-        wm_area_free(m->codes[i].own);
-        m->codes[i].records = NULL;
-        m->codes[i].record_cells = 0;
     }
     m->predecode_result = predecoded;
     if (!predecoded)

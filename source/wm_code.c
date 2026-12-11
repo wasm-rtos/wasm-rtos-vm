@@ -794,8 +794,9 @@ static void from_image(WmModule* m, WmCode* code)
  * A function's records, dropping others while there is no memory for them.
  * side: its side table entries, NULL to make them again. Not counted in
  * the cache yet. With a code image they are copied from it, or read there.
+ * keep 0: only counted (code->cells), for wm_fast_predecode.
  */
-int wm_code_make(WmModule* m, WmCode* code, const WmSide* side)
+int wm_code_make(WmModule* m, WmCode* code, const WmSide* side, int keep)
 {
     int result;
     if (m->image && !side)
@@ -809,12 +810,12 @@ int wm_code_make(WmModule* m, WmCode* code, const WmSide* side)
     {
         WmSide* made = NULL;
         if (side || !(result = wm_code_side(m, (uint32_t)(code - m->codes), &made)))
-            result = wm_predecode(m, code, side ? side : made);
+            result = wm_predecode(m, code, side ? side : made, keep);
         wm_free(made);
     } while (result == -WM_ENOMEM && make_room());
     --code->pinned;
     pin_stacks(0);
-    if (!result)
+    if (!result && keep)
         wm_area_settle();
     return result;
 }
@@ -833,7 +834,7 @@ int wm_code_load(WmModule* m, WmCode* code)
      */
     if (code->unchecked == 2)
         return E_MEMORY;
-    if ((result = wm_code_make(m, code, code->unchecked ? m->side + code->side : NULL)))
+    if ((result = wm_code_make(m, code, code->unchecked ? m->side + code->side : NULL, 1)))
     {
         if (!code->unchecked)
             return result;

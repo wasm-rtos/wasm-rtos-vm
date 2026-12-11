@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Records counted at load, made at their size** (decision 42): the
+  check that a predecoded module's functions can be made counts their
+  records instead of making them, and a function's records are made at
+  their counted size at once, not grown by doubling. A 40 KB program with
+  `printf`: 113 KB -> 62 KB above what it keeps while its first instance
+  is made; Black Pill 0 -> 2 copies with `printf_core` predecoded, ESP32
+  8 -> 15. Speed the same.
+
 - **What stack a program needs** (decision 41): `wm_module_stack_need`
   gives the stack bytes and frames an export needs, exactly what
   `wm_runtime_new` must be given, or `-WM_ELIMIT` when its calls have no
