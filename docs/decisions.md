@@ -3829,3 +3829,47 @@ this, `main`): CoreMark 11.00 / 11.01 / 11.00, fib(24) 304 / 305 / 304
 ms, checks 25/25 each. ESP32 (the prototype, the same loop byte for
 byte): CoreMark 18.64 on each of five code layouts before and after,
 checks 27/27, flash +68 bytes.
+
+## 42. Records counted at load, made at their size
+
+**Decided and built (2026-12-12).** Less heap while a module's code is
+made.
+
+### Problem
+
+Predecoding a module checks that every function's records can be made
+(`wm_fast_predecode`, decision 21): each was made in the code area and let
+go. Records were written from a guess, half a cell per byte of the body,
+and grown by doubling while the old chunk still lived; the median is 0.66
+cells a byte, the largest 1.41. For a 40 KB program with `printf`
+(`printf_core`, 8.7 KB of body, 22.3 KB of records) the check held 52.8 KB
+of chunks for them, beside the translator's work and the module's whole
+side table: about 113 KB above what the module keeps. A Black Pill with
+74 KB free (70.8 KB in one piece) ran `printf_core` in place for good in
+the first such program; an ESP32 from its ninth.
+
+### Decision
+
+- **The check counts**: the translator runs with its cells in its ring
+  (as when it finds a place), the places, the map and the branches'
+  targets as when it makes them, so the same errors are found; nothing is
+  taken from the code area.
+- **`WmCode.cells`**: the records' size, counted at load or when last
+  made; a function's records are then made at that size at once. 16 bits
+  in the structure's padding on 32 and 64 bits; not there without
+  `WM_PREDECODE`.
+- No record is made more often than before: once at the check (counted
+  now), once at the first call.
+
+### Measured
+
+A 40 KB program with `printf` (tour.wasm), computer: what the first
+instance takes above what it keeps, 113 KB -> 62 KB. Copies of it, each
+its own module, whose `printf_core` passes the check: Black Pill 0 -> 2,
+ESP32 8 -> 15; whose `printf_core` gets its records at its call (22 304
+bytes, exactly): Black Pill 0 -> 2, ESP32 12. Making them at a call is now
+the limit: 75 to 85 KB for those 22 KB (the function's side table entries,
+heights, labels, places and fixups beside the records). Board checks: Black Pill 25/25,
+CoreMark 11.00 and 11.00, fib(24) 304 and 303 ms, least free heap during
+CoreMark 8 888 -> 9 104 bytes; ESP32 27/27, CoreMark 18.43 and 18.63 (a
+layout's spread), fib(24) 163 ms both.

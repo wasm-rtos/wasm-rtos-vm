@@ -53,6 +53,9 @@ static void* counted(void* ptr, size_t size)
         free(ptr);
         return NULL;
     }
+    /* 2: no room for the translator's work either (its ring of cells is 1 KiB). */
+    if (g_refusing == 2 && size >= 1024u)
+        return NULL;
     moved = realloc(ptr, size);
     g_blocks += moved && !ptr;
     return moved;
@@ -308,7 +311,7 @@ int main(int argc, char** argv)
         test_instance_free(g_inst);
         wm_module_free(module);
     }
-    /* No room for any records while the module loads: it still runs predecoded, its functions in place until they fit. */
+    /* No room for any records while the module loads: they are only counted there, and made at the first call. */
     f = fopen(argc > 1 ? argv[1] : "test/code.wasm", "rb");
     size = f ? (uint32_t)fread(bytes, 1, sizeof(bytes), f) : 0;
     if (f)
@@ -318,6 +321,23 @@ int main(int argc, char** argv)
     g_refusing = 1;
     check(size && !wm_module_load(&module, NULL, bytes, size) && !wm_instance_new(&g_inst, test_store(), module, rt, resolve, NULL),
           "instantiate with no room for records");
+    g_refusing = 0;
+    if (g_inst)
+    {
+        WmFunc* fib = export_func(g_inst, "fib");
+        Run usual;
+        check(wm_module_predecoded(module) == 0 && wm_code_cache_bytes() == 0, "records counted at load, none made");
+        check(!run_whole(rt, USUAL, fib, 15, &usual) && wm_code_cache_bytes() > 0, "fib(15): its records made at its call");
+        test_instance_free(g_inst);
+        wm_module_free(module);
+        wm_code_cache_trim(0);
+    }
+    /* No room for the translation while the module loads: it still runs predecoded, its functions in place until they fit. */
+    module = NULL;
+    g_inst = NULL;
+    g_refusing = 2;
+    check(size && !wm_module_load(&module, NULL, bytes, size) && !wm_instance_new(&g_inst, test_store(), module, rt, resolve, NULL),
+          "instantiate with no room for the translation");
     if (g_inst)
     {
         WmFunc* fib = export_func(g_inst, "fib");
