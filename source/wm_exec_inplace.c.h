@@ -147,12 +147,7 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
                 if (result)
                 {
                     rt->suspended = 0;
-#if WM_HAS_TRACE
-                    rt->trap_code = rt->saved.code;
-                    rt->trap_inst = rt->saved.inst;
-                    rt->trap_depth = rt->depth;
-#endif
-                    return result;
+                    return trapped_at(rt, rt->saved.code, rt->saved.inst, result);
                 }
                 rt->saved.pc = (const uint8_t*)(const void*)rt->saved.code->records;
             }

@@ -130,11 +130,10 @@ jobs:
           -DWM_HAS_VALIDATION=0
           -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0
           -DWM_HAS_FLOAT=0
-          -DWM_HAS_TRACE=0
           -DWM_FUSE=1
           -DWM_INLINE_OPS=0
           -DWM_PROFILE=1
-          -DWM_FRAME_SIZE=0 -DWM_PREDECODE=0 -DWM_HAS_TRACE=0
+          -DWM_FRAME_SIZE=0 -DWM_PREDECODE=0
           EOF
           exit $fail
 

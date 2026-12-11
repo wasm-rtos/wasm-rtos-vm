@@ -780,18 +780,35 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
 }
 
 /*
- * A trap's exit: with WM_HAS_TRACE it notes the function and the calls it was
- * in. After a host function, a trap in a call it made is already noted.
+ * A trap's exit: one cold function notes the function and the calls it was
+ * in (wm_trace) and returns the failure. After a host function, a trap in a
+ * call it made is already noted.
  */
-#if WM_HAS_TRACE
-#define TRAP(e)                                                                                                \
-    do                                                                                                         \
-    {                                                                                                          \
-        rt->trap_code = (WmCode*)code;                                                                         \
-        rt->trap_inst = inst;                                                                                  \
-        rt->trap_depth = rt->depth;                                                                            \
-        return (e);                                                                                            \
-    } while (0)
+static WM_COLD int trapped_at(WmRuntime* rt, const WmCode* code, WmInstance* inst, int e)
+{
+    rt->trap_code = code;
+    rt->trap_inst = inst;
+    rt->trap_depth = rt->depth;
+    return e;
+}
+#define TRAP(e) return trapped_at(rt, code, inst, (e))
+
+/*
+ * A trap of a loop's own, by its reason: each place calls this one cold
+ * function, which notes where and fails with the reason, so a place is a
+ * constant and a call, with nothing shared between the places for the
+ * compiler to keep in a register across the loop. The failure is taken
+ * here, not at the place: a call there keeps the place in the loop's way
+ * (decision 39). A reason fits 16 bits, two registers fewer on 8 bits.
+ */
+static WM_COLD int trapped_with(WmRuntime* rt, const WmCode* code, WmInstance* inst, uint16_t reason)
+{
+    rt->trap_code = code;
+    rt->trap_inst = inst;
+    rt->trap_depth = rt->depth;
+    return wm_fail_with(reason);
+}
+#define TRAP_WITH(reason) return trapped_with(rt, code, inst, (reason))
 #define TRACE_CLEAR() (rt->trap_code = NULL)
 #define TRAP_AFTER_HOST(e)                                                                                     \
     do                                                                                                         \
@@ -800,30 +817,6 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
             TRAP(e);                                                                                           \
         return (e);                                                                                            \
     } while (0)
-#else
-#define TRAP(e) return (e)
-#define TRACE_CLEAR() ((void)0)
-#define TRAP_AFTER_HOST(e) return (e)
-#endif
-
-/*
- * A trap of a loop's own, by its reason: each place calls this one cold
- * function, which notes where for the trace and fails with the reason, so
- * a place is a constant and a call, with nothing shared between the places
- * for the compiler to keep in a register across the loop.
- */
-static WM_COLD int trapped_with(WmRuntime* rt, WmCode* code, WmInstance* inst, uint32_t reason)
-{
-#if WM_HAS_TRACE
-    rt->trap_code = code;
-    rt->trap_inst = inst;
-    rt->trap_depth = rt->depth;
-#else
-    (void)rt, (void)code, (void)inst;
-#endif
-    return wm_fail_with(reason);
-}
-#define TRAP_WITH(reason) return trapped_with(rt, code, inst, (reason))
 
 /*
  * The loop in place: room for the frame just made (the frames have one more

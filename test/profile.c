@@ -1,8 +1,9 @@
 /*
  * Profiling (decision 34): a host function made under a profile counts its
  * calls and the time in it on the host's clock, one made without counts
- * none; wm_frames names the functions a suspended call stands in, as
- * wm_trace does a trap's; every byte back (run under AddressSanitizer).
+ * none; wm_frames names the functions a suspended call stands in, and
+ * wm_trace those a trap was in, in a loop or in a host function (decision
+ * 39); every byte back (run under AddressSanitizer).
  */
 #include <stdlib.h>
 #include "test.h"
@@ -15,11 +16,13 @@ static uint32_t now(void* context)
     return g_clock += 10u;
 }
 static uint32_t g_ticks;
+/* Traps when g_trap is set. */
+static int g_trap;
 static int tick(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)rt, (void)user, (void)slots, (void)memory;
     ++g_ticks;
-    return 0;
+    return g_trap ? -WM_EFAULT : 0;
 }
 
 static WmFunc* g_tick;
@@ -75,6 +78,22 @@ int main(void)
     check(name && length == 5 && !memcmp(name, "inner", 5), "its name from the name section");
     wm_set_fuel(rt, 0xFFFFFFFFu);
     check(!wm_resume(rt, NULL) && wm_frames(rt, frames, 4) == 0, "resumed to its end, it stands nowhere");
+    check(wm_trace(rt, frames, 4) == 0, "no trap, no trace");
+
+    /* A trap in the loop ($deep's unreachable), and one in a host function $inner calls. */
+    check(wm_call(rt, export_func(inst, "crash"), NULL, NULL) != 0, "unreachable traps");
+    count = wm_trace(rt, frames, 4);
+    name = count ? wm_func_name(frames[0].module, frames[0].index, &length) : NULL;
+    check(count == 2 && frames[0].module == module && frames[0].index == 3 && frames[1].index == 4,
+          "wm_trace: the trap was in $deep, called from crash");
+    check(name && length == 4 && !memcmp(name, "deep", 4), "its name from the name section");
+    g_trap = 1;
+    check(wm_call(rt, export_func(inst, "run"), &arg, NULL) == -WM_EFAULT, "the host function traps");
+    count = wm_trace(rt, frames, 1);
+    check(count == 2 && frames[0].index == 1, "wm_trace: in $inner, which called it, from run; only max written");
+    g_trap = 0;
+    check(!wm_call(rt, export_func(inst, "run"), &arg, NULL) && wm_trace(rt, frames, 4) == 0,
+          "the next call clears the trace");
 
     wm_set_profile(NULL);
     wm_instance_free(inst);

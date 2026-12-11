@@ -97,19 +97,6 @@ typedef uint32_t wm_size;
 #endif
 
 /*
- * Traces (WM_HAS_TRACE, off on AVR): after a trap the runtime tells the
- * functions it was in, and functions have the names of the module's name
- * section. It costs no time: the trap's own exit notes where it was.
- */
-#ifndef WM_HAS_TRACE
-#ifdef __AVR__
-#define WM_HAS_TRACE 0
-#else
-#define WM_HAS_TRACE 1
-#endif
-#endif
-
-/*
  * Optional parts, on unless turned off: i64 values (WM_HAS_I64) and reference
  * types with the table instructions (WM_HAS_REF_TYPES; call_indirect stays).
  * Modules that need a part left out are refused when they load.

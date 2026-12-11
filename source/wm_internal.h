@@ -419,11 +419,6 @@ struct WmModule
 
     WmSide* side;
     uint32_t side_count;
-#if WM_HAS_TRACE
-    /* The name section's contents, after its name: offset in bytes (0 if there is none) and size. */
-    uint32_t names;
-    uint32_t names_size;
-#endif
     /* References can be on the value stack (in signatures, locals or operands): its layout follows WM_REF_SLOTS. */
     uint8_t stack_refs;
     uint8_t predecode_tried;
@@ -757,12 +752,10 @@ struct WmRuntime
     WmInstance* caller_inst;
     WmNest* nest;
 #endif
-#if WM_HAS_TRACE
     /* Where the last trap was: its function, with frames[0..trap_depth) the calls it was in. */
-    WmCode* trap_code;
+    const WmCode* trap_code;
     WmInstance* trap_inst;
     uint32_t trap_depth;
-#endif
     /* The reason of host_trap, kept with it (last: the loops' fields keep their places). */
     uint16_t host_reason;
 };
