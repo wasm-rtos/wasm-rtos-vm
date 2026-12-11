@@ -3749,3 +3749,83 @@ On the boards, flashed fresh: the Black Pill's checks 25/25 twice, CoreMark
 operations off, immediates inline, the loop in IRAM as `WM_HOT`, what
 `main` chose for Xtensa and `WM_IRAM` gave), CoreMark alone 18.64 on each
 of five code layouts.
+
+## 41. What stack a program needs, found from its code
+
+**Decided and built (2026-12-11).**
+
+### Problem
+
+A host gives `wm_runtime_new` a stack and frames without knowing what a
+program needs: a guess too small is a call that runs out in the middle of
+the program's work, one too large is RAM held for nothing where the stack
+is made whole at once, and the limit a growing stack (decision 27) may
+reach. A program whose calls have no bound (recursion) is found only when
+it runs out. A test sketch gave 256 bytes and 16 frames to a program that
+needs 48 and none.
+
+### Decision
+
+- **`wm_module_stack_need(module, export, &stack_bytes, &frames)`** gives
+  exactly what `wm_runtime_new` needs to call the export: 4 bytes or a
+  frame less runs out. Each function of the module is validated again,
+  noting its calls and the stack's height at each; the needs are then
+  raised along the calls until they stop changing. Both loops use the same
+  stack and frames, and a slot is 4 bytes on every processor, so the
+  numbers hold in every build.
+- **No bound is `-WM_ELIMIT`** (`WM_REASON_STACK_UNBOUNDED`): calls that
+  can come back to a function on their path, or reach a call through a
+  table the host can fill (imported, exported, or filled from a global).
+  A table only the module fills holds the functions its segments name, and
+  a call through it may reach any of them of its type. An export that
+  reaches none of these keeps its bound, whatever else the module has.
+- **A host function** takes the room of its arguments or results; what it
+  calls back runs in a call of its own and is not counted.
+- **The validator tells a hook of each call** (a function pointer in its
+  state, NULL when loading), so the analysis is one function the linker
+  drops when a host does not call it. On a board too small for it (an
+  Uno, 3.4 KB) the host gives its numbers as before.
+
+### Why
+
+The numbers come from the program itself, are the same everywhere and are
+exact, so a small board holds what a program uses and nothing more, and a
+program that has no bound is known before it runs.
+
+### Instead
+
+- **Measuring the peak** (`wm_runtime_stack_peak`, decision 27): it
+  depends on the run's inputs, and a path not taken is not counted.
+- **A table of needs in the program's custom section, or numbers from a
+  tool on a computer**: a step run before the board; the engine finds the
+  same numbers from the code on the board.
+- **The analysis linked into the loader**: 3.4 KB on AVR in every
+  firmware; a hook is 70 bytes.
+- **A cost per level of recursion** (a bound for a given depth): not yet
+  needed.
+
+### Measured
+
+Objects against `main`: `wm_exec*` identical on clang, ARM, RISC-V and
+Xtensa; only `wm_module.o` (the hook and the analysis) and `wm_error.o`
+(the new reason) differ. With `-ffunction-sections`, ARM Cortex-M4 -O2:
+the loader +104 bytes (`read_code` 5 308 -> 5 420, `read_codes` -8, the
+hook 96), the analysis 1 388 bytes when called.
+
+| | `main` | After |
+|---|---:|---:|
+| Uno, no validation, i64 or reference types (`tools/avr-size.sh`) | 29 902 | 29 972 |
+| ATmega328P, full engine | 38 150 | 38 340 |
+
+The needs: CoreMark 308 bytes and 5 frames; the
+examples' simple programs 36 to 384 bytes; programs using `printf` have no
+bound (the C library's `fflush` and `frexp` recurse).
+
+On a real Uno with the prototype (the analysis linked in a test build),
+the test program without its recursion: 256 bytes and 16 frames before,
+48 and 0 exactly; free RAM at the end 267 -> 634 bytes, 44 bytes fails,
+the time the same (7 095 ms). Black Pill, flashed fresh in turns (`main`,
+this, `main`): CoreMark 11.00 / 11.01 / 11.00, fib(24) 304 / 305 / 304
+ms, checks 25/25 each. ESP32 (the prototype, the same loop byte for
+byte): CoreMark 18.64 on each of five code layouts before and after,
+checks 27/27, flash +68 bytes.

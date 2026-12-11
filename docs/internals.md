@@ -18,7 +18,7 @@ is a host's to include.
 | `wm_config.h` | how a build is made: optional parts, speed against size, errors, flash on AVR |
 | `wm_internal.h` | the structures and functions the engine's files share |
 | `wm_defs.def` | every instruction, described once (decision 22) |
-| `wm_module.c` | decoding and validating a module, and what it says of itself (imports, exports, names) |
+| `wm_module.c` | decoding and validating a module, and what it says of itself (imports, exports, names, the stack its calls need) |
 | `wm_instance.c` | instances and the objects they share: host functions, globals, tables |
 | `wm_runtime.c` | runtimes: a call's stack and frames, fuel, calling and resuming, the trace of a trap |
 | `wm_part.c` | parts: what is attached, lists of parts, the engine's own parts |

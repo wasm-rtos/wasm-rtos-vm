@@ -1,7 +1,7 @@
 /*
  * Decoding and validation: everything a module needs before it can run;
  * then what a module says of itself (imports, exports, custom sections,
- * function names).
+ * function names, the stack its calls need).
  *
  * Errors are sticky: the reader keeps the first one, reads after it give
  * zeros, and the code checks once per section or instruction instead of
@@ -474,6 +474,10 @@ typedef struct Validator
     const uint8_t* stop;
     const uint8_t* prev;
     uint8_t stopped;
+    /* Told of each call (wm_module_stack_need): the function called (WM_NONE through a table) and its type. */
+    void (*note)(struct Validator* v, uint32_t func, uint32_t type);
+    struct StackCall* calls;
+    uint32_t call_count;
 #if WM_PREDECODE
     /* The stack's height in slots before each instruction, in their order; 0xFFFF where unreachable. */
     uint16_t* heights;
@@ -831,8 +835,24 @@ static void validate_misc(Validator* v)
     }
 }
 
+/* A call: the function called (WM_NONE: any of type, through a table) and the stack's height before its arguments go. */
+typedef struct StackCall
+{
+    uint32_t func;
+    uint32_t type;
+    uint32_t height;
+} StackCall;
+
+static void note_call(Validator* v, uint32_t func, uint32_t type)
+{
+    StackCall* c = (StackCall*)append(v->r, &v->calls, &v->call_count, sizeof(StackCall));
+    if (c)
+        c->func = func, c->type = type, c->height = v->slots;
+}
+
 static void validate_body(Validator* v, const WmType* type, WmCode* code)
 {
+    uint32_t called = WM_NONE;
     WmModule* m = v->m;
     Reader* r = v->r;
     const uint8_t* base = m->bytes;
@@ -1041,6 +1061,7 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                     index = read_func_index(v->l, r);
                     if (r->error)
                         break;
+                    called = index;
                     index = m->func_types[index];
                 }
                 else
@@ -1057,6 +1078,8 @@ static void validate_body(Validator* v, const WmType* type, WmCode* code)
                     pop_expect(v, WM_I32);
                 }
                 callee = &m->types[index];
+                if (v->note)
+                    v->note(v, op == WM_OP_CALL ? called : WM_NONE, index);
                 pop_types(v, callee->params, callee->param_count);
                 push_types(v, callee->results, callee->result_count);
                 break;
@@ -2098,4 +2121,172 @@ const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
         }
     }
     return NULL;
+}
+
+/*
+ * How deep the calls from export name can go: the stack's bytes and the
+ * frames a runtime needs for them (wm_runtime_new), over every path of
+ * calls; a call through a table may reach any function of its type, a host
+ * function takes its arguments' or results' room (what it calls back is
+ * not counted). -WM_ELIMIT when they have no bound: calls can come back to
+ * a function on their path, or go through a table the host can fill (one
+ * imported or exported, or filled from a global). The functions are
+ * validated again, once each.
+ */
+int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, uint32_t* stack_bytes,
+                         uint32_t* frames)
+{
+    uint32_t root = WM_NONE;
+    uint32_t* first;
+    uint32_t* need;
+    uint32_t* depth;
+    uint32_t* base;
+    uint8_t* in_table;
+    uint8_t* open;
+    uint8_t any_in_table = 0;
+    WmModule shadow;
+    Validator v;
+    Loader l;
+    Reader r;
+    int result;
+    uint32_t before = 0;
+    int converged = 0;
+
+    for (uint32_t i = 0; i < m->export_count; ++i)
+        if (m->exports[i].kind == WM_EXTERN_FUNC &&
+            wm_bytes_equal(m->exports[i].name, m->exports[i].name_length, (const uint8_t*)name, length))
+            root = m->exports[i].index;
+    if (root == WM_NONE)
+        return WM_FAIL(UNKNOWN_EXPORT);
+    /* For every function, imports first: its first call, then what it needs (slots from its frame's start, frames). */
+    first = (uint32_t*)wm_calloc(m->func_count + 1u, 4u * sizeof(uint32_t) + 2u);
+    if (!first)
+        return WM_FAIL(OUT_OF_MEMORY);
+    need = first + m->func_count + 1u;
+    depth = need + m->func_count;
+    base = depth + m->func_count;
+    /* What a table can hold: the functions its segments name; one the host can write (imported or exported) anything. */
+    in_table = (uint8_t*)(base + m->func_count + 1u);
+    /* Reaches a call through such a table: no bound. */
+    open = in_table + m->func_count + 1u;
+    for (uint32_t i = 0; i < m->export_count; ++i)
+        if (m->exports[i].kind == WM_EXTERN_TABLE)
+            any_in_table = 1;
+    if (m->table_imports)
+        any_in_table = 1;
+    for (uint32_t i = 0; i < m->elem_count; ++i)
+    {
+        const uint8_t* p = m->elems[i].items;
+        for (uint32_t k = 0; k < m->elems[i].count; ++k)
+        {
+            uint32_t f = WM_NONE;
+            if (!m->elems[i].expressions)
+                f = wm_leb_u32(&p);
+            else if (WM_RD8(p) == WM_OP_REF_FUNC)
+            {
+                ++p;
+                f = wm_leb_u32(&p);
+                ++p;
+            }
+            else if (WM_RD8(p) == WM_OP_REF_NULL)
+                p += 3;
+            else
+            {
+                /* Not a constant function: from a global the host made. */
+                any_in_table = 1;
+                break;
+            }
+            if (f < m->func_count)
+                in_table[f] = 1;
+        }
+    }
+    for (uint32_t f = 0; f < m->func_imports; ++f)
+    {
+        const WmType* t = WM_TYPE(m, m->func_types[f]);
+        need[f] = t->param_slots > t->result_slots ? t->param_slots : t->result_slots;
+    }
+
+    /* Each function of the module's own validated again: its frame's top, and its calls. */
+    shadow = *m;
+    shadow.side = NULL;
+    shadow.side_count = 0;
+    memset(&l, 0, sizeof(l));
+    memset(&v, 0, sizeof(v));
+    l.m = &shadow;
+    l.again = 1;
+    v.note = note_call;
+    l.has_data_count = 1;
+    l.data_count = m->data_count;
+    v.l = &l;
+    v.m = &shadow;
+    r.p = m->code_entries;
+    r.end = m->bytes + m->size;
+    r.error = 0;
+    for (uint32_t f = m->func_imports; f < m->func_count && !r.error; ++f)
+    {
+        first[f] = v.call_count;
+        read_code(&l, &r, f - m->func_imports, &v);
+        /* Its operands start above its parameters and locals. */
+        base[f] = l.scratch.param_slots + l.scratch.local_slots;
+        need[f] = base[f] + l.scratch.max_stack;
+        wm_free(shadow.side);
+        shadow.side = NULL;
+        shadow.side_count = 0;
+    }
+    first[m->func_count] = v.call_count;
+    result = r.error;
+    wm_free(v.vals);
+    wm_free(v.ctls);
+    wm_free(v.locals);
+
+    /*
+     * Raised along the calls until nothing changes: a call puts the callee's
+     * frame where its arguments are, the height there less them. Every call
+     * adds a frame, so frames still growing after twice as many rounds as
+     * there are functions come round a loop of calls.
+     */
+    for (uint32_t round = 0; !result && round < 2u * m->func_count + 1u; ++round)
+    {
+        int changed = 0;
+        if (round == m->func_count)
+            before = depth[root];
+        for (uint32_t f = m->func_imports; f < m->func_count; ++f)
+        {
+            for (uint32_t c = first[f]; c < first[f + 1u]; ++c)
+            {
+                const StackCall* call = &v.calls[c];
+                if (call->func == WM_NONE && any_in_table && !open[f])
+                    open[f] = 1, changed = 1;
+                for (uint32_t g = 0; g < m->func_count; ++g)
+                {
+                    const WmType* t = WM_TYPE(m, m->func_types[g]);
+                    uint32_t at;
+                    if (call->func != WM_NONE ? g != call->func : !in_table[g] || t != WM_TYPE(m, call->type))
+                        continue;
+                    at = base[f] + call->height - t->param_slots + need[g];
+                    if (at > need[f])
+                        need[f] = at, changed = 1;
+                    if (g >= m->func_imports && depth[g] + 1u > depth[f])
+                        depth[f] = depth[g] + 1u, changed = 1;
+                    if (open[g] && !open[f])
+                        open[f] = 1, changed = 1;
+                }
+            }
+        }
+        if (!changed)
+        {
+            converged = 1;
+            break;
+        }
+    }
+    if (!result && ((!converged && depth[root] != before) || open[root]))
+        result = WM_FAIL(STACK_UNBOUNDED);
+    if (!result)
+    {
+        *stack_bytes = 4u * need[root];
+        *frames = depth[root];
+    }
+    wm_free(v.calls);
+    wm_free(first);
+    return result;
 }

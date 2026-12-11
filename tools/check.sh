@@ -138,6 +138,11 @@ for flags in "" "-DWM_PREDECODE=0" "-DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HA
     cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/parts.c -lm -o $B/parts || exit 1
     $B/parts >/dev/null && echo "parts: ok $flags" || { echo "parts: FAIL $flags"; $B/parts | grep FAIL; fail=1; }
 done
+# Stack need (decision 41): exact for wm_runtime_new, no bound through recursion or a table the host fills.
+for flags in "" "-DWM_PREDECODE=0" "-DWM_HAS_VALIDATION=0"; do
+    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/stack.c -lm -o $B/stack || exit 1
+    $B/stack >/dev/null && echo "stack need: ok $flags" || { echo "stack need: FAIL $flags"; $B/stack | grep FAIL; fail=1; }
+done
 # Function objects (decision 33): one for each function of an instance, made when it is first a value.
 for flags in "" "-DWM_PREDECODE=0"; do
     cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/funcs.c -lm -o $B/funcs || exit 1

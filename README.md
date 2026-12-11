@@ -210,6 +210,9 @@ void     wm_module_free(WmModule* module);
 int      wm_module_import_type(const WmModule* module, const char* name,
                                const uint8_t** params, uint32_t* param_count,
                                const uint8_t** results, uint32_t* result_count);
+/* The stack (bytes) and frames calls from an export need, for wm_runtime_new: -WM_ELIMIT when unbounded (recursion). */
+int      wm_module_stack_need(const WmModule* module, const char* name, uint32_t length,
+                              uint32_t* stack_bytes, uint32_t* frames);
 /* A custom section by name (index: the n-th of that name): the count of them. */
 uint32_t wm_module_custom_sections(const WmModule* module, const char* name, uint32_t name_length,
                                    uint32_t index, const uint8_t** bytes, uint32_t* size);
