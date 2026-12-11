@@ -483,17 +483,11 @@ static void reg_entry(RegOut* o, uint32_t offset, uint32_t cell, uint32_t charge
         o->error = WM_FAIL(FUNCTION_TOO_LARGE);
         return;
     }
+    /* Made for as many as the function can have (reg_translate): more is a bug. */
     if (o->place_count == o->place_capacity)
     {
-        uint32_t capacity = o->place_capacity ? o->place_capacity * 2u : 32u;
-        WmTailEntry* grown = (WmTailEntry*)wm_realloc(o->places, capacity * sizeof(WmTailEntry));
-        if (!grown)
-        {
-            o->error = E_MEMORY;
-            return;
-        }
-        o->places = grown;
-        o->place_capacity = capacity;
+        o->error = WM_FAIL(FUNCTION_TOO_LARGE);
+        return;
     }
     o->places[o->place_count].offset = offset;
     o->places[o->place_count].cell = cell;
@@ -641,7 +635,7 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     RegLabel* labels = NULL;
     uint32_t instructions = 0, label_count = 0, next_label = 0, ordinal = 0;
     RegFixup* fixups = NULL;
-    uint32_t fixup_count = 0, fixup_capacity = 0;
+    uint32_t fixup_count = 0, fixup_capacity = 0, ends = 0, calls = 0;
     RegOut* o = (RegOut*)wm_calloc(1, sizeof(RegOut));
     const WmSide* st = side;
     const uint8_t* p;
@@ -661,7 +655,12 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     o->hint = code->cells ? code->cells : (uint32_t)(code->end - code->body) / 2u + 16u;
     if (!o->handlers)
         o->error = WM_FAIL(HANDLERS_TOO_FAR_APART);
-    /* The instructions, and the labels: where branches land, so the frame there must be the stack machine's. */
+    /*
+     * The instructions, and the labels: where branches land, so the frame
+     * there must be the stack machine's. What ends a segment and what is a
+     * place of the map are counted too: the arrays below are made at their
+     * size at once, none grows (decision 43).
+     */
     for (p = code->body; !o->error && p <= code->end; ++instructions)
     {
         uint32_t n, sides;
@@ -669,7 +668,11 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
         p = step(code, p, &n, &sides);
         if (is_branch(op))
             label_count += sides;
+        ends += op == WM_OP_UNREACHABLE || op == WM_OP_IF || op == WM_OP_ELSE || (op >= WM_OP_BR && op <= WM_OP_CALL_INDIRECT);
+        calls += op >= WM_OP_RETURN && op <= WM_OP_CALL_INDIRECT;
     }
+    /* A fixup for each branch's target at most. */
+    fixup_capacity = label_count;
     heights = (uint16_t*)wm_malloc(((size_t)instructions + 1u) * sizeof(uint16_t));
     labels = (RegLabel*)wm_malloc(((size_t)label_count + 1u) * sizeof(RegLabel));
     if (!o->error && (!heights || !labels))
@@ -694,6 +697,15 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
                 labels[kept++] = labels[i];
         label_count = kept;
     }
+    /* A place starts each segment (at a label or after what ends one) and stands at each call and return, and the end. */
+    if (!o->error && !o->finding)
+    {
+        o->place_capacity = label_count + ends + calls + 2u;
+        if (!(o->places = (WmTailEntry*)wm_malloc((size_t)o->place_capacity * sizeof(WmTailEntry))))
+            o->error = E_MEMORY;
+    }
+    if (!o->error && fixup_capacity && !(fixups = (RegFixup*)wm_malloc((size_t)fixup_capacity * sizeof(RegFixup))))
+        o->error = E_MEMORY;
     if (!o->error)
         o->error = wm_code_heights(m, index, heights);
     if (!o->error && frame_base + code->max_stack > 0xFFF0u)
@@ -703,14 +715,8 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     {                                                                                                          \
         if (fixup_count == fixup_capacity)                                                                     \
         {                                                                                                      \
-            uint32_t c_ = fixup_capacity ? fixup_capacity * 2u : 16u;                                          \
-            RegFixup* g_ = (RegFixup*)wm_realloc(fixups, c_ * sizeof(RegFixup));                               \
-            if (!g_)                                                                                           \
-            {                                                                                                  \
-                o->error = E_MEMORY;                                                                           \
-                break;                                                                                         \
-            }                                                                                                  \
-            fixups = g_, fixup_capacity = c_;                                                                  \
+            o->error = WM_FAIL(FUNCTION_TOO_LARGE);                                                            \
+            break;                                                                                             \
         }                                                                                                      \
         fixups[fixup_count].cell = (IN_HEAD) ? head_cell : o->count;                                            \
         fixups[fixup_count].head = head_cell;                                                                  \

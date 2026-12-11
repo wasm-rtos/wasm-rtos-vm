@@ -3873,3 +3873,60 @@ heights, labels, places and fixups beside the records). Board checks: Black Pill
 CoreMark 11.00 and 11.00, fib(24) 304 and 303 ms, least free heap during
 CoreMark 8 888 -> 9 104 bytes; ESP32 27/27, CoreMark 18.43 and 18.63 (a
 layout's spread), fib(24) 163 ms both.
+
+## 43. A function's records made with nothing grown
+
+**Decided and built (2026-12-12).** Counted first, then made at their size,
+as decision 42 did for the records themselves, for everything else making
+them takes.
+
+### Problem
+
+Making a function's records at its call (decision 21) took, beside the
+records, its side table entries made again and the translator's arrays,
+and three of them grew by doubling while the old copy lived: the entries,
+the places of the map and the branches to fix. For `printf_core` (8.7 KB of
+body, 22.3 KB of records) that was 77.4 KB at once. It was the limit after
+decision 42: a Black Pill made those records in 2 copies of a 40 KB program
+with `printf`, an ESP32 in 12.
+
+### Decision
+
+- **Each array made once, at a size the code gives**:
+  - the function's side table entries: as many as at load (the count the
+    module keeps for each function), so validating it again fills a table
+    of that size (`side_room`);
+  - the branches to fix: at most one for each branch target, which the
+    translator's first pass over the body counts already;
+  - the places of the map: one starts each segment (at a label or after
+    what ends one), one stands at each call and return and at the end; the
+    same first pass counts them.
+- **Nothing grows**: more than counted is a bug, refused as
+  `FUNCTION_TOO_LARGE`, not grown into.
+- Only with the register loop (`WM_PREDECODE`): the loop in place has no
+  translator, and its side table is made at load as before.
+
+### Instead
+
+- **The counts kept with each function** (a field for the places): 4 bytes
+  a function on 32 bits; the first pass gives a bound as good.
+- **Sizes of the module's arrays from the sections' counts** (the binary
+  format gives them): measured, the doubling of those arrays is about 90
+  bytes of an Uno's peak at load and 2 to 3% of larger programs'; decision
+  7 stands.
+- **Not keeping the module's side table at load** (the register loop makes
+  each function's again when it needs them): the module is 22 KB lighter
+  between loading and its first instance, but no more programs get their
+  records at a call (Black Pill 2 and 2, or 0 as the heap happened to lie;
+  ESP32 12 and 14); set aside.
+
+### Measured
+
+`printf_core`'s records made at its call, computer: 77.4 KB -> 64.8 KB at
+once (records 22.3, entries 8.9, heights 8.9, places 12.4, fixups 7.1,
+labels 3.6). Copies of the 40 KB program, each its own module, whose
+`printf_core` gets its records at its call: Black Pill 2 -> 4, ESP32
+12 -> 16. Board checks: Black Pill 25/25, CoreMark 11.00 and 11.01, fib(24)
+303 ms both, least free heap during CoreMark 9 104 -> 10 616 bytes; ESP32
+27/27, CoreMark 18.63 and 18.62, fib(24) 163 ms both. Uno flash 29 972 as
+before.
