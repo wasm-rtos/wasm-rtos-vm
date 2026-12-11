@@ -1845,9 +1845,13 @@ static int validate_again(const WmModule* m, uint32_t index, const uint8_t* stop
 {
     Loader l;
     Reader r;
-    uint32_t defined = m->func_count - m->func_imports;
+    uint32_t entries = 0;
     /* Its entries are as many as at load: with the register loop their table is made at that size at once (decision 43). */
-    uint32_t entries = !WM_PREDECODE ? 0u : (index + 1u < defined ? m->codes[index + 1u].side : m->side_count) - m->codes[index].side;
+    if (WM_PREDECODE)
+    {
+        uint32_t defined = m->func_count - m->func_imports;
+        entries = (index + 1u < defined ? m->codes[index + 1u].side : m->side_count) - m->codes[index].side;
+    }
     *shadow = *m;
     memset(&l, 0, sizeof(l));
     memset(v, 0, sizeof(*v));
