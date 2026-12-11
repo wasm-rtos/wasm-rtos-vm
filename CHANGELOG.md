@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A board's set is the user's, in `wm_options.h`** (decision 40): the
+  engine includes `wm_options.h` when it is on the include path; every
+  option has one default, the same on every processor, and no platform is
+  named in the sources. `WM_TINY`, `WM_IRAM` and `WM_PROGRAM_IN_FLASH` are
+  gone, and each stops the build saying what to set instead (`WM_HAS_...`,
+  `WM_HOT`, `WM_RD8`). New `WM_SMALL_PROGRAMS`: programs below 64 KiB, the side table
+  and a block's counts in 16 bits. An AVR's set is in
+  `tools/avr/wm_options.h`. Uno (no validation, i64 or reference types):
+  flash 30 696 to 29 902 bytes in code alone, the most memory a module
+  takes while it loads 1 149 to 1 061 bytes.
+
 - **Traces always** (decision 39): `WM_HAS_TRACE` is gone; `wm_trace`
   always tells where a trap was, on every board. `wm_func_name` finds the
   name section when asked, so the loader notes nothing and a module keeps

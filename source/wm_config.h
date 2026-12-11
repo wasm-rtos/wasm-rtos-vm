@@ -1,12 +1,20 @@
 /*
  * How this build of the engine is made: which parts it has, speed against
  * size, the attributes its code is built with, how errors read. Each setting
- * has its default here, chosen by the platform; a build changes one with -D
- * (the README lists them). The engine's files include it through
+ * has one default here, the same on every platform; a build changes one
+ * with -D or in its own wm_options.h, read first when the include path has
+ * one (the README lists them). The engine's files include it through
  * wm_internal.h; nothing here is the host's (that is wm.h).
  */
 #ifndef WM_CONFIG_H
 #define WM_CONFIG_H
+
+/* The user's choices, when they have a file of them. */
+#if defined(__has_include)
+#if __has_include("wm_options.h")
+#include "wm_options.h"
+#endif
+#endif
 
 #include "../include/wm.h"
 
@@ -31,31 +39,30 @@ typedef uint32_t wm_size;
 #ifndef WM_MAX_PAGES
 #define WM_MAX_PAGES WM_PAGE_LIMIT
 #endif
+/*
+ * WM_SMALL_PROGRAMS 1: programs below 64 KiB, whose side table and counts
+ * then take 16 bits a field, half the RAM (a chip with 2 KiB of it).
+ */
+#ifndef WM_SMALL_PROGRAMS
+#define WM_SMALL_PROGRAMS 0
+#endif
 
 /* ---- What the engine has: optional parts, checks, traces, the allocator ------------------------------------------ */
 
-/*
- * WM_TINY: the smallest engine that runs most programs, for chips like an
- * Uno's (32 KiB of flash): modules checked before they reach the chip (no
- * validation), no 64-bit integers, no references. 28 KiB on an ATmega328P
- * against 35 KiB. Each setting it implies can still be given.
- */
 #ifdef WM_TINY
-#ifndef WM_HAS_VALIDATION
-#define WM_HAS_VALIDATION 0
+#error "WM_TINY is gone: set WM_HAS_VALIDATION, WM_HAS_I64 and WM_HAS_REF_TYPES to 0 (tools/avr/wm_options.h is an AVR set)"
 #endif
-#ifndef WM_HAS_I64
-#define WM_HAS_I64 0
+#ifdef WM_PROGRAM_IN_FLASH
+#error "WM_PROGRAM_IN_FLASH is gone: define WM_RD8(p) as your chip reads its flash (pgm_read_byte(p) on an AVR)"
 #endif
-#ifndef WM_HAS_REF_TYPES
-#define WM_HAS_REF_TYPES 0
-#endif
+#ifdef WM_IRAM
+#error "WM_IRAM is gone: define WM_HOT as the attribute that puts the loop in fast RAM (IRAM_ATTR on an ESP32)"
 #endif
 
 /*
  * Floating point: 1 computes f32 and f64 with the compiler's float and
  * double, which must be IEEE 754 binary32 and binary64. 0 rejects modules
- * that use them. The default is 1 where double has 64 bits (not on AVR).
+ * that use them. The default is 1 where double has 64 bits.
  */
 #ifndef WM_HAS_FLOAT
 #if defined(__SIZEOF_DOUBLE__) && __SIZEOF_DOUBLE__ != 8
@@ -175,49 +182,35 @@ typedef uint32_t wm_size;
 /* ---- Speed against size, and the attributes the code is built with ----------------------------------------------- */
 
 /*
- * Speed against size. WM_INLINE_OPS builds the per-type numeric functions
- * into the interpreter loop. Not on AVR, where one copy is smaller, nor on
- * Xtensa: there code runs from flash through a small cache, and a compact
- * loop leaves room for the kernel's code (programs that talk through the
- * kernel ran 1.7 times faster; CoreMark lost 1%). A port can set WM_HOT to
- * put the interpreter in fast memory (IRAM on ESP32).
+ * Speed against size. WM_INLINE_OPS 1 builds the per-type numeric
+ * functions into the interpreter loop; 0 keeps one copy of each, smaller,
+ * and better where code runs from flash through a small cache (a compact
+ * loop leaves the cache room for the kernel's code: programs that talk
+ * through the kernel ran 1.7 times faster on an ESP32, CoreMark lost 1%).
  */
 #ifndef WM_INLINE_OPS
-#if defined(__AVR__) || defined(__XTENSA__)
-#define WM_INLINE_OPS 0
-#else
 #define WM_INLINE_OPS 1
 #endif
-#endif
-#if !defined(WM_HOT) && defined(ESP_PLATFORM) && defined(WM_IRAM)
-#define WM_HOT __attribute__((section(".iram1.wm")))
-#endif
+/* The interpreter's loop: an attribute that puts it where code runs fastest (empty: where the linker puts it). */
 #ifndef WM_HOT
 #define WM_HOT
 #endif
 /*
- * Short immediates are read in the instruction's own code where calls cost
- * much (Xtensa); elsewhere the compiler decides, which measured faster.
+ * How a short immediate is read: empty lets the compiler decide, which
+ * measured fastest where calls are cheap; WM_ALWAYS_INLINE reads it in the
+ * instruction's own code, faster where calls cost much (an ESP32's Xtensa).
  */
 #ifndef WM_IMM
-#if defined(__XTENSA__)
-#define WM_IMM WM_ALWAYS_INLINE
-#else
 #define WM_IMM
-#endif
 #endif
 /*
  * The loop in place fusing the commonest instruction pairs saves a dispatch
  * but costs a test: a gain on microcontrollers, a loss where branch
- * prediction makes dispatch cheap (desktop and server processors), so it
- * is off there.
+ * prediction makes dispatch cheap (desktop and server processors), which
+ * set it to 0.
  */
 #ifndef WM_FUSE
-#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__)
-#define WM_FUSE 0
-#else
 #define WM_FUSE 1
-#endif
 #endif
 /*
  * WM_PROFILE: count what runs, for tools/profile.py (a desktop build, off
@@ -231,10 +224,12 @@ typedef uint32_t wm_size;
 #endif
 /*
  * Computed goto for the interpreter's dispatch, where labels can be values:
- * a part of GNU C no test can ask for, so the dialect is (a switch elsewhere).
+ * a part of GNU C no test can ask for, so the dialect is (a switch
+ * elsewhere). 0 makes the loop a switch, smaller where code size counts
+ * more than dispatch (an Uno's AVR).
  */
 #ifndef WM_COMPUTED_GOTO
-#if defined(__GNUC__) && !defined(__AVR__)
+#if defined(__GNUC__)
 #define WM_COMPUTED_GOTO 1
 #else
 #define WM_COMPUTED_GOTO 0
@@ -246,25 +241,27 @@ typedef uint32_t wm_size;
 #define WM_OP static WM_NOINLINE
 #endif
 
-/* ---- Tables and programs in flash (AVR) -------------------------------------------------------------------------- */
+/* ---- Reading what plain loads cannot reach ----------------------------------------------------------------------- */
 
-/* Read-only tables: in flash on AVR, read with WM_ROM8 and WM_ROM32. */
-#ifdef __AVR__
-#include <avr/pgmspace.h>
-#define WM_ROM PROGMEM
-#define WM_ROM8(p) pgm_read_byte(p)
-#define WM_ROM32(p) pgm_read_dword(p)
-#else
+/*
+ * Read-only tables: WM_ROM places one (empty: with the other constants),
+ * WM_ROM8 and WM_ROM32 read from it. A chip whose flash plain loads cannot
+ * read (an AVR) places them in flash and reads them its own way.
+ */
+#ifndef WM_ROM
 #define WM_ROM
+#endif
+#ifndef WM_ROM8
 #define WM_ROM8(p) (*(p))
+#endif
+#ifndef WM_ROM32
 #define WM_ROM32(p) (*(p))
 #endif
-
-/* All reads of module bytes go through this, so code can later live where plain loads cannot reach. */
-#if defined(__AVR__) && defined(WM_PROGRAM_IN_FLASH)
-/* The program's bytes in flash (PROGMEM): names handed to resolvers are in flash too. */
-#define WM_RD8(p) pgm_read_byte(p)
-#else
+/*
+ * Every read of a module's bytes, so a program can stay where plain loads
+ * cannot reach (an AVR's flash); names handed to resolvers are there too.
+ */
+#ifndef WM_RD8
 #define WM_RD8(p) (*(const uint8_t*)(p))
 #endif
 
@@ -283,13 +280,13 @@ typedef uint32_t wm_size;
  * that runs it, then its immediates decoded and its branch targets
  * resolved. Records match instructions one to one, so fuel and snapshot
  * positions stay those of the module's own instructions. It needs labels
- * as values, and RAM: off on AVR.
+ * as values (WM_COMPUTED_GOTO), and RAM.
  */
 /*
  * Paged memory: a memory the heap has no block for is paged instead, in
  * frames of WM_FRAME_SIZE bytes, a power of two from 256 to 65536 (4096 by
  * default); with a pager every memory is, and frames go to storage and
- * back. WM_FRAME_SIZE 0 (the default on AVR) leaves a memory always in one
+ * back. WM_FRAME_SIZE 0 (a chip with little RAM) leaves a memory always in one
  * block, one frame as large as the memory: no paging is built in at all
  * (WM_HAS_MMU follows from it). WM_MEMORY_ALWAYS_PAGED pages every memory,
  * for tests.
@@ -298,24 +295,16 @@ typedef uint32_t wm_size;
 #error "WM_HAS_MMU is set by WM_FRAME_SIZE now: 0 for memory in one block, or the frame size in bytes"
 #endif
 #ifndef WM_FRAME_SIZE
-#ifdef __AVR__
-#define WM_FRAME_SIZE 0
-#else
 #define WM_FRAME_SIZE 4096
-#endif
 #endif
 /*
  * A runtime's stack starts at this many bytes and its frames at a
  * thirty-second of that, each doubled when a call needs more, up to what
  * wm_runtime_new was given (decision 27). 0: all of it from the start, and
- * no growing built in (AVR, where stacks are small and flash is short).
+ * no growing built in (where stacks are small and flash is short).
  */
 #ifndef WM_STACK_START
-#ifdef __AVR__
-#define WM_STACK_START 0u
-#else
 #define WM_STACK_START 512u
-#endif
 #endif
 /* What every runtime's stack is filled with where nothing was written yet: its peak is the highest byte that is not. */
 #define WM_STACK_FILL 0xA5u
@@ -350,7 +339,7 @@ typedef uint32_t wm_size;
 #endif
 
 #ifndef WM_PREDECODE
-#if WM_COMPUTED_GOTO && !defined(__AVR__)
+#if WM_COMPUTED_GOTO
 #define WM_PREDECODE 1
 #else
 #define WM_PREDECODE 0

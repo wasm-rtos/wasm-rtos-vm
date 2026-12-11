@@ -116,7 +116,7 @@ python3 tools/spec.py \$B/wm-spec-image "\$SPEC" >/dev/null && echo "spec (code 
 EOF
 done
 job <<'EOF'
-for mode in "" -DWM_HAS_VALIDATION=0 "-DWM_FUSE=1" -DWM_PREDECODE=0; do
+for mode in "" -DWM_HAS_VALIDATION=0 "-DWM_FUSE=0" -DWM_PREDECODE=0; do
     cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 $mode source/*.c test/image.c -lm -o $B/image || exit 1
     $B/image >/dev/null && echo "code images:   ok $mode" || { echo "code images:   FAIL $mode"; $B/image | grep FAIL; fail=1; }
 done
@@ -134,7 +134,7 @@ for flags in "" "-DWM_PREDECODE=0"; do
     $B/profile >/dev/null && echo "profiling: ok $flags" || { echo "profiling: FAIL $flags"; $B/profile | grep FAIL; fail=1; }
 done
 # Parts (decision 35): lists attached in order and undone on an error, host import tables a module links by.
-for flags in "" "-DWM_PREDECODE=0" "-DWM_TINY"; do
+for flags in "" "-DWM_PREDECODE=0" "-DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0"; do
     cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/parts.c -lm -o $B/parts || exit 1
     $B/parts >/dev/null && echo "parts: ok $flags" || { echo "parts: FAIL $flags"; $B/parts | grep FAIL; fail=1; }
 done
@@ -152,7 +152,7 @@ for mode in "-fsanitize=address,undefined" "-fsanitize=address" "-fsanitize=addr
 done
 EOF
 job <<'EOF'
-# Without stores (WM_HAS_STORES=0, as WM_TINY builds): the functions of 1.0 alone.
+# Without stores (WM_HAS_STORES=0, as an Uno builds): the functions of 1.0 alone.
 cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_HAS_STORES=0 source/*.c tools/wm-spec.c -lm -o $B/wm-spec-nostore || exit 1
 python3 tools/spec.py $B/wm-spec-nostore "$SPEC" >/dev/null && echo "spec (no stores): ok" || { echo "spec (no stores): FAIL"; fail=1; }
 EOF
@@ -208,14 +208,12 @@ done <<'EOF'
 small|-DWM_SMALL_SIZES
 switch|-DWM_COMPUTED_GOTO=0
 in place|-DWM_PREDECODE=0
-fused|-DWM_PREDECODE=0 -DWM_FUSE=1
-as on chips|-DWM_FUSE=1
+in place, unfused|-DWM_PREDECODE=0 -DWM_FUSE=0
+unfused|-DWM_FUSE=0
 paged|-DWM_MEMORY_ALWAYS_PAGED=1
 swapped, 3 frames of RAM|-DWM_SPEC_PAGER=3
 EOF
 job <<'EOF'
-cc -std=c11 -O1 -DWM_FUSE=1 -fsanitize=address,undefined source/*.c test/fuel.c -lm -o $B/fuel || exit 1
-$B/fuel >/dev/null && echo "fuel (as on chips): ok" || { echo "fuel (as on chips): FAIL"; fail=1; }
 for fuse in 0 1; do
     cc -std=c11 -O1 -g -DWM_FUSE=$fuse -fsanitize=address,undefined source/*.c test/fuel.c -lm -o $B/fuel || exit 1
     $B/fuel >/dev/null && echo "fuel (fuse $fuse): ok" || { echo "fuel (fuse $fuse): FAIL"; fail=1; }
@@ -280,11 +278,11 @@ cc -std=c11 -O1 -g -fsanitize=address,undefined -DFUZZING_BUILD_MODE_UNSAFE_FOR_
 \$B/replay-$t test/fuzz/regress/$t/* 2>/dev/null && echo "fuzz finds ($t): ok" || { echo "fuzz finds ($t): FAIL"; fail=1; }
 EOF
 done
-# The Uno's budget: WM_TINY with the size test's host fits 30 KiB, leaving the bootloader and a host program room.
+# The Uno's budget: the AVR set without validation, i64 and reference types, with the size test's host, fits 30 KiB, leaving the bootloader and a host program room.
 if [ -x "${AVR_BIN:-$HOME/.platformio/packages/toolchain-atmelavr/bin}/avr-gcc" ]; then
     job <<'EOF'
-tiny=$(tools/avr-size.sh atmega328p -DWM_TINY | awk '{print $2}')
-[ "$tiny" -le 30720 ] && echo "Uno budget:    ok ($tiny of 30720 bytes, WM_TINY)" || { echo "Uno budget:    FAIL ($tiny > 30720 bytes, WM_TINY)"; fail=1; }
+tiny=$(tools/avr-size.sh atmega328p -DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0 | awk '{print $2}')
+[ "$tiny" -le 30720 ] && echo "Uno budget:    ok ($tiny of 30720 bytes)" || { echo "Uno budget:    FAIL ($tiny > 30720 bytes)"; fail=1; }
 EOF
 fi
 job <<'EOF'

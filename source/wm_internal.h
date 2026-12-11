@@ -144,8 +144,8 @@ enum
 
 /* ---- A module: types, the side table, its functions' code (wm_module.c, wm_translate.c) -------------------------- */
 
-/* Side entry fields: 16 bits on AVR, where programs stay below 64 KiB, saving half the RAM. */
-#ifdef __AVR__
+/* Side entry fields: 16 bits with WM_SMALL_PROGRAMS (programs below 64 KiB), half the RAM. */
+#if WM_SMALL_PROGRAMS
 typedef uint16_t wm_side_t;
 #else
 typedef uint32_t wm_side_t;
