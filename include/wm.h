@@ -216,6 +216,14 @@ typedef int (*WmResolver)(void* context, const char* module, uint32_t module_len
  */
 int wm_module_import_type(const WmModule* module, const char* name, const uint8_t** params, uint32_t* param_count,
                           const uint8_t** results, uint32_t* result_count);
+/*
+ * How deep the calls from export name can go: the stack's bytes and the
+ * frames a runtime needs for them (wm_runtime_new). -WM_ELIMIT when they
+ * have no bound: calls can come back to a function on their path, or go
+ * through a table the host can fill.
+ */
+int wm_module_stack_need(const WmModule* module, const char* name, uint32_t length, uint32_t* stack_bytes,
+                         uint32_t* frames);
 
 /*
  * What a module imports or exports, for a host that links modules itself

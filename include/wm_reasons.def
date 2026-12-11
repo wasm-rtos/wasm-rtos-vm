@@ -131,3 +131,4 @@ WM_REASON(CALL_OF_UNLINKED_INSTANCE, EUNSUPPORTED, "unsupported: a call of an in
 WM_REASON(UNLINKED_FUNCTION_IN_GLOBAL, EUNSUPPORTED, "unsupported: a reference to a function of no linked instance in a global")
 WM_REASON(UNLINKED_FUNCTION_IN_TABLE, EUNSUPPORTED, "unsupported: a reference to a function of no linked instance in a table")
 WM_REASON(UNLINKED_FUNCTION_ON_STACK, EUNSUPPORTED, "unsupported: a reference to a function of no linked instance on the stack")
+WM_REASON(STACK_UNBOUNDED, ELIMIT, "limit: the calls' stack has no bound (a function calls itself, or a table the host can fill)")

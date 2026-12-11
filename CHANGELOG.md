@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **What stack a program needs** (decision 41): `wm_module_stack_need`
+  gives the stack bytes and frames an export needs, exactly what
+  `wm_runtime_new` must be given, or `-WM_ELIMIT` when its calls have no
+  bound (recursion, or a table the host can fill). The analysis is linked
+  only when called (ARM 1 388 bytes); the loader +104 bytes on ARM, Uno
+  (no validation, i64 or reference types) +70 bytes.
+
 - **A board's set is the user's, in `wm_options.h`** (decision 40): the
   engine includes `wm_options.h` when it is on the include path; every
   option has one default, the same on every processor, and no platform is

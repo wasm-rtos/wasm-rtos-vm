@@ -152,6 +152,7 @@ wm_module_load
 wm_module_memories
 wm_module_on_unused
 wm_module_predecoded
+wm_module_stack_need
 wm_module_tables
 wm_pager_hand
 wm_pager_resident
