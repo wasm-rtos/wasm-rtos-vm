@@ -172,6 +172,12 @@ def main():
         if failed and not verbose:
             for line in failures[:3]:
                 print("     " + line)
+    # The engine's own exit: a sanitizer reports what it finds (a leak) as it ends, so a run that leaks fails.
+    engine.proc.stdin.close()
+    code = engine.proc.wait()
+    if code != 0:
+        total_failed += 1
+        print("FAIL the engine exited with %d at the end (its report is above)" % code)
     print("total: %d passed, %d failed, %d skipped (text-format or validation checks)" % (total_passed, total_failed, total_skipped))
     sys.exit(1 if total_failed else 0)
 
