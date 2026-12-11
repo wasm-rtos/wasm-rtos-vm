@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Traces always** (decision 39): `WM_HAS_TRACE` is gone; `wm_trace`
+  always tells where a trap was, on every board. `wm_func_name` finds the
+  name section when asked, so the loader notes nothing and a module keeps
+  8 bytes less; traps are noted on their cold exits only. Uno (`WM_TINY`):
+  flash -6 bytes, now with traces.
+
 - **The allocator is a part only; a list's order does not matter** (decision
   38): `WM_HAS_ALLOCATOR` is gone, every allocation goes through one
   pointer, the C library's until a host lists `WmAllocatorPart` or

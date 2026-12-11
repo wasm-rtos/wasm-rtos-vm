@@ -89,7 +89,6 @@ Defaults are chosen per processor; set any of them with `-D`.
 | `WM_HAS_I64` | 1 | 64-bit integers |
 | `WM_HAS_REF_TYPES` | 1 | reference types and table instructions (`call_indirect` stays) |
 | `WM_HAS_VALIDATION` | 1 | check modules as the standard requires; 0 trusts them (smaller, faster to load) |
-| `WM_HAS_TRACE` | 1 (0 on AVR) | after a trap, the functions it was in, with names (`wm_trace`) |
 | `WM_PREDECODE` | 1 where labels can be values (not AVR) | the register loop can be listed (`wm_fast`): 2–3 times faster than in place, costs RAM for decoded code; linked only when listed |
 | `WM_STACK_START` | 512 (0 on AVR) | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
 | `WM_FRAME_SIZE` | 4096 (0 on AVR) | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |

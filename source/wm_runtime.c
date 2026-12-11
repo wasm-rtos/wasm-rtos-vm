@@ -231,9 +231,7 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
             return WM_FAIL(ARGUMENTS_MISSING);
         memcpy(base, args, f->param_slots * 4u);
     }
-#if WM_HAS_TRACE
     rt->trap_code = NULL;
-#endif
 #if WM_TRACKS_CALLERS
     if (rt->nesting)
     {
@@ -270,9 +268,7 @@ int wm_resume(WmRuntime* rt, uint32_t* results)
 {
     if (!rt->suspended)
         return WM_FAIL(NOTHING_TO_RESUME);
-#if WM_HAS_TRACE
     rt->trap_code = NULL;
-#endif
     /* Every instance with a call on the stack may run again, and change its memory. */
     WM_MEMORY_CHANGES(rt->saved.inst->memory);
     for (uint32_t i = 0; i < rt->depth; ++i)
@@ -312,7 +308,6 @@ uint32_t wm_frames(const WmRuntime* rt, WmTraceFrame* out, uint32_t max)
 
 uint32_t wm_trace(const WmRuntime* rt, WmTraceFrame* out, uint32_t max)
 {
-#if WM_HAS_TRACE
     uint32_t count = 1;
     if (!rt->trap_code)
         return 0;
@@ -322,8 +317,4 @@ uint32_t wm_trace(const WmRuntime* rt, WmTraceFrame* out, uint32_t max)
         if (count < max)
             out[count] = trace_frame(rt->frames[i].code, rt->frames[i].inst);
     return count;
-#else
-    (void)rt, (void)out, (void)max;
-    return 0;
-#endif
 }

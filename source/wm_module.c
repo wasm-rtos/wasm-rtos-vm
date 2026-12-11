@@ -1591,15 +1591,8 @@ static void read_data_count(Loader* l, Reader* r)
 static void read_custom(Loader* l, Reader* r)
 {
     uint32_t length;
-    const uint8_t* name = read_name(r, &length);
-    (void)l, (void)name;
-#if WM_HAS_TRACE
-    if (!r->error && wm_bytes_equal(name, length, (const uint8_t*)"name", 4u))
-    {
-        l->m->names = (uint32_t)(r->p - l->m->bytes);
-        l->m->names_size = (uint32_t)(r->end - r->p);
-    }
-#endif
+    (void)l;
+    (void)read_name(r, &length);
     r->p = r->end;
 }
 
@@ -2059,12 +2052,13 @@ uint32_t wm_module_custom_sections(const WmModule* m, const char* name, uint32_t
 /* Custom sections are not validated: the name section is read with every bound checked. */
 const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
 {
-#if WM_HAS_TRACE
+    const uint8_t* names;
+    uint32_t size;
     Reader r = {NULL, NULL, 0};
-    if (!m || !m->names)
+    if (!m || !wm_module_custom_sections(m, "name", 4u, 0, &names, &size))
         return NULL;
-    r.p = m->bytes + m->names;
-    r.end = r.p + m->names_size;
+    r.p = names;
+    r.end = names + size;
     while (r.p < r.end)
     {
         uint8_t id = read_u8(&r);
@@ -2092,8 +2086,5 @@ const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
             return NULL;
         }
     }
-#else
-    (void)m, (void)index, (void)length;
-#endif
     return NULL;
 }

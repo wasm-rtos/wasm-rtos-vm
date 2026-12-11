@@ -3575,3 +3575,84 @@ over with the layout alone.
 Checks: the spec suite 27 724 passed, 0 failed; parts (the new checks
 broken once each, they fail); the kernel's tests 94, paged 94, ASan and
 UBSan 92; dylink's four builds; hw's builds and simple host.
+
+## 39. Traces always: names found when asked, traps noted on their cold exits
+
+**Decided and built (2026-12-11).** Next in turning settings into parts:
+`WM_HAS_TRACE`.
+
+### Problem
+
+- `WM_HAS_TRACE` was a setting chosen by the platform's name (0 on AVR),
+  and on the Uno it cost 416 bytes of flash: 166 in the loader, which
+  noted where the name section was in every module (8 bytes of RAM per
+  module), and 250 in the loop, where each `TRAP(e)` wrote where it was
+  in place.
+- A part was no answer: noting where a trap was is three stores on the
+  trap's own exit; a pointer to a part costs as much as they do, and the
+  names need no pointer at all.
+
+### Decision
+
+- **No setting**: a runtime always notes where its last trap was;
+  `wm_trace` always answers.
+- **Names when asked**: `wm_func_name` finds the name section itself
+  (`wm_module_custom_sections`), so the loader notes nothing and a module
+  keeps no field for it. A host that never asks for a name links none of
+  it. The loader still reads every custom section's name, as the standard
+  requires.
+- **Traps noted on cold exits only**: a `TRAP(e)` calls the cold
+  `trapped_at`, a trap of the loop's own its cold `trapped_with` as before;
+  no place writes the notes itself. A reason is passed as 16 bits.
+
+### Why
+
+The trace's cost was in how it was written, not in what it does: the
+notes were copied into the loop's places, and the loader did work a name
+lookup can do when asked. Written once, the trace costs about what the
+setting that left it out saved, and one engine behaves the same on every
+board.
+
+### Instead
+
+- **A part `wm_traces`**: a pointer on the trap's exit, null-checked, and
+  the runtime's three fields kept anyway; no less code than the stores.
+- **One function for every trap** (`TRAP_WITH` as
+  `trapped_at(..., wm_fail_with(reason))`): the smallest everywhere (Uno
+  30 680), but ESP32 CoreMark 18.64 -> 17.11 on all five layouts: the call
+  of `wm_fail_with`, not cold, keeps each place in the loop's way.
+- **That, with `wm_fail_with` cold**: ESP32 18.60, Uno 30 594, but every
+  failure path of the engine moves: ARM +643 bytes, RISC-V +191.
+- **`trapped_with` calling `trapped_at`** with a 32-bit reason: as fast,
+  but the Uno at 30 746 bytes, over its budget; the 16-bit reason and the
+  stores written in `trapped_with` bring it to 30 696.
+
+### Measured
+
+| | Before (`WM_HAS_TRACE` 0 on AVR, 1 elsewhere) | After (always) |
+|---|---:|---:|
+| Uno `WM_TINY` (`tools/avr-size.sh`), flash / static RAM | 30 702 / 82 | 30 696 / 82 |
+| ATmega2560, full engine | 38 700 (no trace) | 38 822 |
+| The engine's code, ARM Cortex-M4 -O2 | 97 621 | 97 433 |
+| Xtensa -O2 | 108 397 | 108 242 |
+| RISC-V -O2 | 129 011 | 129 069 |
+| clang -O2 (Mac) | 151 522 | 151 459 |
+
+Black Pill (`blackpill-os-nano`, the board's checks), flashed fresh,
+the branch twice around main:
+
+| | Before | After |
+|---|---:|---:|
+| Flash (text) | 199 652 | 199 468 |
+| CoreMark | 28 211 ms (11.02) | 28 259 ms (11.00) |
+| fib(24), queue 500 round trips | 305 ms, 59 ms | 305 ms, 58 ms |
+| Checks | 25/25 | 25/25 |
+
+ESP32 (`esp32dev-test-nano`), CoreMark alone over five code layouts
+(`PAD_LIB` 0, 16, 32, 48, 64): 18.64 on each, before and after; the
+board's checks 27/27, CoreMark among them 18.43 and 18.42, fib(24) 161 and
+160 ms.
+
+The Uno's budget (30 720 bytes) has 24 left. A module is 8 bytes of RAM
+smaller. `test/profile.c` checks `wm_trace` for a trap in the loop and
+one in a host function, with names; it fails when either note is broken.

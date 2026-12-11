@@ -827,7 +827,7 @@ typedef struct WmTraceFrame
 /*
  * After a call ends in a trap: the functions it was in, innermost first.
  * Returns how many there are and writes the first max of them to out; kept
- * until the runtime's next call. Always 0 without WM_HAS_TRACE.
+ * until the runtime's next call.
  */
 uint32_t wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);
 /*
