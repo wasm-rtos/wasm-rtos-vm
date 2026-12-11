@@ -3832,8 +3832,8 @@ checks 27/27, flash +68 bytes.
 
 ## 42. Records counted at load, made at their size
 
-**Decided and built (2026-12-12).** The first step against the heap a
-module takes while its code is made (the side table is the next).
+**Decided and built (2026-12-12).** Less heap while a module's code is
+made.
 
 ### Problem
 
@@ -3864,9 +3864,12 @@ the first such program; an ESP32 from its ninth.
 ### Measured
 
 A 40 KB program with `printf` (tour.wasm), computer: what the first
-instance takes above what it keeps, 113 KB -> 62 KB. Copies of it whose
-`printf_core` gets its records: Black Pill 0 -> 2 (made at its call at
-22 304 bytes exactly), ESP32 8 -> 15. Board checks: Black Pill 25/25,
+instance takes above what it keeps, 113 KB -> 62 KB. Copies of it, each
+its own module, whose `printf_core` passes the check: Black Pill 0 -> 2,
+ESP32 8 -> 15; whose `printf_core` gets its records at its call (22 304
+bytes, exactly): Black Pill 0 -> 2, ESP32 12. Making them at a call is now
+the limit: 75 to 85 KB for those 22 KB (the function's side table entries,
+heights, labels, places and fixups beside the records). Board checks: Black Pill 25/25,
 CoreMark 11.00 and 11.00, fib(24) 304 and 303 ms, least free heap during
 CoreMark 8 888 -> 9 104 bytes; ESP32 27/27, CoreMark 18.43 and 18.63 (a
 layout's spread), fib(24) 163 ms both.

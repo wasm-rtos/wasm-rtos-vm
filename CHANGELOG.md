@@ -7,8 +7,8 @@
   records instead of making them, and a function's records are made at
   their counted size at once, not grown by doubling. A 40 KB program with
   `printf`: 113 KB -> 62 KB above what it keeps while its first instance
-  is made; Black Pill 0 -> 2 copies with `printf_core` predecoded, ESP32
-  8 -> 15. Speed the same.
+  is made; copies with `printf_core` predecoded at its call: Black Pill
+  0 -> 2, ESP32 12. Speed the same.
 
 - **What stack a program needs** (decision 41): `wm_module_stack_need`
   gives the stack bytes and frames an export needs, exactly what
