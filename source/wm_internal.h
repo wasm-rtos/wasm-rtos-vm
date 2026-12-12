@@ -55,10 +55,9 @@ int wm_fail_with(uint32_t reason);
  * public WM_STOP_..., above them. A function without records here
  * (WM_STOP_CODE_MISS), one that runs in place by itself (WM_STOP_CODE_ALONE,
  * decision 21), an access the loop leaves to the code in place
- * (WM_STOP_EMULATE).
+ * (WM_STOP_EMULATE), a function of the register loop that returned to a
+ * caller running in place (WM_STOP_CODE_BACK). Inside wm_execute only.
  */
-/* The trap a host function asked for (wm_trap) as it returns, its reason the last again: 0 for none. */
-#define wm_host_trapped(rt) ((rt)->host_trap ? wm_fail(-(rt)->host_trap, (rt)->host_reason) : 0)
 #define WM_STOP_CODE_MISS 16
 #define WM_STOP_CODE_ALONE 17
 #define WM_STOP_EMULATE 18
@@ -67,6 +66,8 @@ int wm_fail_with(uint32_t reason);
 #define WM_STOP_PAGE_FAULT 20
 #define WM_STOP_STACK_SHORT 21
 #define WM_STOP_FUEL_SHORT 22
+/* The trap a host function asked for (wm_trap) as it returns, its reason the last again: 0 for none. */
+#define wm_host_trapped(rt) ((rt)->host_trap ? wm_fail(-(rt)->host_trap, (rt)->host_reason) : 0)
 
 /* ---- The engine's allocations, and what a store is charged (wm_store.c) ------------------------------------------ */
 
@@ -165,9 +166,6 @@ typedef struct WmType
     /* The first type of the module equal to it: functions point there, so the same type is the same pointer. */
     wm_count_t canon;
 } WmType;
-
-/* A module's type by index, as functions point to it. */
-#define WM_TYPE(m, index) (&(m)->types[(m)->types[index].canon])
 
 /*
  * One branch-like instruction's entry: where execution goes when it is
@@ -437,6 +435,9 @@ struct WmModule
 #endif
 };
 
+/* A module's type by index, as functions point to it: the first of the module equal to it. */
+#define WM_TYPE(m, index) (&(m)->types[(m)->types[index].canon])
+
 int wm_types_equal(const uint8_t* a, uint32_t a_count, const uint8_t* b, uint32_t b_count);
 /* Program bytes (read with WM_RD8) against bytes in RAM. */
 int wm_bytes_equal(const uint8_t* program, uint32_t program_count, const uint8_t* ram, uint32_t ram_count);
@@ -537,8 +538,8 @@ struct WmMemory
 #endif
 };
 
-#if WM_HAS_MMU
 /* A memory's bytes may change: the copies wm_memory_clean made of a memory in one block may not hold. */
+#if WM_HAS_MMU
 #define WM_MEMORY_CHANGES(m) ((m) ? (void)++((WmMemory*)(m))->changes : (void)0)
 #else
 #define WM_MEMORY_CHANGES(m) ((void)0)
@@ -570,9 +571,6 @@ struct WmMemory
  * address space numbers start at 1. One for every runtime (wm_tlb_default):
  * the engine runs on one thread at a time.
  */
-#ifndef WM_TLB_ENTRIES
-#define WM_TLB_ENTRIES 16u
-#endif
 #define WM_TLB_EMPTY 0u
 
 /*
@@ -594,15 +592,15 @@ typedef struct WmTlb
 } WmTlb;
 
 extern WmTlb wm_tlb_default;
-/* A TLB miss the TLB cannot hold (wm_paging_ops->fault): the memory functions make the access. */
-/* One byte of a memory, reading an untouched frame as zero. */
+/* One byte of a memory, reading an untouched frame as zero (wm_paging_ops->byte). */
 uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
 /*
- * Paging is there once a host adds it (wm_paging_add, a pager or a frame
- * pool; decision 30): the memory functions reach paged memory only through
- * wm_paging_ops, so a host that adds none links none of it, and every memory
- * is one block. NULL until then (but in a WM_MEMORY_ALWAYS_PAGED build);
- * a memory is paged only after it is set, so a paged memory means it is.
+ * Paging is there once a host lists it (wm_paging, a pager or a frame pool;
+ * decision 30): the memory functions reach paged memory only through
+ * wm_paging_ops, so a host that lists none links none of it, and every
+ * memory is one block. NULL until then (but in a WM_MEMORY_ALWAYS_PAGED
+ * build); a memory is paged only after it is set, so a paged memory means
+ * it is.
  */
 typedef struct WmPaging
 {
@@ -761,47 +759,28 @@ struct WmRuntime
 
 int wm_execute(WmRuntime* runtime, WmCode* code, WmInstance* inst, int resume);
 /* The object of function index of inst (decision 33), made the first time it is a value; NULL short of memory. */
-/* What the engine's parts attach (wm_part.c, decision 35): hosts list wm_fast, wm_paging, WmAllocatorPart, ... instead. */
+WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
+
 /*
- * Decode and validate. The bytes must stay valid while the module is used.
- * In store, the module is that store's alone and goes with it; with store
- * NULL it is the engine's: any number of stores make instances of it, and
- * whoever loaded it frees it after its last instance (wm_module_on_unused
- * says when).
- */
-int wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
-void wm_module_free(WmModule* module);
-/* Bytes the module's code takes besides the module itself: side table, predecoded records, local offsets. */
-uint32_t wm_module_code_bytes(const WmModule* module);
-/*
- * NULL when the module's functions run predecoded, the fast way (done when
- * its first instance is made); otherwise why they run in place, two to
- * three times slower: built without it, no memory for the records, or an
- * interpreter too large for them (as UBSan makes it). Worth a warning.
- */
-int wm_module_predecoded(const WmModule* module);
-/*
- * The register loop (decision 29): a module whose first instance comes
- * after this call runs predecoded, two to three times faster than in place,
- * for RAM for its records (the code cache below). A host that never calls
- * it carries none of the loop, its translation or the cache (Cortex-M4:
- * about 37 KB of flash) and runs every module in place. Called at start,
- * before modules are instantiated; it stays. Unsupported where the engine
- * cannot have it (WM_PREDECODE 0, as on AVR).
+ * What the engine's parts attach (wm_part.c, decision 35): hosts list the
+ * parts (wm_fast, wm_paging, WmAllocatorPart...), the engine's own tests
+ * call these. Each stays once attached.
+ *
+ * wm_fast_add, the register loop (decision 29): a module whose first
+ * instance comes after it runs predecoded, two to three times faster than
+ * in place, for RAM for its records (the code cache below). A host that
+ * does not list wm_fast carries none of the loop, its translation or the
+ * cache (Cortex-M4: about 37 KB of flash) and runs every module in place.
+ * Unsupported where the engine cannot have it (WM_PREDECODE 0, as on AVR).
  */
 int wm_fast_add(void);
-/* In store (not NULL); page_log2 16 for 64 KiB pages, 0 for 1-byte pages (custom page sizes). */
-WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint8_t page_log2);
-void wm_memory_free(WmMemory* memory);
-uint32_t wm_memory_grow(WmMemory* memory, uint32_t delta);
 /*
- * Paging (decision 30): with it a memory the heap has no block for is made
- * or grows in frames anywhere in the heap, so it never needs a large free
- * block, and a pager can move frames to storage (below). A host that never
- * calls it, wm_set_pager or wm_set_frame_pool carries none of it (Cortex-M4:
- * about 7 KB of flash) and every memory is one block, or is not made. It
- * stays once added. Unsupported where it is not built (WM_FRAME_SIZE 0, as
- * on AVR).
+ * wm_paging_add, paging (decision 30): a memory the heap has no block for
+ * is made or grows in frames anywhere in the heap, so it never needs a
+ * large free block, and a pager can move frames to storage (below). A host
+ * that lists neither wm_paging, a pager nor a frame pool carries none of it
+ * (Cortex-M4: about 7 KB of flash) and every memory is one block, or is not
+ * made. Unsupported where it is not built (WM_FRAME_SIZE 0, as on AVR).
  */
 int wm_paging_add(void);
 /*
@@ -821,13 +800,11 @@ void wm_set_allocator(WmAllocator allocator);
 /* 1 once the C library's allocator gave memory or another was set: no allocator part may come then. */
 int wm_allocator_fixed(void);
 void wm_set_profile(const WmProfile* profile);
-/* What the parts of wm_part.c set (the kinds call them). */
 void wm_set_pager(const WmPager* pager);
 void wm_set_frame_pool(uint8_t* memory, uint32_t frames);
 void wm_set_code_images(const WmCodeImages* images);
 void wm_set_store_growing(WmStoreGrowing growing);
 
-WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
 /*
  * Room for slots of stack and frames calls deep (decision 27): each doubled
  * until it holds them, within its limit. The stack moves, and so do the
@@ -906,11 +883,10 @@ int wm_place_at_cell(const WmModule* module, const WmCode* code, uint32_t cell, 
 int wm_place_near(const WmModule* module, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next);
 /* The stack machine's frame at the memory access whose record is at cell; its offset and top. */
 int wm_reg_stack_at(WmModule* module, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top);
-/* The register loop stopped at a segment it has not the fuel for: the loop in place goes on. */
 /*
- * The register loop is there once a host adds it (wm_fast_add, decision
- * 29): the rest of the engine reaches it, its translation and the code
- * cache only through wm_fast_ops, so a host that does not add it carries none
+ * The register loop is there once a host lists it (wm_fast, decision 29):
+ * the rest of the engine reaches it, its translation and the code cache
+ * only through wm_fast_ops, so a host that does not list it carries none
  * of them and every module runs in place. NULL until then; a module runs
  * predecoded (WM_RUNS_FAST) only when it was set before its first instance.
  */
@@ -973,12 +949,7 @@ void* wm_code_realloc(void* ptr, size_t size);
 void wm_code_free(void* ptr);
 void wm_code_add_module(WmModule* module);
 void wm_code_remove_module(WmModule* module);
-/* The fast loop stopped at a call into a function without records: the frame is made, the records are not. */
-/*
- * Decision 21: the function runs in place by itself, its side table made
- * (WM_STOP_CODE_ALONE); a function of the register loop returned to a caller
- * running in place (WM_STOP_CODE_BACK). Inside wm_execute only.
- */
+/* Where the register loop stopped (a segment's SEG): its instruction's offset and side table entry, from the map. */
 int wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
 
 /* ---- Shared helpers ---------------------------------------------------------------------------------------------- */

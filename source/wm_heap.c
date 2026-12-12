@@ -18,20 +18,6 @@
 #include "../include/wm.h"
 #include "wm_internal.h"
 
-#ifndef WM_HEAP_MAX_LOG2
-/* 4 GiB, 16 MiB on 32-bit chips, 32 KiB where size_t has 16 bits (AVR). */
-#define WM_HEAP_MAX_LOG2 (sizeof(size_t) > 4 ? 32 : sizeof(size_t) > 2 ? 24 : 16)
-#endif
-
-/* Blocks aligned to 2^WM_HEAP_ALIGN_LOG2 bytes: 8 for doubles and i64; 1 or 2 on AVR, which aligns nothing. */
-#ifndef WM_HEAP_ALIGN_LOG2
-#define WM_HEAP_ALIGN_LOG2 3
-#endif
-/* 2^WM_HEAP_SL_LOG2 classes per power of two: 16, or fewer for a smaller control on small chips. */
-#ifndef WM_HEAP_SL_LOG2
-#define WM_HEAP_SL_LOG2 4
-#endif
-
 enum
 {
     ALIGN_LOG2 = WM_HEAP_ALIGN_LOG2,

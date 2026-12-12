@@ -1,7 +1,7 @@
 /*
  * Linear memory: made, grown, freed, read and written. A memory is one
- * block when the heap has room for it; when it has not, and paging is added
- * (wm_paging_add), it is paged, and these functions go on through
+ * block when the heap has room for it; when it has not, and paging is listed
+ * (wm_paging), it is paged, and these functions go on through
  * wm_paging_ops (wm_paging.c). The interpreter reaches a one-block memory
  * directly and a paged one through the TLB (wm_exec.c); everything else
  * (segments, bulk instructions, snapshots, the host) goes through here.

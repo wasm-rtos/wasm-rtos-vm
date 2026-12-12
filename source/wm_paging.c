@@ -1,5 +1,5 @@
 /*
- * Paged memory (decision 30, added by wm_paging_add): frames of
+ * Paged memory (decision 30, there once a host lists wm_paging): frames of
  * WM_FRAME_SIZE bytes (4 KiB unless built otherwise) anywhere in the heap,
  * so a memory never needs a large free block. Every frame is made when the
  * memory is made or grows, so a memory.grow that succeeds has the memory
@@ -1395,9 +1395,9 @@ static int paged_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_
 }
 
 /*
- * Paging (decision 30): only wm_paging_add, a pager and a frame pool name
- * these, so a host that adds none of them links none of it, and every
- * memory is one block from the heap.
+ * Paging (decision 30): only wm_paging_add, which the parts wm_paging, a
+ * pager and a frame pool attach through, names these, so a host that lists
+ * none of them links none of it, and every memory is one block from the heap.
  */
 static const WmPaging g_paging = {paged_make, paged_release, paged_grow,  paged_resident, paged_pointer, paged_read,
                                   paged_write, paged_fill,  wm_memory_byte, paged_pin,   page_fault,     page_fill};
