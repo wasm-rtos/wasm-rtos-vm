@@ -6,7 +6,6 @@
  */
 #include "../include/wm_wasi.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 enum
@@ -400,24 +399,15 @@ static int is_wasi(const char* module, uint32_t length)
            (length == 13 && !memcmp(module, "wasi_unstable", 13));
 }
 
-static uint8_t type_of(char letter)
-{
-    switch (letter)
-    {
-        case 'i': return WM_I32;
-        case 'I': return WM_I64;
-        case 'f': return WM_F32;
-        case 'F': return WM_F64;
-        default: return 0;
-    }
-}
-
-/* The function for a signature ("i(iI)", v: no result) and a key (host and call, or a type), made once. */
+/*
+ * The function for a signature ("i(iI)", v: no result) and a key (host and
+ * call, or a type), made once: in the engine's memory (wm_allocate), its
+ * signature read as every host function's is (wm_signature).
+ */
 static int made(const void* key, const char* signature, WmHostFunction function, void* user, WmFunc** out)
 {
     uint8_t params[16], result = 0;
     uint32_t param_count = 0, result_count = 0;
-    const char* at = signature;
     Made* m;
     for (m = g_made; m; m = m->next)
         if (m->key == key && !strcmp(m->signature, signature))
@@ -425,21 +415,17 @@ static int made(const void* key, const char* signature, WmHostFunction function,
             *out = m->func;
             return 0;
         }
-    if (*at != 'v')
-    {
-        result = type_of(*at);
-        result_count = 1;
-    }
-    for (at += 2; *at && *at != ')' && param_count < 16; ++at)
-        params[param_count++] = type_of(*at);
-    if (!(m = (Made*)calloc(1, sizeof(Made))))
+    if (wm_signature(signature, params, &param_count, &result, &result_count) != 0)
+        return wm_fail(WM_EINVAL, WM_REASON_HOST_FUNCTION_SIGNATURE);
+    if (!(m = (Made*)wm_allocate(NULL, sizeof(Made))))
         return wm_fail(WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
     if (!(m->func = wm_host_function_new(params, param_count, &result, result_count, function, user)))
     {
-        free(m);
+        wm_allocate(m, 0);
         return wm_fail(WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
     }
     m->key = key;
+    memset(m->signature, 0, sizeof(m->signature));
     strncpy(m->signature, signature, sizeof(m->signature) - 1);
     m->next = g_made;
     g_made = m;
@@ -504,6 +490,6 @@ void wm_wasi_free(void)
         Made* m = g_made;
         g_made = m->next;
         wm_host_function_free(m->func);
-        free(m);
+        wm_allocate(m, 0);
     }
 }
