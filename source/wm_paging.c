@@ -17,30 +17,17 @@
 
 /* ---- TLBs and address spaces ---- */
 
+/* The TLB every runtime uses: the engine runs on one thread at a time. Zeroed: every entry empty. */
 WmTlb wm_tlb_default;
-static WmTlb* g_tlbs = &wm_tlb_default;
 /* Address space numbers in use, one bit each; number 0 is never handed out. */
 static uint32_t g_spaces[(WM_SPACES + 31u) / 32u] = {1u};
-static uint8_t g_tlbs_ready;
 
-void wm_tlb_init(WmTlb* tlb)
-{
-    for (uint32_t i = 0; i < WM_TLB_ENTRIES; ++i)
-        tlb->entries[i].tag = tlb->entries[i].wtag = WM_TLB_EMPTY;
-    if (tlb != &wm_tlb_default)
-    {
-        tlb->next = g_tlbs;
-        g_tlbs = tlb;
-    }
-}
-
-/* Entries of a memory in any TLB go: its frames moved or went. */
+/* Entries of a memory go from the TLB: its frames moved or went. */
 static void tlb_forget(uint32_t space)
 {
-    for (WmTlb* t = g_tlbs; t; t = t->next)
-        for (uint32_t i = 0; i < WM_TLB_ENTRIES; ++i)
-            if (((t->entries[i].tag >> 3) & (WM_SPACES - 1u)) == space)
-                t->entries[i].tag = t->entries[i].wtag = WM_TLB_EMPTY;
+    for (uint32_t i = 0; i < WM_TLB_ENTRIES; ++i)
+        if (((wm_tlb_default.entries[i].tag >> 3) & (WM_SPACES - 1u)) == space)
+            wm_tlb_default.entries[i].tag = wm_tlb_default.entries[i].wtag = WM_TLB_EMPTY;
 }
 
 static void space_release(WmMemory* memory)
@@ -59,11 +46,6 @@ static void space_release(WmMemory* memory)
  */
 static void space_renew(WmMemory* memory)
 {
-    if (!g_tlbs_ready)
-    {
-        wm_tlb_init(&wm_tlb_default);
-        g_tlbs_ready = 1;
-    }
     space_release(memory);
     for (uint32_t n = 1; n < WM_SPACE_UNCACHED; ++n)
         if (!(g_spaces[n / 32u] & (1u << (n % 32u))))
@@ -187,16 +169,12 @@ static int frame_out(const uint8_t* frame) { return frame == WM_FRAME_OUT; }
 
 static int frame_here(const uint8_t* frame) { return frame && !frame_out(frame); }
 
-/* A frame's entry goes from every TLB: it left RAM. */
+/* A frame's entry goes from the TLB: it left RAM. */
 static void tlb_forget_frame(uint32_t space, uint32_t index)
 {
-    uint32_t tag = (index << WM_FRAME_LOG2) | (space << 3);
-    for (WmTlb* t = g_tlbs; t; t = t->next)
-    {
-        WmTlbEntry* e = &t->entries[index & (WM_TLB_ENTRIES - 1u)];
-        if (e->tag == tag)
-            e->tag = e->wtag = WM_TLB_EMPTY;
-    }
+    WmTlbEntry* e = &wm_tlb_default.entries[index & (WM_TLB_ENTRIES - 1u)];
+    if (e->tag == ((index << WM_FRAME_LOG2) | (space << 3)))
+        e->tag = e->wtag = WM_TLB_EMPTY;
 }
 
 /* ---- Frames ---- */

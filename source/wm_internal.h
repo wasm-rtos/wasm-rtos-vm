@@ -567,9 +567,8 @@ struct WmMemory
  * A TLB, as a CPU core has one: frames of paged memories, each entry tagged
  * with its memory's address space number in the key bits from 3 up, which
  * no frame address sets. An empty entry's tag is 0, which no key is, as
- * address space numbers start at 1. A runtime uses one; by default all share
- * wm_tlb_default, and a host that runs programs on several threads gives
- * each its own (wm_tlb_init).
+ * address space numbers start at 1. One for every runtime (wm_tlb_default):
+ * the engine runs on one thread at a time.
  */
 #ifndef WM_TLB_ENTRIES
 #define WM_TLB_ENTRIES 16u
@@ -592,11 +591,9 @@ typedef struct WmTlbEntry
 typedef struct WmTlb
 {
     WmTlbEntry entries[WM_TLB_ENTRIES];
-    struct WmTlb* next;
 } WmTlb;
 
 extern WmTlb wm_tlb_default;
-void wm_tlb_init(WmTlb* tlb);
 /* A TLB miss the TLB cannot hold (wm_paging_ops->fault): the memory functions make the access. */
 /* One byte of a memory, reading an untouched frame as zero. */
 uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
