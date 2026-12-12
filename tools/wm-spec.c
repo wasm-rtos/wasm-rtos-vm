@@ -331,7 +331,7 @@ static void command(char* line)
         uint32_t size;
         uint8_t* bytes = read_file(words[1], &size);
         WmModule* module;
-        WmInstance* instance;
+        WmInstance* instance = NULL;
         int result;
         if (!bytes)
         {
@@ -356,6 +356,13 @@ static void command(char* line)
         if (result)
         {
             printf("error %s\n", text_of(result));
+            /* No instance was made (not linkable, say): nothing holds the module, so it goes now. */
+            if (!instance)
+            {
+                g_module_count--;
+                wm_module_free(module);
+                free(bytes);
+            }
             return;
         }
         if (strcmp(words[3], "1") == 0)
