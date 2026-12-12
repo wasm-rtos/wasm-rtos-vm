@@ -103,6 +103,12 @@ checks build it).
 | `WM_STACK_START` | 512 | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
 | `WM_FRAME_SIZE` | 4096 | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |
 | `WM_MAX_PAGES` | 65536 (65535 with 32-bit pointers) | a memory grows no further than this many 64 KiB pages |
+| `WM_TLB_ENTRIES` | 16 | entries of the TLB that caches paged memories' frames, a power of two |
+| `WM_HEAP_MAX_LOG2` | 32; 24 with 32-bit `size_t`, 16 with 16-bit | the sizes `wm_heap` handles, up to 2^this bytes |
+| `WM_HEAP_ALIGN_LOG2` | 3 | `wm_heap`'s blocks aligned to 2^this bytes (1 or 2 on AVR) |
+| `WM_HEAP_SL_LOG2` | 4 | `wm_heap`'s size classes per power of two, as a power of two; fewer, a smaller control |
+| `WM_CODE_SLACK` | 64 | 32-bit cells a chunk of the code area keeps unused at its top before they go back |
+| `WM_REG_PENDING` | 128 | values a translation keeps pending before it writes them to their slots |
 
 A module that needs a part left out is refused when it loads, with
 `-WM_EUNSUPPORTED`.

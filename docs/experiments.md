@@ -50,6 +50,7 @@ the build before the experiment; ±0 is within noise.
 | [A block gathered from the heap](#a-block-gathered-from-the-heap) | replaced by a pool | no block | | |
 | [A process in one block, or its objects in regions of its own](#a-process-in-one-block-or-its-objects-in-regions-of-its-own) | rejected: paging does it | | churn ×4.5 with paging | |
 | [Dirty frames](#dirty-frames) | kept | SD writes −38% | | |
+| [A module's imports and exports read in place](#a-modules-imports-and-exports-read-in-place) | rejected | | ±0 | module −2%, flash +88 B |
 | **Records and code** | | | | |
 | [Records in 32-bit cells](#records-in-32-bit-cells) | kept, a trade | −6% | −11% | −8%, in the OS ×2.06 |
 | [All records at load, or none](#all-records-at-load-or-none) | replaced by a cache | 12 → 18 programs | | 6 → 9 programs |
@@ -64,6 +65,10 @@ the build before the experiment; ±0 is within noise.
 | [ESP32 Arduino's default flags](#esp32-arduinos-default-flags) | flags set | about +20% | | |
 | [No `WM_PREDECODE`: the register loop by `wm_fast` alone](#no-wm_predecode-the-register-loop-by-wm_fast-alone) | rejected | | | +1968 B flash |
 | [One exit for an instance's failures](#one-exit-for-an-instances-failures) | rejected | | | Uno +40 B flash |
+| [Building the Uno set with size flags](#building-the-uno-set-with-size-flags) | rejected: gains by code | | | Uno −15% |
+| [Cold code as WebAssembly bytecode](#cold-code-as-webassembly-bytecode) | rejected on paper | | | Uno ×0.91 |
+| [Every part on an Uno](#every-part-on-an-uno) | does not fit | | | 60 868 B of 30 720 |
+| [Macros as `static inline` functions](#macros-as-static-inline-functions) | some kept as macros | | | |
 
 ## Dispatch
 
@@ -584,6 +589,36 @@ See [decision 6](decisions.md#6-frames-come-from-a-pool-a-block-is-frames-in-a-r
 | writes | 216 | 134 (−38%) |
 | time | 6270 ms | 5854 ms (−7%) |
 
+### A module's imports and exports read in place
+
+**Rejected** · 2026-12-12
+
+**Tried.** A module kept no arrays of its imports and exports: pointers to
+their sections, and one reader of an entry for each (`wm_import_read`,
+`wm_export_read`) used by the loader's checks, instantiating, finding an
+export and the listing (`wm_module_imports`, `wm_module_exports`), which
+remembered where it read to so a host listing them in order stays linear.
+The loops' machine code was the same byte for byte (Mac, Cortex-M4, AVR)
+once the new field went last in `WmModule`.
+
+| | Before | After |
+|---|---:|---:|
+| Black Pill, tour.wasm's module (23 imports) | 30 552 B | 29 952 B (−600) |
+| Black Pill, CoreMark's module | 6 088 B | 6 024 B (−64) |
+| Black Pill, `blackpill-os-nano` flash | 194 832 B | 194 920 B (+88) |
+| Cortex-M4 -O2, `wm_module.o` + `wm_instance.o` | 19 705 B | 19 981 B (+276) |
+| Uno (AVR set) | 29 972 B | 29 902 B (−70) |
+| Load and instantiate, Mac | 99–123 µs | 101–130 µs (±0) |
+| Sources | | +95 lines |
+
+**Why not.** About 24 B of RAM an import and 16 an export on 32 bits, a
+few hundred bytes a program, for more code and flash: the arrays cost
+little code, as `append` stays for the types, functions and side table,
+while every reader and every place that reads costs its own. Reading
+globals, tables and segments in place as well would save tens of bytes
+(programs have a few) for more readers and a search of segments by index
+in `table.init` and `memory.init`.
+
 ## Records and code
 
 ### Records in 32-bit cells
@@ -931,6 +966,63 @@ a single exit.
 
 **Why.** Larger, and no clearer than paths that each say what they
 return.
+
+### Building the Uno set with size flags
+
+**Rejected** · 2026-12-12
+
+**Tried.** The Uno set (`tools/avr-size.sh`, avr-gcc 7.3) built with
+`-flto -mcall-prologues -mrelax -fno-inline-small-functions
+-fno-tree-loop-optimize -fno-move-loop-invariants`.
+
+**Measured.** 29 972 B -> 25 530 B (−4.4 KB, −15%).
+
+**Why not.** Flags are the board's choice, not the engine's; the engine
+gains its bytes by code and structure, which every build keeps. Newer
+avr-gcc releases are often larger than 7.3 (GCC bugs 109280, 114243).
+
+### Cold code as WebAssembly bytecode
+
+**Rejected on paper** · 2026-12-12
+
+**Tried.** Code that runs once (the loader, making an instance) kept as
+wasm and run by the engine itself, as SWEET16 or the Z-machine keep cold
+code as bytecode. Measured as the size of those files compiled to wasm32
+against AVR `-Os`.
+
+**Measured.** wasm32 / AVR: 0.91 in all (the loader 0.84, an instance
+0.76): about 1 KB on an Uno.
+
+**Why not.** A second instance in RAM and a bridge for every structure
+it touches cost more than the kilobyte.
+
+### Every part on an Uno
+
+**Does not fit** · 2026-12-12
+
+**Measured.** Every part built for an ATmega328P: 60 868 B against 30 720
+of flash. Paging +18 965, validation +3.4 KB, i64 +3.2 KB, reference types
++1.7 KB, floats at least +3.8 KB. In the Uno set the loader is 13.2 KB
+(44%), making an instance 6.4 KB, the loop 6.3 KB.
+
+**So.** An Uno runs the set without validation, i64 and reference types;
+boards with every part are an Uno R4, a Mega 2560 or an ATmega1284P.
+
+### Macros as `static inline` functions
+
+**Some kept as macros** · 2026-12-12
+
+**Tried.** With the cleanup that put every setting in `wm_config.h`, the
+shared header's function-like macros as `static inline` functions,
+compared object by object: clang (Mac), GCC for ARM, Xtensa, RISC-V and
+AVR.
+
+**Measured.** `WM_TYPE`, `WM_MEMORY_SIZE`, `WM_MEMORY_CHANGES`,
+`WM_RUNS_FAST` and `wm_host_trapped` as functions each change the machine
+code of 2 to 13 file and compiler pairs.
+
+**Kept.** Those five stay macros; the cleanup's other changes leave every
+object the same byte for byte.
 
 ### A process in one block, or its objects in regions of its own
 
