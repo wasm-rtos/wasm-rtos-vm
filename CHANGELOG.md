@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **WASI's functions in the engine's memory**: the calls `wm_wasi_resolve`
+  makes are allocated through the engine's allocator (`wm_allocate`, a
+  listed `WmAllocatorPart` or `wm_heap`) instead of the C library's, and
+  their signatures read by `wm_signature`, as every host function's.
+  `wm_wasi.c` ARM -80 bytes, Xtensa -91.
+
 - **One TLB**: the list of TLBs for programs on several threads is gone
   (`wm_tlb_init`, its links, its first-use flag). No host could make a
   second one, and the engine runs on one thread at a time; every runtime
