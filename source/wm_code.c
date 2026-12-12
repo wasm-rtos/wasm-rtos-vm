@@ -219,14 +219,6 @@ typedef struct WmSpan
 #define SPAN_STEP ((uint32_t)(sizeof(WmCode*) > sizeof(WmCell) ? sizeof(WmCode*) / sizeof(WmCell) : 1u))
 #define BUILD ((WmCode*)(uintptr_t)1)
 
-#ifndef WM_CODE_SLACK
-/* Cells a chunk keeps unused at its top before they go back (256 bytes). */
-#define WM_CODE_SLACK 64u
-#endif
-#ifndef WM_CODE_MOVE_ALWAYS
-#define WM_CODE_MOVE_ALWAYS 0
-#endif
-
 static WmChunk* g_chunks;
 static size_t g_area;
 /* The span being written: its chunk (NULL: none) and where its header is. */

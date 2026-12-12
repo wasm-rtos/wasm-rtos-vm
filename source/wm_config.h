@@ -28,8 +28,11 @@
  * Sizes of memories: 64-bit where pointers are, otherwise 32-bit, which
  * caps a memory one page short of 4 GiB.
  */
-/* WM_SMALL_SIZES forces the 32-bit form, to test it on a 64-bit computer. */
-#if UINTPTR_MAX > 0xFFFFFFFFu && !defined(WM_SMALL_SIZES)
+/* WM_SMALL_SIZES 1 forces the 32-bit form, to test it on a 64-bit computer. */
+#ifndef WM_SMALL_SIZES
+#define WM_SMALL_SIZES 0
+#endif
+#if UINTPTR_MAX > 0xFFFFFFFFu && !WM_SMALL_SIZES
 typedef uint64_t wm_size;
 #define WM_PAGE_LIMIT 65536u
 #else
@@ -265,6 +268,22 @@ typedef uint32_t wm_size;
 #define WM_RD8(p) (*(const uint8_t*)(p))
 #endif
 
+/* ---- The engine's own heap (wm_heap.c, decision 20) -------------------------------------------------------------- */
+
+#ifndef WM_HEAP_MAX_LOG2
+/* 4 GiB, 16 MiB on 32-bit chips, 32 KiB where size_t has 16 bits (AVR). */
+#define WM_HEAP_MAX_LOG2 (sizeof(size_t) > 4 ? 32 : sizeof(size_t) > 2 ? 24 : 16)
+#endif
+
+/* Blocks aligned to 2^WM_HEAP_ALIGN_LOG2 bytes: 8 for doubles and i64; 1 or 2 on AVR, which aligns nothing. */
+#ifndef WM_HEAP_ALIGN_LOG2
+#define WM_HEAP_ALIGN_LOG2 3
+#endif
+/* 2^WM_HEAP_SL_LOG2 classes per power of two: 16, or fewer for a smaller control on small chips. */
+#ifndef WM_HEAP_SL_LOG2
+#define WM_HEAP_SL_LOG2 4
+#endif
+
 /* ---- References -------------------------------------------------------------------------------------------------- */
 
 /* Slots of a reference: as wide as a pointer. */
@@ -276,11 +295,13 @@ typedef uint32_t wm_size;
 
 /*
  * Predecoding (WM_PREDECODE): at its first call a function is also written
- * as cells (the code cache, wm_code.c), one record per WebAssembly instruction: the address of the code
- * that runs it, then its immediates decoded and its branch targets
- * resolved. Records match instructions one to one, so fuel and snapshot
- * positions stay those of the module's own instructions. It needs labels
- * as values (WM_COMPUTED_GOTO), and RAM.
+ * as cells (the code cache, wm_code.c), records of the register loop
+ * (decision 16): the code that runs each, its operands' slots, its branch
+ * targets resolved. A record stands for one or several instructions; fuel
+ * is charged by segments, and where the loop stops its place converts to
+ * the module's (decision 28), so fuel and snapshot positions stay those of
+ * the module's own instructions. It needs labels as values
+ * (WM_COMPUTED_GOTO), and RAM.
  */
 /*
  * Paged memory: a memory the heap has no block for is paged instead, in
@@ -334,6 +355,10 @@ typedef uint32_t wm_size;
 #error "WM_FRAME_SIZE is 0 or a power of two from 256 to 65536"
 #endif
 #endif
+/* Entries of the TLB that caches paged memories' frames (wm_paging.c), a power of two. */
+#ifndef WM_TLB_ENTRIES
+#define WM_TLB_ENTRIES 16u
+#endif
 #ifndef WM_MEMORY_ALWAYS_PAGED
 #define WM_MEMORY_ALWAYS_PAGED 0
 #endif
@@ -345,11 +370,34 @@ typedef uint32_t wm_size;
 #define WM_PREDECODE 0
 #endif
 #endif
+/* The code area (wm_code.c, decision 18); WM_CODE_MOVE_ALWAYS 1 moves records at every chance, for tests. */
+#ifndef WM_CODE_SLACK
+/* Cells a chunk keeps unused at its top before they go back (256 bytes). */
+#define WM_CODE_SLACK 64u
+#endif
+#ifndef WM_CODE_MOVE_ALWAYS
+#define WM_CODE_MOVE_ALWAYS 0
+#endif
+/*
+ * Values a translation keeps pending (copy propagation) before it writes
+ * them to their slots: past this many it writes the oldest; few blocks
+ * of real code keep more.
+ */
+#ifndef WM_REG_PENDING
+#define WM_REG_PENDING 128u
+#endif
+
 /*
  * The engine knows every runtime and, while calls are in progress, the
  * functions that called host functions: the code cache (decision 3) and
  * the frame pool (decision 6) leave alone what those calls use.
  */
 #define WM_TRACKS_CALLERS (WM_PREDECODE || WM_HAS_MMU)
+
+/* ---- Settings that must agree ------------------------------------------------------------------------------------ */
+
+#if WM_PREDECODE && !WM_COMPUTED_GOTO
+#error "WM_PREDECODE needs labels as values: set WM_COMPUTED_GOTO 1, or WM_PREDECODE 0"
+#endif
 
 #endif

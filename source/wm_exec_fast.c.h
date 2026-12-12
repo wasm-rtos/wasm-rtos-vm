@@ -740,7 +740,7 @@ const uint16_t* wm_fast_handlers(void)
     return g_fast_handlers;
 }
 
-/* Only wm_fast_add names these: a host that does not call it links none of them (decision 29). */
+/* Only wm_fast_add, which the part wm_fast attaches through, names these: a host that does not list it links none (decision 29). */
 static const WmFast g_fast = {wm_fast_predecode, run_fast,         wm_code_load,       wm_reg_side,
                               wm_reg_sides_before, wm_place_at_cell, wm_place_near,      wm_fast_position,
                               wm_fast_handlers,  wm_code_remove_module, wm_fast_drop_one,

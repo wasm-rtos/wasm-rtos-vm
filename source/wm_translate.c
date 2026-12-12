@@ -1,14 +1,15 @@
 /*
- * Predecoding: each function written once more as cells, one record per
- * WebAssembly instruction, for the interpreter's fast loop. A record's first
- * cell is its handler (an offset from the first handler) and a 16-bit
- * operand; what does not fit follows in cells of its own. Branches hold
+ * Predecoding: each function written once more as cells, records of the
+ * register loop (decision 16), each for one or several instructions. A
+ * record's first cell is its handler (an offset from the first handler) and
+ * a 16-bit operand; what does not fit follows in cells of its own. Branches hold
  * their target as a distance in cells and the slots to keep and drop. Rare
  * instructions keep their bytes and run through the same helpers as in
  * place. A module whose operands do not fit is not predecoded.
  *
- * Records follow instructions one to one: positions convert both ways, so
- * fuel and snapshots stay those of the module's instructions.
+ * Fuel is charged by segments, and the loop stops only at a segment's
+ * start, whose place the map after the records converts to the module's
+ * (decision 28): fuel and snapshots stay those of the module's instructions.
  */
 #include "wm_internal.h"
 
@@ -219,15 +220,6 @@ typedef struct
     /* Where the stack machine keeps it. */
     uint32_t slot;
 } RegValue;
-
-/*
- * Values a translation keeps pending (copy propagation) before it writes
- * them to their slots: past this many it writes the oldest; few blocks
- * of real code keep more.
- */
-#ifndef WM_REG_PENDING
-#define WM_REG_PENDING 128u
-#endif
 
 typedef struct
 {
