@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **One TLB**: the list of TLBs for programs on several threads is gone
+  (`wm_tlb_init`, its links, its first-use flag). No host could make a
+  second one, and the engine runs on one thread at a time; every runtime
+  uses the TLB the engine has, empty as zeroed memory. Each runtime still
+  points at its TLB, so the loops' machine code is the same byte for
+  byte. Paging -180 bytes of code on ARM, -176 on Xtensa; Black Pill
+  firmware -128 bytes of flash, -8 of RAM.
+
 - **A function's records made with nothing grown** (decision 43): its side
   table entries, the map's places and the branches to fix are counted
   from its code and made once at that size. `printf_core`'s records at its
