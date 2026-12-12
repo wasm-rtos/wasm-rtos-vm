@@ -837,9 +837,6 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     if (!result && (stack_slots > rt->stack_limit || depth > rt->frames_limit || base > stack_slots ||
                     !entry_func->code))
         result = WM_FAIL(SNAPSHOT_MISMATCH);
-    /* The stack and the frames as large as the call's (decision 27). */
-    if (!result && (depth > rt->max_frames || stack_slots > (uint32_t)(rt->stack_end - rt->stack)))
-        result = wm_stack_room(rt, stack_slots, depth);
     if (result)
     {
         wm_free(pages);
@@ -856,6 +853,25 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     result = get_place(s, g, &places[depth], stack_slots);
     for (uint32_t i = 0; !result && i < depth; ++i)
         result = get_place(s, g, &places[i], stack_slots);
+    /*
+     * The stack and the frames as large as the call's (decision 27), and as
+     * each of its functions may still use: room a call checks for as it
+     * enters (its locals and its operands' most), which a stack read back
+     * small has not.
+     */
+    if (!result)
+    {
+        size_t need = stack_slots;
+        for (uint32_t i = 0; i <= depth; ++i)
+        {
+            const WmCode* code = places[i].code;
+            size_t top = (size_t)places[i].fp + code->param_slots + code->local_slots + code->max_stack;
+            if (top > need)
+                need = top;
+        }
+        if (depth > rt->max_frames || need > (size_t)(rt->stack_end - rt->stack))
+            result = wm_stack_room(rt, need, depth);
+    }
     for (uint32_t i = 0; !result && i < stack_slots; ++i)
         rt->stack[i] = get32(s);
     if (!result)
