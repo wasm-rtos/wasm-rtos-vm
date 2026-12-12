@@ -8,6 +8,13 @@
   their signatures read by `wm_signature`, as every host function's.
   `wm_wasi.c` ARM -80 bytes, Xtensa -91.
 
+- **Every setting in `wm_config.h`**: the heap's (`WM_HEAP_MAX_LOG2`,
+  `WM_HEAP_ALIGN_LOG2`, `WM_HEAP_SL_LOG2`), the code area's
+  (`WM_CODE_SLACK`, `WM_CODE_MOVE_ALWAYS`), the translator's
+  (`WM_REG_PENDING`) and `WM_TLB_ENTRIES` moved there word for word; a
+  build with `WM_PREDECODE` 1 and `WM_COMPUTED_GOTO` 0 now stops with an
+  `#error`. The machine code is the same byte for byte.
+
 - **One TLB**: the list of TLBs for programs on several threads is gone
   (`wm_tlb_init`, its links, its first-use flag). No host could make a
   second one, and the engine runs on one thread at a time; every runtime
