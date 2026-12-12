@@ -167,13 +167,17 @@ static void make_spectest(void)
     double d = 666.6;
     uint32_t fb;
     uint64_t db;
-    g_print[0] = wm_host_function_new(NULL, 0, NULL, 0, print_host, NULL);
-    g_print[1] = wm_host_function_new(i32, 1, NULL, 0, print_host, NULL);
-    g_print[2] = wm_host_function_new(i64, 1, NULL, 0, print_host, NULL);
-    g_print[3] = wm_host_function_new(f32, 1, NULL, 0, print_host, NULL);
-    g_print[4] = wm_host_function_new(f64, 1, NULL, 0, print_host, NULL);
-    g_print[5] = wm_host_function_new(i32_f32, 2, NULL, 0, print_host, NULL);
-    g_print[6] = wm_host_function_new(f64_f64, 2, NULL, 0, print_host, NULL);
+    /* The print functions hold no state and belong to no store: made once, for every script. */
+    if (!g_print[0])
+    {
+        g_print[0] = wm_host_function_new(NULL, 0, NULL, 0, print_host, NULL);
+        g_print[1] = wm_host_function_new(i32, 1, NULL, 0, print_host, NULL);
+        g_print[2] = wm_host_function_new(i64, 1, NULL, 0, print_host, NULL);
+        g_print[3] = wm_host_function_new(f32, 1, NULL, 0, print_host, NULL);
+        g_print[4] = wm_host_function_new(f64, 1, NULL, 0, print_host, NULL);
+        g_print[5] = wm_host_function_new(i32_f32, 2, NULL, 0, print_host, NULL);
+        g_print[6] = wm_host_function_new(f64_f64, 2, NULL, 0, print_host, NULL);
+    }
     memcpy(&fb, &f, 4);
     memcpy(&db, &d, 8);
     g_globals[0] = wm_global_new(test_store(), WM_I32, 0, 666);
@@ -367,7 +371,7 @@ static void command(char* line)
     }
     else if (strcmp(words[0], "reset") == 0)
     {
-        /* A new script: fresh spectest objects and no names. The old ones stay alive. */
+        /* A new script: fresh spectest objects (the print functions excepted) and no names. The old ones stay alive. */
         make_spectest();
         g_named_count = 0;
         g_registered_count = 0;
