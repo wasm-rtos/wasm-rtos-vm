@@ -79,16 +79,21 @@ static uint32_t import_index(const WmModule* m, const char* name)
 }
 
 /* The two instances, linked to each other: the same group every time. */
-static int build(Host* h, WmModule* lib, WmModule* prog, int link)
+static int bind_group(Host* h)
+{
+    return !wm_instance_link_function(h->prog, import_index(h->prog->module, "work"), export_func(h->lib, "work")) &&
+           !wm_instance_link_function(h->lib, import_index(h->lib->module, "tick"), export_func(h->prog, "tick"));
+}
+
+static int build(Host* h, WmStore* store, WmModule* lib, WmModule* prog, int link)
 {
     memset(h, 0, sizeof(*h));
-    h->mem = wm_memory_new(test_store(), 1, 1, 16);
-    h->acc = wm_global_new(test_store(), WM_I32, 1, 0);
+    h->mem = wm_memory_new(store, 1, 1, 16);
+    h->acc = wm_global_new(store, WM_I32, 1, 0);
     h->nine = wm_host_function_new(NULL, 0, (const uint8_t[]){WM_I32}, 1, host_nine, NULL);
-    if (wm_instance_new(&h->lib, test_store(), lib, NULL, resolve, h) || wm_instance_new(&h->prog, test_store(), prog, NULL, resolve, h))
+    if (wm_instance_new(&h->lib, store, lib, NULL, resolve, h) || wm_instance_new(&h->prog, store, prog, NULL, resolve, h))
         return 0;
-    return !link || (!wm_instance_link_function(h->prog, import_index(prog, "work"), export_func(h->lib, "work")) &&
-                     !wm_instance_link_function(h->lib, import_index(lib, "tick"), export_func(h->prog, "tick")));
+    return !link || bind_group(h);
 }
 
 static void unbuild(Host* h)
@@ -109,9 +114,85 @@ static uint8_t* load(const char* path, uint32_t* size)
     return bytes;
 }
 
+#if WM_STORE_BYTES
+static void execution_owners(const uint8_t* lib_bytes, uint32_t lib_size, const uint8_t* prog_bytes, uint32_t prog_size)
+{
+    WmEngine other = {0};
+    WmStore* first_store = wm_store_new(NULL);
+    WmStore* second_store = wm_store_new_in(&other, NULL);
+    WmModule *first_lib = NULL, *first_prog = NULL, *second_lib = NULL, *second_prog = NULL;
+    Host first = {0}, second = {0}, restored = {0};
+    uint32_t count = N, result;
+#if WM_PREDECODE
+    check(!wm_part_attach_in(&other, &wm_fast) && other.fast && !wm_engine.fast,
+          "the alternate engine alone has the fast part");
+#endif
+#if WM_HAS_MMU
+    check(!wm_part_attach_in(&other, &wm_paging), "the alternate engine attaches paging");
+#endif
+    WmRuntime* a = first_store ? wm_runtime_new(first_store, 64 * 1024, 100) : NULL;
+    WmRuntime* b = second_store ? wm_runtime_new(second_store, 64 * 1024, 100) : NULL;
+    WmRuntime* again = second_store ? wm_runtime_new(second_store, 64 * 1024, 100) : NULL;
+    int built = a && b && again &&
+        !wm_module_load(&first_lib, first_store, lib_bytes, lib_size) &&
+        !wm_module_load(&first_prog, first_store, prog_bytes, prog_size) &&
+        !wm_module_load(&second_lib, second_store, lib_bytes, lib_size) &&
+        !wm_module_load(&second_prog, second_store, prog_bytes, prog_size) &&
+        build(&first, first_store, first_lib, first_prog, 1) &&
+        build(&second, second_store, second_lib, second_prog, 0);
+    check(built, "both engines instantiate their own program and library");
+    if (built)
+    {
+        Host foreign = {.mem = first.mem, .acc = second.acc, .nine = second.nine};
+        check(wm_instance_new(&foreign.lib, second_store, second_lib, NULL, resolve, &foreign) == -WM_EUNLINKABLE &&
+              !foreign.lib, "an engine cannot import another engine's memory");
+        check(wm_instance_link_function(second.prog, import_index(second_prog, "work"),
+                                        export_func(first.lib, "work")) == -WM_EUNLINKABLE &&
+              bind_group(&second), "late linking rejects a foreign guest function and accepts a local one");
+        WmFunc* run_a = export_func(first.prog, "run");
+        WmFunc* run_b = export_func(second.prog, "run");
+        wm_set_fuel(a, 333);
+        wm_set_fuel(b, 777);
+        check(wm_call(a, run_a, &count, &result) == WM_STOP_FUEL &&
+              wm_call(b, run_b, &count, &result) == WM_STOP_FUEL &&
+              wm_frames(a, NULL, 0) > 1 && wm_frames(b, NULL, 0) > 1,
+              "both engines pause within linked guest modules");
+#if WM_PREDECODE
+        if (wm_fast_handlers())
+            check(other.code_cache.bytes && !wm_code_cache_bytes(), "only the alternate engine ran predecoded code");
+#endif
+        check(wm_call(a, run_b, &count, &result) == -WM_EUNSUPPORTED &&
+              wm_call(b, run_a, &count, &result) == -WM_EUNSUPPORTED,
+              "foreign entry calls are refused while both runtimes remain suspended");
+        g_length = g_at = 0;
+        int saved = !wm_snapshot_write(b, second.prog, put, NULL);
+        check(saved, "the alternate engine writes a snapshot of its suspended call");
+        wm_set_fuel(a, WM_NONE);
+        wm_set_fuel(b, WM_NONE);
+        check(!wm_resume(a, &result) && result == WHOLE &&
+              !wm_resume(b, &result) && result == WHOLE,
+              "both runtimes resume independently to the expected result");
+        wm_set_fuel(again, WM_NONE);
+        check(saved && build(&restored, second_store, second_lib, second_prog, 1) &&
+              !wm_snapshot_read(again, restored.prog, get, NULL) &&
+              !wm_resume(again, &result) && result == WHOLE && g_at == g_length,
+              "the alternate engine restores and resumes its snapshot");
+        g_at = 0;
+        check(saved && !wm_snapshot_read(a, first.prog, get, NULL) &&
+              !wm_resume(a, &result) && result == WHOLE && g_at == g_length,
+              "the default engine resumes a snapshot made by the alternate engine");
+    }
+    unbuild(&restored);
+    unbuild(&second);
+    unbuild(&first);
+    wm_store_free(second_store);
+    wm_store_free(first_store);
+    wm_parts_detach_all_in(&other);
+}
+#endif
+
 int main(void)
 {
-    wm_fast_add();
     wm_paging_add();
     static const uint32_t fuels[] = {7, 50, 333, 1001, 2500};
     uint32_t lib_size, prog_size, result = 0;
@@ -123,9 +204,13 @@ int main(void)
     int ok = 1;
     char what[96];
 
+#if WM_STORE_BYTES
+    execution_owners(lib_bytes, lib_size, prog_bytes, prog_size);
+#endif
+    wm_fast_add();
     check(!wm_module_load(&lib, NULL, lib_bytes, lib_size) && !wm_module_load(&prog, NULL, prog_bytes, prog_size),
           "a library and a program");
-    check(build(&h, lib, prog, 1) && !wm_call(rt, export_func(h.prog, "run"), (uint32_t[]){N}, &result) &&
+    check(build(&h, test_store(), lib, prog, 1) && !wm_call(rt, export_func(h.prog, "run"), (uint32_t[]){N}, &result) &&
               result == WHOLE,
           "linked to each other, run gives what it should without stopping");
     unbuild(&h);
@@ -135,7 +220,7 @@ int main(void)
         WmRuntime* again = wm_runtime_new(test_store(), 64 * 1024, 100);
         int r;
         g_length = g_at = 0;
-        ok = build(&h, lib, prog, 1);
+        ok = build(&h, test_store(), lib, prog, 1);
         wm_set_fuel(rt, fuels[k]);
         r = wm_call(rt, export_func(h.prog, "run"), (uint32_t[]){N}, &result);
         snprintf(what, sizeof what, "fuel %u: stopped with frames in both modules, saved from the program", fuels[k]);
@@ -143,7 +228,7 @@ int main(void)
         unbuild(&h);
         wm_runtime_free(rt);
         rt = again;
-        ok = build(&h, lib, prog, 1) && !wm_snapshot_read(rt, h.prog, get, NULL);
+        ok = build(&h, test_store(), lib, prog, 1) && !wm_snapshot_read(rt, h.prog, get, NULL);
         wm_set_fuel(rt, 0xFFFFFFFFu);
         snprintf(what, sizeof what, "fuel %u: the group built again, read, and the call ends as it would have", fuels[k]);
         check(ok && wm_resume(rt, &result) == 0 && result == WHOLE && g_at == g_length, what);
@@ -152,25 +237,25 @@ int main(void)
 
     /* Not the same group. */
     g_length = g_at = 0;
-    build(&h, lib, prog, 1);
+    build(&h, test_store(), lib, prog, 1);
     wm_set_fuel(rt, 333);
     wm_call(rt, export_func(h.prog, "run"), (uint32_t[]){N}, &result);
     check(!wm_snapshot_write(rt, h.prog, put, NULL), "saved once more, for the groups that differ");
     wm_set_fuel(rt, 0xFFFFFFFFu);
     check(!wm_resume(rt, &result) && result == WHOLE, "and goes on after it was saved");
     unbuild(&h);
-    check(build(&h, lib, prog, 0) && wm_snapshot_read(rt, h.prog, get, NULL) == -WM_EMISMATCH,
+    check(build(&h, test_store(), lib, prog, 0) && wm_snapshot_read(rt, h.prog, get, NULL) == -WM_EMISMATCH,
           "the program alone, its library not linked: refused");
     unbuild(&h);
     /* The library with one byte more (a custom section at its end): another module, another hash. */
     lib_bytes[lib_size] = 0, lib_bytes[lib_size + 1] = 1, lib_bytes[lib_size + 2] = 0;
     g_at = 0;
-    check(!wm_module_load(&other, NULL, lib_bytes, lib_size + 3) && build(&h, other, prog, 1) &&
+    check(!wm_module_load(&other, NULL, lib_bytes, lib_size + 3) && build(&h, test_store(), other, prog, 1) &&
               wm_snapshot_read(rt, h.prog, get, NULL) == -WM_EMISMATCH,
           "a library that is not the one saved: refused");
     unbuild(&h);
     g_at = 0;
-    check(build(&h, lib, prog, 1) && !wm_snapshot_read(rt, h.prog, get, NULL) && !wm_resume(rt, &result) &&
+    check(build(&h, test_store(), lib, prog, 1) && !wm_snapshot_read(rt, h.prog, get, NULL) && !wm_resume(rt, &result) &&
               result == WHOLE,
           "and the right group still reads it after the refusals");
     unbuild(&h);

@@ -48,8 +48,30 @@ int wm_fail_with(uint32_t reason);
 #else
 #define WM_FAIL(name) wm_fail_with(WM_REASON_##name)
 #endif
+/*
+ * The same in the engine of the object that failed (wm_engine_of_store,
+ * wm_engine_of_module), or of a call on an engine. Only with WM_STORE_BYTES
+ * does an object have an engine other than the default one; without it,
+ * the same code as WM_FAIL.
+ */
+#if WM_STORE_BYTES
+int wm_fail_with_in(WmEngine* engine, uint32_t reason);
+#if defined(__clang_analyzer__)
+#define WM_FAIL_IN(engine, name) (wm_fail_with_in((engine), WM_REASON_##name), -WM_CODE_OF_##name)
+#else
+#define WM_FAIL_IN(engine, name) wm_fail_with_in((engine), WM_REASON_##name)
+#endif
+/* A code and reason in an engine (wm_fail_in), the reason kept there (wm_last_reason_in). */
+#define wm_engine_fail(engine, code, reason) wm_fail_in((engine), (code), (reason))
+#define wm_engine_reason(engine) wm_last_reason_in(engine)
+#else
+#define wm_fail_with_in(engine, reason) ((void)(engine), wm_fail_with(reason))
+#define WM_FAIL_IN(engine, name) ((void)(engine), WM_FAIL(name))
+#define wm_engine_fail(engine, code, reason) ((void)(engine), wm_fail((code), (reason)))
+#define wm_engine_reason(engine) ((void)(engine), wm_last_reason())
+#endif
 /* The heap had no room: the one failure every part of the engine gives for it. */
-#define E_MEMORY WM_FAIL(OUT_OF_MEMORY)
+#define E_MEMORY_IN(engine) WM_FAIL_IN(engine, OUT_OF_MEMORY)
 /*
  * Stops inside the engine, never returned to a host: positive as the
  * public WM_STOP_..., above them. A function without records here
@@ -67,7 +89,8 @@ int wm_fail_with(uint32_t reason);
 #define WM_STOP_STACK_SHORT 21
 #define WM_STOP_FUEL_SHORT 22
 /* The trap a host function asked for (wm_trap) as it returns, its reason the last again: 0 for none. */
-#define wm_host_trapped(rt) ((rt)->host_trap ? wm_fail(-(rt)->host_trap, (rt)->host_reason) : 0)
+#define wm_host_trapped(rt)                                                                                    \
+    ((rt)->host_trap ? wm_engine_fail(wm_runtime_engine(rt), -(rt)->host_trap, (rt)->host_reason) : 0)
 
 /* ---- The engine's allocations, and what a store is charged (wm_store.c) ------------------------------------------ */
 
@@ -77,19 +100,25 @@ void* wm_calloc(size_t count, size_t size);
 void* wm_realloc(void* ptr, size_t size);
 void wm_free(void* ptr);
 #if WM_STORE_BYTES
+/* Uncharged allocations that keep their engine through resize and free. */
+void* wm_engine_malloc(WmEngine* engine, size_t size);
+void* wm_engine_calloc(WmEngine* engine, size_t count, size_t size);
+void* wm_engine_realloc(WmEngine* engine, void* ptr, size_t size);
 /*
- * Allocations charged to store (NULL: the engine's, charged to none).
- * wm_malloc and wm_calloc charge wm_charge, NULL but while a module is
- * loaded for a store; wm_realloc and wm_free keep the store an allocation
- * was made for. Only what goes with the store, or before it, is charged to
- * it: charging NULL is always safe.
+ * Allocations charged to a store (NULL: the engine's). Reallocation of an
+ * existing pointer keeps its original charge. Only what goes with the
+ * store, or before it, is charged to it.
  */
 void* wm_store_malloc(struct WmStore* store, size_t size);
 void* wm_store_calloc(struct WmStore* store, size_t count, size_t size);
-extern struct WmStore* wm_charge;
+void* wm_store_realloc(struct WmStore* store, void* ptr, size_t size);
 #else
+#define wm_engine_malloc(engine, size) ((void)(engine), wm_malloc(size))
+#define wm_engine_calloc(engine, count, size) ((void)(engine), wm_calloc((count), (size)))
+#define wm_engine_realloc(engine, ptr, size) ((void)(engine), wm_realloc((ptr), (size)))
 #define wm_store_malloc(store, size) ((void)(store), wm_malloc(size))
 #define wm_store_calloc(store, count, size) ((void)(store), wm_calloc((count), (size)))
+#define wm_store_realloc(store, ptr, size) ((void)(store), wm_realloc((ptr), (size)))
 #endif
 /*
  * Whether a memory or table of store may grow by more bytes: the host is
@@ -359,6 +388,7 @@ struct WmStore
     WmOwned* tables;
     WmOwned* globals;
 #if WM_STORE_BYTES
+    struct WmEngine* engine;
     size_t bytes;
     size_t peak;
     /* Freed while bytes were still charged to it: kept until they are, so nothing points at a store that is gone. */
@@ -379,8 +409,12 @@ void wm_store_unlink(WmOwned* object, size_t list);
 
 struct WmModule
 {
-    /* The store it was loaded for (its own), or NULL: the engine's, shared by any. */
+    /* The store it was loaded for (its own), or NULL: its engine's, shared by any store of that engine. */
     WmOwned owned;
+#if WM_STORE_BYTES
+    /* Its engine (decision 66): its store's, or the one it was loaded in, shared. */
+    struct WmEngine* engine;
+#endif
     const uint8_t* bytes;
     uint32_t size;
     /* Its instances, in any store; told to unused when the last goes. */
@@ -568,8 +602,8 @@ struct WmMemory
  * A TLB, as a CPU core has one: frames of paged memories, each entry tagged
  * with its memory's address space number in the key bits from 3 up, which
  * no frame address sets. An empty entry's tag is 0, which no key is, as
- * address space numbers start at 1. One for every runtime (wm_tlb_default):
- * the engine runs on one thread at a time.
+ * address space numbers start at 1. An engine shares one TLB among its
+ * runtimes and runs on one thread at a time.
  */
 #define WM_TLB_EMPTY 0u
 
@@ -591,13 +625,12 @@ typedef struct WmTlb
     WmTlbEntry entries[WM_TLB_ENTRIES];
 } WmTlb;
 
-extern WmTlb wm_tlb_default;
-/* One byte of a memory, reading an untouched frame as zero (wm_paging_ops->byte). */
+/* One byte of a memory, reading an untouched frame as zero (WmPaging.byte). */
 uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
 /*
  * Paging is there once a host lists it (wm_paging, a pager or a frame pool;
  * decision 30): the memory functions reach paged memory only through
- * wm_paging_ops, so a host that lists none links none of it, and every
+ * the owning engine's paging table, so a host that lists none links none of it, and every
  * memory is one block. NULL until then (but in a WM_MEMORY_ALWAYS_PAGED
  * build); a memory is paged only after it is set, so a paged memory means
  * it is.
@@ -605,7 +638,7 @@ uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
 typedef struct WmPaging
 {
     int (*make)(WmMemory* memory, WmStore* store, wm_size size);
-    void (*release)(WmMemory* memory);
+    void (*release)(WmMemory* memory, WmEngine* engine);
     uint32_t (*grow)(WmMemory* memory, uint32_t old, uint32_t delta, uint32_t pages, wm_size size);
     uint32_t (*resident)(const WmMemory* memory);
     int (*pointer)(WmMemory* memory, uint32_t address, uint32_t length, uint8_t** out);
@@ -625,7 +658,6 @@ typedef struct WmPaging
     int (*fault)(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
     int (*fault_in_ram)(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write);
 } WmPaging;
-extern const WmPaging* wm_paging_ops;
 #endif
 
 /* memory.fill and memory.copy, one block or paged. */
@@ -634,8 +666,6 @@ int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length
 
 /* A memory's size in bytes. */
 #define WM_MEMORY_SIZE(mem) ((wm_size)(mem)->pages << (mem)->page_log2)
-/* An access outside a memory, as the memory functions answer it. */
-#define E_OOB WM_FAIL(OUT_OF_BOUNDS_MEMORY_ACCESS)
 
 /* ---- Instances and runtimes, and running them (wm_instance.c, wm_runtime.c, wm_exec.c) --------------------------- */
 
@@ -703,7 +733,7 @@ typedef struct WmSuspended
 
 struct WmRuntime
 {
-    /* Its store. */
+    /* Its store selects the engine for the runtime's lifetime. */
     WmOwned owned;
     uint32_t* stack;
 #if WM_HAS_MMU
@@ -774,6 +804,7 @@ WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
  * Unsupported where the engine cannot have it (WM_PREDECODE 0, as on AVR).
  */
 int wm_fast_add(void);
+int wm_fast_add_in(WmEngine* engine);
 /*
  * wm_paging_add, paging (decision 30): a memory the heap has no block for
  * is made or grows in frames anywhere in the heap, so it never needs a
@@ -782,13 +813,13 @@ int wm_fast_add(void);
  * (Cortex-M4: about 7 KB of flash) and every memory is one block, or is not
  * made. Unsupported where it is not built (WM_FRAME_SIZE 0, as on AVR).
  */
-int wm_paging_add(void);
+int wm_paging_add_in(WmEngine* engine);
 /*
  * The code cache: a predecoded function's records are made when it is first
  * called and dropped when they are needed for room: when an allocation for
  * records fails, when the cache is over its limit, or by
- * wm_code_cache_trim. Functions on a call stack keep theirs. One cache for
- * every module and runtime, used from one thread at a time.
+ * wm_code_cache_trim. Functions on a call stack keep theirs. The current
+ * execution path uses the default engine's cache from one thread at a time.
  *
  * The records come from allocator when one is set (NULL: the engine's, see
  * wm_set_allocator): a host that charges memory to its programs can leave
@@ -797,13 +828,17 @@ int wm_paging_add(void);
 void wm_set_code_allocator(WmAllocator allocator);
 /* NULL: the C library's. A test may wrap the C library's after allocations; a host lists a WmAllocatorPart. */
 void wm_set_allocator(WmAllocator allocator);
-/* 1 once the C library's allocator gave memory or another was set: no allocator part may come then. */
-int wm_allocator_fixed(void);
-void wm_set_profile(const WmProfile* profile);
+void wm_set_profile(WmEngine* engine, const WmProfile* profile);
 void wm_set_pager(const WmPager* pager);
+int wm_set_pager_in(WmEngine* engine, const WmPager* pager);
+uint32_t wm_pager_resident_in(const WmEngine* engine);
+int wm_pager_hand_in(WmEngine* engine, WmMemory** memory, uint32_t* index);
+WmMemory* wm_memory_next_in(const WmEngine* engine, WmMemory* after);
 void wm_set_frame_pool(uint8_t* memory, uint32_t frames);
-void wm_set_code_images(const WmCodeImages* images);
+int wm_set_frame_pool_in(WmEngine* engine, uint8_t* memory, uint32_t frames);
 void wm_set_store_growing(WmStoreGrowing growing);
+void wm_set_store_growing_in(WmEngine* engine, WmStoreGrowing growing);
+void wm_clear_store_growing_in(WmEngine* engine, WmStoreGrowing growing);
 
 /*
  * Room for slots of stack and frames calls deep (decision 27): each doubled
@@ -816,11 +851,7 @@ void wm_set_store_growing(WmStoreGrowing growing);
 #if WM_STACK_START
 int wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames);
 #else
-#define wm_stack_room(rt, slots, frames) WM_FAIL(CALL_STACK_EXHAUSTED)
-#endif
-#if WM_TRACKS_CALLERS
-/* Every runtime, newest first, linked through next. */
-WmRuntime* wm_runtimes(void);
+#define wm_stack_room(rt, slots, frames) WM_FAIL_IN(wm_runtime_engine(rt), CALL_STACK_EXHAUSTED)
 #endif
 
 /* ---- The numeric instructions (wm_exec.c) ------------------------------------------------------------------------ */
@@ -844,7 +875,7 @@ extern const uint8_t wm_numeric[128];
 /* Each handler's offset from the first, by kind; NULL when they span more than 16 bits can reach. */
 const uint16_t* wm_fast_handlers(void);
 /* side: the function's side table entries. */
-int wm_predecode(WmModule* module, WmCode* code, const WmSide* side, int keep);
+int wm_predecode(WmEngine* engine, WmModule* module, WmCode* code, const WmSide* side, int keep);
 void wm_module_predecode(WmModule* module);
 void wm_fast_predecode(WmModule* module);
 /* The module's functions run predecoded: their records come from the code cache. */
@@ -886,9 +917,9 @@ int wm_reg_stack_at(WmModule* module, WmCode* code, uint32_t cell, uint32_t* fp,
 /*
  * The register loop is there once a host lists it (wm_fast, decision 29):
  * the rest of the engine reaches it, its translation and the code cache
- * only through wm_fast_ops, so a host that does not list it carries none
- * of them and every module runs in place. NULL until then; a module runs
- * predecoded (WM_RUNS_FAST) only when it was set before its first instance.
+ * through the engine's fast table, so a host that does not list it carries
+ * none of them and every module runs in place. A module runs predecoded
+ * (WM_RUNS_FAST) only when its engine had the table before its first instance.
  */
 typedef struct WmFast
 {
@@ -902,13 +933,12 @@ typedef struct WmFast
     int (*position)(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset,
                          uint32_t* side);
     const uint16_t* (*handlers)(void);
-    void (*remove_module)(WmModule* module);
-    int (*drop_one)(void);
+    void (*remove_module)(WmEngine* engine, WmModule* module);
+    int (*drop_one)(WmEngine* engine);
 #if WM_HAS_MMU
     int (*page_fault)(WmRuntime* rt);
 #endif
 } WmFast;
-extern const WmFast* wm_fast_ops;
 #endif
 /* What a function's operand stack and locals hold at one of its instructions (wm_code_stack). */
 typedef struct WmCodeStack
@@ -927,8 +957,17 @@ typedef struct WmCodeStack
 int wm_code_stack(const WmModule* module, uint32_t index, uint32_t offset, WmCodeStack* out);
 /* One function's records dropped, by CLOCK, for an allocation the heap refused; 0 when none can go. */
 int wm_code_drop_one(void);
+#if WM_STORE_BYTES
+int wm_code_drop_one_in(WmEngine* engine);
+#else
+static inline int wm_code_drop_one_in(WmEngine* engine)
+{
+    (void)engine;
+    return wm_code_drop_one();
+}
+#endif
 #if WM_PREDECODE
-int wm_fast_drop_one(void);
+int wm_fast_drop_one(WmEngine* engine);
 #endif
 /*
  * The code area (decision 18, wm_code.c): records in chunks of the code
@@ -937,20 +976,220 @@ int wm_fast_drop_one(void);
  * (begin, grow: it may move, take its address back; end: cut to count,
  * its owner takes it, then settle).
  */
-WmCell* wm_area_alloc(WmCode* owner, uint32_t cells);
-void wm_area_free(WmCell* records);
-WmCell* wm_area_begin(uint32_t cells);
-WmCell* wm_area_grow(uint32_t cells);
-WmCell* wm_area_end(WmCode* owner, uint32_t count);
-void wm_area_cancel(void);
-void wm_area_settle(void);
-void* wm_code_malloc(size_t size);
-void* wm_code_realloc(void* ptr, size_t size);
-void wm_code_free(void* ptr);
+WmCell* wm_area_alloc(WmEngine* engine, WmCode* owner, uint32_t cells);
+void wm_area_free(WmEngine* engine, WmCell* records);
+WmCell* wm_area_begin(WmEngine* engine, uint32_t cells);
+WmCell* wm_area_grow(WmEngine* engine, uint32_t cells);
+WmCell* wm_area_end(WmEngine* engine, WmCode* owner, uint32_t count);
+void wm_area_cancel(WmEngine* engine);
+void wm_area_settle(WmEngine* engine);
+void* wm_code_allocate(WmEngine* engine, void* ptr, size_t size);
 void wm_code_add_module(WmModule* module);
-void wm_code_remove_module(WmModule* module);
+void wm_code_remove_module(WmEngine* engine, WmModule* module);
 /* Where the register loop stopped (a segment's SEG): its instruction's offset and side table entry, from the map. */
 int wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
+
+/* ---- State shared by the engine's files (wm_runtime.c) ----------------------------------------------------------- */
+
+typedef struct WmContextAllocator
+{
+    void* (*resize)(void* context, void* ptr, size_t size);
+    void* context;
+} WmContextAllocator;
+
+enum
+{
+    WM_ALLOCATOR_USED_C_HEAP = 1,
+    WM_ALLOCATOR_HAS_CONTEXT = 2
+};
+
+typedef struct WmAllocatorState
+{
+    union
+    {
+        /* NULL selects the C heap. */
+        WmAllocator resize;
+        const WmContextAllocator* port;
+    };
+    uint8_t flags;
+} WmAllocatorState;
+
+/* The engine used by the current host API. Optional caches and registries retain their own storage. */
+typedef struct WmPartRegistry
+{
+    struct WmAttached* attached;
+    const WmPart* failed;
+#if WM_STORE_BYTES
+    /* 0 until shutdown; then one plus the callbacks completed in the head record. */
+    size_t shutdown;
+#endif
+} WmPartRegistry;
+
+typedef struct WmImportRegistry
+{
+    struct WmTableNode* tables;
+    struct WmShared* shared;
+} WmImportRegistry;
+
+typedef struct WmCallProfile
+{
+    const WmProfile* port;
+    /* Installed with the first profile and kept for functions already counted. */
+    WmHostFunction call;
+} WmCallProfile;
+
+#if WM_PREDECODE
+typedef struct WmCodeCache
+{
+    WmModule* modules;
+    size_t bytes;
+    size_t limit;
+    /* The CLOCK hand: a function of one of the modules. */
+    WmModule* hand_module;
+    uint32_t hand;
+    WmAllocator allocator;
+} WmCodeCache;
+
+typedef struct WmCodeArea
+{
+    struct WmChunk* chunks;
+    size_t bytes;
+    /* The span being written: its chunk (NULL: none) and where its header is. */
+    struct WmChunk* build;
+    uint32_t build_at;
+} WmCodeArea;
+#endif
+
+#if WM_HAS_MMU
+typedef struct WmPagerState
+{
+    const WmPager* port;
+    /* Why the last frame could not come into RAM. */
+    int frame_error;
+    WmMemory* memories;
+    /* Frames in RAM, including host frames held across configuration calls. */
+    uint32_t resident;
+} WmPagerState;
+
+typedef struct WmRingEntry
+{
+    WmMemory* memory;
+    uint32_t index;
+} WmRingEntry;
+
+typedef struct WmPageRing
+{
+    WmRingEntry* entries;
+    uint32_t count, size, hand;
+} WmPageRing;
+
+typedef struct WmPoolOwner
+{
+    /* NULL: the frame is free. */
+    WmMemory* memory;
+    uint32_t index;
+} WmPoolOwner;
+
+typedef struct WmPagePool
+{
+    uint8_t* frames;
+    WmPoolOwner* owners;
+    uint32_t count, hint;
+} WmPagePool;
+#endif
+
+struct WmEngine
+{
+    WmAllocatorState allocator;
+    WmPartRegistry parts;
+    WmImportRegistry imports;
+    WmCallProfile profile;
+    const WmCodeImages* code_images;
+#if WM_HAS_MMU
+    WmTlb tlb;
+    const WmPaging* paging;
+#endif
+#if WM_PREDECODE
+    const WmFast* fast;
+    WmCodeCache code_cache;
+    WmCodeArea code_area;
+#endif
+#if WM_TRACKS_CALLERS
+    /* Every runtime, newest first, linked through next. */
+    WmRuntime* runtimes;
+#endif
+    uint32_t last_reason;
+#if WM_STORE_BYTES
+    struct WmWasiMade* wasi_functions;
+    /* Frees them, set by WASI once it made one: an engine freed takes them, with WASI linked only where used. */
+    void (*free_wasi)(WmEngine* engine);
+    uint32_t wasi_random;
+    WmStoreGrowing store_growing;
+    /* Its stores and modules alive (decision 67): while any is, wm_engine_free refuses. */
+    uint32_t stores;
+    uint32_t modules;
+#endif
+    int (*check_growth)(WmStore* store, uint8_t kind, size_t more);
+#if WM_HAS_MMU
+    /* Address space numbers in use, one bit each. */
+    uint32_t spaces[(WM_SPACES + 31u) / 32u];
+    WmPagerState pager;
+    WmPageRing page_ring;
+    WmPagePool page_pool;
+#endif
+};
+
+extern WmEngine wm_engine;
+
+static inline int wm_paging_add(void) { return wm_paging_add_in(&wm_engine); }
+
+static inline WmEngine* wm_engine_of_store(const WmStore* store)
+{
+#if WM_STORE_BYTES
+    if (store)
+        return store->engine;
+#else
+    (void)store;
+#endif
+    return &wm_engine;
+}
+
+/* The engine of a runtime: its store's. */
+static inline WmEngine* wm_runtime_engine(const WmRuntime* rt) { return wm_engine_of_store(rt->owned.store); }
+
+/* The engine of a module (decision 66): the one place a module's engine is found. */
+static inline WmEngine* wm_engine_of_module(const WmModule* module)
+{
+#if WM_STORE_BYTES
+    return module->engine;
+#else
+    (void)module;
+    return &wm_engine;
+#endif
+}
+
+/* Uncharged storage directly from the selected engine allocator. */
+void* wm_allocator_resize(WmAllocatorState* allocator, void* ptr, size_t size);
+/* Select before the first allocation. The port and its context outlive all allocations. */
+int wm_allocator_check_bind(WmEngine* engine);
+int wm_allocator_bind(WmEngine* engine, WmAllocator resize, const WmContextAllocator* port);
+WmFunc* wm_host_function_new_in(WmEngine* engine, const uint8_t* params, uint32_t param_count,
+                               const uint8_t* results, uint32_t result_count, WmHostFunction function, void* user);
+void wm_host_function_free_in(WmEngine* engine, WmFunc* func);
+int wm_host_function_counts_in(const WmEngine* engine, const WmFunc* func, uint32_t* calls, uint64_t* time);
+/* Use a non-default engine only with parts whose callbacks use that engine. */
+void wm_parts_detach_all_in(WmEngine* engine);
+#if WM_STORE_BYTES
+/* Resume shutdown of an owned engine, stopping at the first detach refusal. */
+int wm_parts_shutdown(WmEngine* engine);
+/* The shared host functions an engine made (wm_host_function_shared_in), freed (wm_host_import.c). */
+void wm_host_imports_free_shared(WmEngine* engine);
+#endif
+
+
+#if WM_HAS_MMU && WM_MEMORY_ALWAYS_PAGED
+extern const WmPaging wm_default_paging;
+#endif
 
 /* ---- Shared helpers ---------------------------------------------------------------------------------------------- */
 

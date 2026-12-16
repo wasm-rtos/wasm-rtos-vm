@@ -45,9 +45,9 @@ void wm_heap_stats(const WmHeap* heap, WmHeapStats* out);
 int wm_heap_check(const WmHeap* heap);
 
 /*
- * A heap made in memory (kind wm_heap), the engine's allocator and code
- * allocator; attached before the rest of its list, as allocators are. Fails when the memory is
- * too small.
+ * A heap made in memory (kind wm_heap), the engine's allocator and, on
+ * the default engine, the code allocator. Attached before the rest of its
+ * list. The arena is exclusive to this heap and must outlive its allocations.
  */
 typedef struct WmHeapPart
 {
@@ -56,7 +56,7 @@ typedef struct WmHeapPart
     size_t bytes;
 } WmHeapPart;
 extern const WmPartKind wm_heap;
-/* The heap the allocators below use: the one the part made. */
+/* The default engine's heap part, or NULL when it uses another allocator. */
 WmHeap* wm_heap_current(void);
 /* WmAllocator over that heap: wm_heap_allocator from the bottom, wm_heap_code_allocator from the top. */
 void* wm_heap_allocator(void* ptr, size_t size);

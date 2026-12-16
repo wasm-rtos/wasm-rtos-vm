@@ -59,6 +59,12 @@ struct WmHeap
     Block* boundary;
 };
 
+typedef struct WmAttachedHeap
+{
+    WmHeap heap;
+    WmContextAllocator allocator;
+} WmAttachedHeap;
+
 #define LIST(h, fl, sl) ((h)->lists[(fl) * SL_COUNT + (sl)])
 
 _Static_assert(FL_COUNT <= 32, "the first level's bitmap is 32 bits");
@@ -236,7 +242,7 @@ static Block* below_boundary(WmHeap* h, int fl, int sl)
     return NULL;
 }
 
-WmHeap* wm_heap_new(void* memory, size_t bytes)
+static WmHeap* heap_new(void* memory, size_t bytes, size_t header_bytes)
 {
     uintptr_t start = ((uintptr_t)memory + ALIGN - 1) & ~(uintptr_t)(ALIGN - 1);
     size_t lost = start - (uintptr_t)memory;
@@ -244,13 +250,13 @@ WmHeap* wm_heap_new(void* memory, size_t bytes)
     Block *b, *sentinel;
     size_t size, at_bitmap, at_lists, control;
     int fl_count;
-    if (!memory || bytes < lost + sizeof(WmHeap) + 256)
+    if (!memory || bytes < lost + header_bytes + 256)
         return NULL;
     bytes = (bytes - lost) & ~(size_t)(ALIGN - 1);
     /* As many first levels as a block of this heap's size needs: the control grows with the heap. */
     fl_count = fls_size(bytes) - FL_SHIFT + 2;
     fl_count = fl_count < 1 ? 1 : fl_count > FL_COUNT ? FL_COUNT : fl_count;
-    at_bitmap = (sizeof(WmHeap) + sizeof(uint32_t) - 1) & ~(sizeof(uint32_t) - 1);
+    at_bitmap = (header_bytes + sizeof(uint32_t) - 1) & ~(sizeof(uint32_t) - 1);
     at_lists = (at_bitmap + (size_t)fl_count * sizeof(uint32_t) + sizeof(Block*) - 1) & ~(sizeof(Block*) - 1);
     control = (at_lists + (size_t)fl_count * SL_COUNT * sizeof(Block*) + ALIGN - 1) & ~(size_t)(ALIGN - 1);
     if (bytes < control + 2 * sizeof(Block) + 64)
@@ -272,6 +278,8 @@ WmHeap* wm_heap_new(void* memory, size_t bytes)
     mark_free(h, b);
     return h;
 }
+
+WmHeap* wm_heap_new(void* memory, size_t bytes) { return heap_new(memory, bytes, sizeof(WmHeap)); }
 
 void* wm_heap_malloc(WmHeap* h, size_t size)
 {
@@ -487,45 +495,59 @@ int wm_heap_check(const WmHeap* h)
     return in_lists == walked && used == h->used && blocks == h->blocks;
 }
 
-static WmHeap* g_heap;
-
-/* Through the allocator's kind, which checks nothing was allocated before. */
-static int heap_attach(const WmPart* part)
+static void* heap_resize(void* context, void* ptr, size_t size)
 {
-    static const WmAllocatorPart bottom = {&wm_allocator, wm_heap_allocator};
-    const WmHeapPart* own = (const WmHeapPart*)part;
-    WmHeap* heap = wm_heap_new(own->memory, own->bytes);
-    int error;
+    WmHeap* heap = context;
+    if (!size)
+    {
+        wm_heap_free(heap, ptr);
+        return NULL;
+    }
+    return wm_heap_realloc(heap, ptr, size);
+}
 
-    if (!heap)
-        return WM_FAIL(HEAP_TOO_SMALL);
-    if ((error = wm_allocator.attach(&bottom.part)) != 0)
+static int heap_attach(WmEngine* engine, const WmPart* part)
+{
+    /* Check before initializing the arena: it may still contain live blocks. */
+    int error = wm_allocator_check_bind(engine);
+    if (error)
         return error;
-    g_heap = heap;
-    wm_set_code_allocator(wm_heap_code_allocator);
+
+    const WmHeapPart* own = (const WmHeapPart*)part;
+    WmAttachedHeap* attached = (WmAttachedHeap*)heap_new(own->memory, own->bytes, sizeof(WmAttachedHeap));
+    if (!attached)
+    {
+        engine->last_reason = WM_REASON_HEAP_TOO_SMALL;
+        return -WM_EINVAL;
+    }
+    attached->allocator = (WmContextAllocator){heap_resize, &attached->heap};
+    if ((error = wm_allocator_bind(engine, NULL, &attached->allocator)) != 0)
+        return error;
+    /* The code cache still belongs to the default engine. */
+    if (engine == &wm_engine)
+        wm_set_code_allocator(wm_heap_code_allocator);
     return 0;
 }
 
-const WmPartKind wm_heap = {"heap", heap_attach, NULL, 1};
+const WmPartKind wm_heap = {"heap", heap_attach, NULL, 1, 0};
 
-WmHeap* wm_heap_current(void) { return g_heap; }
+WmHeap* wm_heap_current(void)
+{
+    const WmAllocatorState* allocator = &wm_engine.allocator;
+    if ((allocator->flags & WM_ALLOCATOR_HAS_CONTEXT) && allocator->port->resize == heap_resize)
+        return allocator->port->context;
+    return NULL;
+}
 
 void* wm_heap_allocator(void* ptr, size_t size)
 {
-    if (!size)
-    {
-        wm_heap_free(g_heap, ptr);
-        return NULL;
-    }
-    return ptr ? wm_heap_realloc(g_heap, ptr, size) : wm_heap_malloc(g_heap, size);
+    return heap_resize(wm_heap_current(), ptr, size);
 }
 
 void* wm_heap_code_allocator(void* ptr, size_t size)
 {
-    if (!size)
-    {
-        wm_heap_free(g_heap, ptr);
-        return NULL;
-    }
-    return ptr ? wm_heap_realloc(g_heap, ptr, size) : wm_heap_malloc_high(g_heap, size);
+    WmHeap* heap = wm_heap_current();
+    if (size && !ptr)
+        return wm_heap_malloc_high(heap, size);
+    return heap_resize(heap, ptr, size);
 }

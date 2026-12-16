@@ -78,7 +78,7 @@ static int all_intact(void)
 static int make(int i, uint32_t cells)
 {
     g_cells[i] = cells;
-    if (!(g_owner[i].own = wm_area_alloc(&g_owner[i], cells)))
+    if (!(g_owner[i].own = wm_area_alloc(&wm_engine, &g_owner[i], cells)))
         return 0;
     fill(i);
     return 1;
@@ -86,7 +86,7 @@ static int make(int i, uint32_t cells)
 
 static void drop(int i)
 {
-    wm_area_free(g_owner[i].own);
+    wm_area_free(&wm_engine, g_owner[i].own);
     g_owner[i].own = NULL;
 }
 
@@ -95,7 +95,68 @@ static void drop_all(void)
     for (int i = 0; i < OWNERS; ++i)
         if (g_owner[i].own)
             drop(i);
-    wm_area_settle();
+    wm_area_settle(&wm_engine);
+}
+
+static void* refuse_code(void* ptr, size_t size)
+{
+    (void)ptr;
+    (void)size;
+    return NULL;
+}
+
+static unsigned other_allocations, other_resizes, other_frees;
+
+static void* other_code_alloc(void* ptr, size_t size)
+{
+    if (!size)
+    {
+        ++other_frees;
+        free(ptr);
+        return NULL;
+    }
+    if (ptr)
+        ++other_resizes;
+    else
+        ++other_allocations;
+    return realloc(ptr, size);
+}
+
+static void separate_areas(void)
+{
+    static const WmAllocatorPart allocator = {&wm_code_allocator, other_code_alloc};
+    WmEngine other = {0};
+    WmCode first = {0}, second = {0};
+    int attached = wm_part_attach_in(&other, &allocator.part);
+    check(!attached, "the other engine selects a separate allocator");
+    if (attached)
+        return;
+
+    WmCell* a = wm_area_begin(&wm_engine, 8);
+    WmCell* b = wm_area_begin(&other, WM_CODE_SLACK * 4u);
+    check(a && b, "each engine can have its own translation in progress");
+    if (a && b)
+    {
+        a[0].u32 = 12;
+        b[0].u32 = 34;
+        size_t default_bytes = wm_code_area_bytes();
+        second.own = wm_area_end(&other, &second, 1);
+        wm_area_settle(&other);
+        check(other_allocations == 1 && other_resizes == 1 && second.own && second.own[0].u32 == 34,
+              "the other area shrinks through its own allocator and keeps its records");
+        wm_area_free(&other, second.own);
+        check(other_frees == 1 && !other.code_area.bytes && wm_code_area_bytes() == default_bytes,
+              "freeing the other area returns its chunk while the default area stays intact");
+        first.own = wm_area_end(&wm_engine, &first, 1);
+        check(first.own && first.own[0].u32 == 12, "the default engine can still finish its own translation");
+        wm_area_free(&wm_engine, first.own);
+    }
+    else
+    {
+        wm_area_cancel(&other);
+        wm_area_cancel(&wm_engine);
+    }
+    wm_parts_detach_all_in(&other);
 }
 
 int main(void)
@@ -105,6 +166,24 @@ int main(void)
     size_t before;
     int ok;
     wm_set_code_allocator(code_alloc);
+
+    separate_areas();
+
+    /* Selecting a part on another engine cannot switch the live area's allocator. */
+    {
+        WmEngine other = {0};
+        static const WmAllocatorPart alternate = {&wm_code_allocator, refuse_code};
+        check(make(0, 6), "a span lives in the default code area");
+        check(!wm_part_attach_in(&other, &alternate.part) && other.code_cache.allocator == refuse_code &&
+                  wm_engine.code_cache.allocator == code_alloc,
+              "the allocator part only configures the engine that attaches it");
+        check(wm_part_attach(&alternate.part) == -WM_EUNSUPPORTED && wm_last_reason() == WM_REASON_ALLOCATOR_COMES_FIRST,
+              "the default code allocator cannot be replaced while chunks are live");
+        wm_set_code_allocator(code_alloc);
+        drop_all();
+        wm_parts_detach_all_in(&other);
+        check(!g_heap, "the original allocator releases the area's chunks");
+    }
 
     /* Holes: every other span freed; one larger than any hole and smaller than their sum. */
     ok = 1;
@@ -134,12 +213,12 @@ int main(void)
         drop(i);
     ok &= make(30, 37);
     {
-        WmCell* p = wm_area_begin(5);
-        ok &= p && (p = wm_area_grow(11)) != NULL;
+        WmCell* p = wm_area_begin(&wm_engine, 5);
+        ok &= p && (p = wm_area_grow(&wm_engine, 11)) != NULL;
         g_cells[31] = 9;
         for (uint32_t k = 0; p && k < 9; ++k)
             p[k].u32 = 31u << 16 | k;
-        ok &= (g_owner[31].own = wm_area_end(&g_owner[31], 9)) != NULL;
+        ok &= (g_owner[31].own = wm_area_end(&wm_engine, &g_owner[31], 9)) != NULL;
         ok &= make(32, 3);
     }
     {
@@ -179,7 +258,7 @@ int main(void)
     for (int i = 0; i < 8; ++i)
         ok &= make(i, 12);
     {
-        WmCell* p = wm_area_begin(4);
+        WmCell* p = wm_area_begin(&wm_engine, 4);
         uint32_t cells = 4;
         int kept = p != NULL;
         for (uint32_t k = 0; p && k < cells; ++k)
@@ -188,7 +267,7 @@ int main(void)
         while (p && cells < 400)
         {
             uint32_t grown = cells * 2;
-            if (!(p = wm_area_grow(grown)))
+            if (!(p = wm_area_grow(&wm_engine, grown)))
                 break;
             for (uint32_t k = 0; k < cells; ++k)
                 kept &= p[k].u32 == 0xB000u + k;
@@ -198,11 +277,11 @@ int main(void)
         }
         check(ok && p && kept, "a span written while it grows to 512 cells keeps what was written");
         g_cells[60] = 300;
-        g_owner[60].own = wm_area_end(&g_owner[60], 300);
+        g_owner[60].own = wm_area_end(&wm_engine, &g_owner[60], 300);
         check(g_owner[60].own != NULL && g_owner[60].own[299].u32 == 0xB000u + 299, "cut to its count, its owner takes it");
         for (uint32_t k = 0; g_owner[60].own && k < 300; ++k)
             g_owner[60].own[k].u32 = 60u << 16 | k;
-        wm_area_settle();
+        wm_area_settle(&wm_engine);
         check(all_intact(), "the others whole");
         check(wm_code_area_bytes() == g_heap, "the area's bytes are the heap's");
     }

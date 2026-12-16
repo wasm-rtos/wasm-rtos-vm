@@ -24,10 +24,21 @@
 
 int wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint32_t dst, uint32_t src, uint32_t count);
 
-#define T_OOB_MEMORY WM_FAIL(OUT_OF_BOUNDS_MEMORY_ACCESS)
-#define T_OOB_TABLE WM_FAIL(OUT_OF_BOUNDS_TABLE_ACCESS)
-#define T_DIVIDE WM_FAIL(INTEGER_DIVIDE_BY_ZERO)
-#define T_OVERFLOW WM_FAIL(INTEGER_OVERFLOW)
+/*
+ * A numeric helper's trap (op_i32, op_i64, op_float). The helpers know no
+ * runtime: with WM_STORE_BYTES the reason goes in *trap, below every code,
+ * and the loop's numeric branch alone fails with it in the runtime's engine
+ * (TRAP_NUMERIC); without it every object is the default engine's, and the
+ * helper fails there at once.
+ */
+#if WM_STORE_BYTES
+#define T_LATER 0x100
+#define T_REASON(name) (-T_LATER - (int)WM_REASON_##name)
+#else
+#define T_REASON(name) WM_FAIL(name)
+#endif
+#define T_DIVIDE T_REASON(INTEGER_DIVIDE_BY_ZERO)
+#define T_OVERFLOW T_REASON(INTEGER_OVERFLOW)
 
 /* Memory accesses 0x28-0x3E: log2 of the size, 4 sign-extends, 8 is a 64-bit value (i64 and f64 are odd). */
 static const uint8_t WM_ROM ACCESS[WM_OP_I64_STORE32 - WM_OP_I32_LOAD + 1] = {
@@ -231,13 +242,13 @@ static WM_NOINLINE uint32_t* paged_access(WmTlb* tlb, WmMemory* memory, uint8_t 
     ea = (uint64_t)*--sp + offset;
     if (ea > 0xFFFFFFFFu)
     {
-        *trap = T_OOB_MEMORY;
+        *trap = WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
         return NULL;
     }
     /* Filled on a miss and looked up again, once. */
     for (int filled = 0;; filled = 1)
         if ((host = tlb_host(tlb, (uint32_t)ea, size, memory->space, store)) || filled ||
-            wm_paging_ops->fault_in_ram(tlb, memory, *sp, offset, size, store))
+            wm_engine_of_store(memory->owned.store)->paging->fault_in_ram(tlb, memory, *sp, offset, size, store))
             break;
     if (store)
     {
@@ -505,7 +516,7 @@ static int to_integer(double x, uint8_t kind, int saturate, uint64_t* out)
     if (x != x)
     {
         if (!saturate)
-            return WM_FAIL(INVALID_CONVERSION_TO_INTEGER);
+            return T_REASON(INVALID_CONVERSION_TO_INTEGER);
         *out = 0;
         return 0;
     }
@@ -713,7 +724,7 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
             ++*pc;
             sp -= 3;
             if (wm_out_of_bounds(src, n, size) || wm_out_of_bounds(dst, n, mem_size))
-                return trapped(trap, T_OOB_MEMORY);
+                return trapped(trap, WM_FAIL_IN(wm_engine_of_store(inst->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS));
 #if WM_HAS_MMU
             if ((result = wm_memory_write(memory, dst, s->data + src, n)))
                 return trapped(trap, result);
@@ -731,7 +742,7 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
             *pc += sub == WM_FC_MEMORY_COPY ? 2 : 1;
             sp -= 3;
             if (wm_out_of_bounds(dst, n, mem_size) || (sub == WM_FC_MEMORY_COPY && wm_out_of_bounds(src, n, mem_size)))
-                return trapped(trap, T_OOB_MEMORY);
+                return trapped(trap, WM_FAIL_IN(wm_engine_of_store(inst->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS));
 #if WM_HAS_MMU
             if ((result = sub == WM_FC_MEMORY_COPY ? wm_memory_copy(memory, dst, src, n) : wm_memory_fill(memory, dst, (uint8_t)src, n)))
                 return trapped(trap, result);
@@ -755,7 +766,7 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
             uint32_t n = sp[-1], src = sp[-2], dst = sp[-3];
             sp -= 3;
             if (wm_out_of_bounds(src, n, src_table->size) || wm_out_of_bounds(dst, n, t->size))
-                return trapped(trap, T_OOB_TABLE);
+                return trapped(trap, WM_FAIL_IN(wm_engine_of_store(inst->owned.store), OUT_OF_BOUNDS_TABLE_ACCESS));
             memmove(t->elems + dst, src_table->elems + src, (size_t)n * sizeof(uintptr_t));
             break;
         }
@@ -774,7 +785,7 @@ static uint32_t* misc(WmInstance* inst, uint32_t sub, const uint8_t** pc, uint32
             value = get_ref(sp);
             a = *--sp;
             if (wm_out_of_bounds(a, b, t->size))
-                return trapped(trap, T_OOB_TABLE);
+                return trapped(trap, WM_FAIL_IN(wm_engine_of_store(inst->owned.store), OUT_OF_BOUNDS_TABLE_ACCESS));
             for (uint32_t k = 0; k < b; ++k)
                 t->elems[a + k] = value;
             break;
@@ -811,9 +822,15 @@ static WM_COLD int trapped_with(WmRuntime* rt, const WmCode* code, WmInstance* i
     rt->trap_code = code;
     rt->trap_inst = inst;
     rt->trap_depth = rt->depth;
-    return wm_fail_with(reason);
+    return wm_fail_with_in(wm_runtime_engine(rt), reason);
 }
 #define TRAP_WITH(reason) return trapped_with(rt, code, inst, (reason))
+/* A numeric helper's trap (T_REASON): its reason, or its failure as it is. */
+#if WM_STORE_BYTES
+#define TRAP_NUMERIC(trap) TRAP_WITH((uint16_t)(-T_LATER - (trap)))
+#else
+#define TRAP_NUMERIC(trap) TRAP(trap)
+#endif
 #define TRACE_CLEAR() (rt->trap_code = NULL)
 #define TRAP_AFTER_HOST(e)                                                                                     \
     do                                                                                                         \
@@ -848,7 +865,7 @@ static WM_COLD int trapped_with(WmRuntime* rt, const WmCode* code, WmInstance* i
     do                                                                                                         \
     {                                                                                                          \
         if (rt->depth > rt->max_frames || (END) > rt->stack_end)                                               \
-            TRAP(WM_FAIL(CALL_STACK_EXHAUSTED));                                       \
+            TRAP(WM_FAIL_IN(wm_runtime_engine(rt), CALL_STACK_EXHAUSTED));                                     \
     } while (0)
 #endif
 
@@ -862,18 +879,25 @@ static const char* const g_record_names[WM_R_COUNT] = {
 #define WM_REC(NAME, name) #name,
 #include "wm_defs.def"
 };
-static uint64_t g_profile_records[WM_R_COUNT];
-/* The previous record's kind first, WM_R_COUNT for none yet. */
-static uint64_t g_profile_pairs[WM_R_COUNT + 1u][WM_R_COUNT];
 #endif
-static uint64_t g_profile_ops[256];
-/* Opcodes run by the fast loop's shared numeric and access records. */
-static uint64_t g_profile_shared[256];
+
+typedef struct WmInstructionProfile
+{
+    uint64_t ops[256];
+    /* Opcodes run by the fast loop's shared numeric and access records. */
+    uint64_t shared[256];
+    int started;
 #if WM_PREDECODE
-/* Kinds by their handler's offset (wm_exec_fast.c.h). */
-static uint8_t g_profile_kinds[65536];
-static uint8_t g_profile_previous = WM_R_COUNT;
+    uint64_t records[WM_R_COUNT];
+    /* The previous record's kind first, WM_R_COUNT for none yet. */
+    uint64_t pairs[WM_R_COUNT + 1u][WM_R_COUNT];
+    /* Kinds by their handler's offset (wm_exec_fast.c.h). */
+    uint8_t kinds[65536];
+    uint8_t previous;
 #endif
+} WmInstructionProfile;
+
+static WmInstructionProfile instruction_profile;
 
 static void profile_write(void)
 {
@@ -887,42 +911,44 @@ static void profile_write(void)
         return;
 #if WM_PREDECODE
     for (uint32_t k = 0; k < WM_R_COUNT; ++k)
-        if (g_profile_records[k])
-            fprintf(f, "record %s %llu\n", g_record_names[k], (unsigned long long)g_profile_records[k]);
+        if (instruction_profile.records[k])
+            fprintf(f, "record %s %llu\n", g_record_names[k], (unsigned long long)instruction_profile.records[k]);
     for (uint32_t a = 0; a < WM_R_COUNT; ++a)
         for (uint32_t b = 0; b < WM_R_COUNT; ++b)
-            if (g_profile_pairs[a][b])
+            if (instruction_profile.pairs[a][b])
                 fprintf(f, "pair %s %s %llu\n", g_record_names[a], g_record_names[b],
-                        (unsigned long long)g_profile_pairs[a][b]);
+                        (unsigned long long)instruction_profile.pairs[a][b]);
 #endif
     for (uint32_t op = 0; op < 256; ++op)
-        if (g_profile_ops[op])
-            fprintf(f, "op 0x%02X %llu\n", (unsigned)op, (unsigned long long)g_profile_ops[op]);
+        if (instruction_profile.ops[op])
+            fprintf(f, "op 0x%02X %llu\n", (unsigned)op, (unsigned long long)instruction_profile.ops[op]);
     for (uint32_t op = 0; op < 256; ++op)
-        if (g_profile_shared[op])
-            fprintf(f, "shared 0x%02X %llu\n", (unsigned)op, (unsigned long long)g_profile_shared[op]);
+        if (instruction_profile.shared[op])
+            fprintf(f, "shared 0x%02X %llu\n", (unsigned)op, (unsigned long long)instruction_profile.shared[op]);
     fclose(f);
 }
 
 static void profile_start(void)
 {
-    static int started;
-    if (!started)
+    if (!instruction_profile.started)
     {
-        started = 1;
+        instruction_profile.started = 1;
+#if WM_PREDECODE
+        instruction_profile.previous = WM_R_COUNT;
+#endif
         atexit(profile_write);
     }
 }
 
-#define WM_PROFILE_OP(op) (++g_profile_ops[op])
-#define WM_PROFILE_SHARED(op) (++g_profile_shared[op])
+#define WM_PROFILE_OP(op) (++instruction_profile.ops[op])
+#define WM_PROFILE_SHARED(op) (++instruction_profile.shared[op])
 #define WM_PROFILE_RECORD(offset)                                                                              \
     do                                                                                                         \
     {                                                                                                          \
-        uint8_t kind_ = g_profile_kinds[offset];                                                               \
-        ++g_profile_records[kind_];                                                                            \
-        ++g_profile_pairs[g_profile_previous][kind_];                                                          \
-        g_profile_previous = kind_;                                                                            \
+        uint8_t kind_ = instruction_profile.kinds[offset];                                                   \
+        ++instruction_profile.records[kind_];                                                                \
+        ++instruction_profile.pairs[instruction_profile.previous][kind_];                                    \
+        instruction_profile.previous = kind_;                                                                \
     } while (0)
 #else
 #define WM_PROFILE_OP(op) ((void)0)
@@ -938,17 +964,17 @@ static void profile_start(void)
  * records found no room after the cache let go what it could. Any other
  * error ends the call.
  */
-static int code_or_alone(WmRuntime* rt, WmCode* code, WmInstance* inst)
+static int code_or_alone(const WmFast* fast, WmRuntime* rt, WmCode* code, WmInstance* inst)
 {
     WmTail* tail;
     int result;
     if (code->records || rt->makes_code)
     {
-        result = wm_fast_ops->load(inst->module, code);
+        result = fast->load(inst->module, code);
         if (result != -WM_ENOMEM)
             return result;
     }
-    if ((result = wm_fast_ops->side(inst->module, code, &tail)))
+    if ((result = fast->side(inst->module, code, &tail)))
         return result;
     return WM_STOP_CODE_ALONE;
 }
@@ -969,7 +995,7 @@ static int grow_for_call(WmRuntime* rt)
     size_t need = (size_t)(rt->saved.sp - rt->stack) + c->max_stack;
     int short_stack = rt->saved.sp + c->max_stack > rt->stack_end;
     if (need > rt->stack_limit || rt->depth > rt->frames_limit || (short_stack && rt->nesting > 1u))
-        return WM_FAIL(CALL_STACK_EXHAUSTED);
+        return WM_FAIL_IN(wm_runtime_engine(rt), CALL_STACK_EXHAUSTED);
     if ((short_stack || rt->depth > rt->max_frames) && wm_stack_room(rt, need, rt->depth))
         return WM_STOP_MEMORY;
     zero_slots(rt->saved.fp + c->param_slots, c->local_slots);

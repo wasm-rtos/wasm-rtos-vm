@@ -7,9 +7,14 @@
  * through the TLB; a miss runs the access again once its frame is in.
  */
 #if WM_PREDECODE
-static const uint16_t* g_fast_handlers;
-static uint16_t g_fast_offsets[WM_R_COUNT];
-static ptrdiff_t g_fast_shift;
+typedef struct WmFastDispatch
+{
+    const uint16_t* handlers;
+    uint16_t offsets[WM_R_COUNT];
+    ptrdiff_t shift;
+} WmFastDispatch;
+
+static WmFastDispatch fast_dispatch;
 
 #if WM_HAS_MMU
 /*
@@ -30,7 +35,8 @@ static int page_fault(WmRuntime* rt)
     uint8_t d = WM_ROM8(ACCESS + (op - WM_FIRST_ACCESS));
     uint8_t size = (uint8_t)(1u << (d & 3u));
     int store = op >= WM_OP_I32_STORE;
-    int result = wm_paging_ops->fault(rt->tlb, memory, rt->fault_address, rt->fault_offset, size, store);
+    const WmPaging* paging = wm_engine_of_store(memory->owned.store)->paging;
+    int result = paging->fault(rt->tlb, memory, rt->fault_address, rt->fault_offset, size, store);
     if (result == WM_STOP_EMULATE)
     {
         uint64_t ea = (uint64_t)rt->fault_address + rt->fault_offset;
@@ -38,7 +44,7 @@ static int page_fault(WmRuntime* rt)
         uint8_t bytes[4];
         uint32_t value = 0;
         if (ea > 0xFFFFFFFFu)
-            return T_OOB_MEMORY;
+            return WM_FAIL_IN(wm_runtime_engine(rt), OUT_OF_BOUNDS_MEMORY_ACCESS);
         if (store)
         {
             value = fp[c1 >> 16];
@@ -115,16 +121,16 @@ WM_HOT static int run_fast(WmRuntime* rt, WmCode* start_code, WmInstance* start_
         if (!lowest || highest - lowest > 0xFFFF)
             return 0;
         for (uint32_t k = 0; k < WM_R_COUNT; ++k)
-            g_fast_offsets[k] = (uint16_t)((const char*)labels[k] - lowest);
-        g_fast_shift = lowest - (const char*)&&r_unreachable;
-        g_fast_handlers = g_fast_offsets;
+            fast_dispatch.offsets[k] = (uint16_t)((const char*)labels[k] - lowest);
+        fast_dispatch.shift = lowest - (const char*)&&r_unreachable;
+        fast_dispatch.handlers = fast_dispatch.offsets;
 #if WM_PROFILE
         for (uint32_t k = 0; k < WM_R_COUNT; ++k)
-            g_profile_kinds[g_fast_offsets[k]] = (uint8_t)k;
+            instruction_profile.kinds[fast_dispatch.offsets[k]] = (uint8_t)k;
 #endif
         return 0;
     }
-    base = (char*)&&r_unreachable + g_fast_shift;
+    base = (char*)&&r_unreachable + fast_dispatch.shift;
     entry_depth = rt->depth;
     fuel_on = rt->fuel_on && rt->nesting == 1u;
     fuel = fuel_on ? rt->fuel : WM_NONE;
@@ -484,7 +490,7 @@ access:
             /* No heap for the frame: the record (r_access's two cells or r_access_far's three) runs again (decision 26). */
             if (trap == -WM_ENOMEM)
             {
-                ip = (ip[-2].u32 & 0xFFFFu) == g_fast_offsets[WM_R_ACCESS] && (ip[-2].u32 >> 16) == op ? ip - 2 : ip - 3;
+                ip = (ip[-2].u32 & 0xFFFFu) == fast_dispatch.offsets[WM_R_ACCESS] && (ip[-2].u32 >> 16) == op ? ip - 2 : ip - 3;
                 stop = WM_STOP_MEMORY;
                 goto suspend;
             }
@@ -557,7 +563,7 @@ r_numeric:
 #endif
     }
     if (!sp)
-        TRAP(trap);
+        TRAP_NUMERIC(trap);
     NEXT();
 }
 r_sat:
@@ -567,7 +573,7 @@ r_sat:
     uint8_t d = (uint8_t)(((sub & 2u) ? WM_NUM_F64 : WM_NUM_F32) | (sub >= 4u ? WM_NUM_WIDE : 0));
     sp = fp + (ip++)->u32;
     if (!op_float((uint8_t)(0xE0u + sub), d, sp, &trap))
-        TRAP(trap);
+        TRAP_NUMERIC(trap);
     NEXT();
 }
 #else
@@ -646,6 +652,8 @@ call:
         callee_code = callee->code;
         if (callee->instance == inst)
             goto call_code;
+        if (wm_engine_of_store(callee->instance->owned.store) != wm_engine_of_store(inst->owned.store))
+            TRAP_WITH(WM_REASON_CALL_ENGINE_MISMATCH);
         /* Into another instance: its memory may change too (wm_memory_clean), and the loop loads its own. */
         PUSH_FRAME();
         WM_MEMORY_CHANGES(callee->instance->memory);
@@ -735,9 +743,9 @@ suspend:
 
 const uint16_t* wm_fast_handlers(void)
 {
-    if (!g_fast_handlers)
+    if (!fast_dispatch.handlers)
         run_fast(NULL, NULL, NULL, 0);
-    return g_fast_handlers;
+    return fast_dispatch.handlers;
 }
 
 /* Only wm_fast_add, which the part wm_fast attaches through, names these: a host that does not list it links none (decision 29). */
@@ -748,13 +756,18 @@ static const WmFast g_fast = {wm_fast_predecode, run_fast,         wm_code_load,
                               page_fault,
 #endif
 };
-const WmFast* wm_fast_ops;
 
-int wm_fast_add(void)
+int wm_fast_add_in(WmEngine* engine)
 {
-    wm_fast_ops = &g_fast;
+    engine->fast = &g_fast;
     return 0;
 }
 #else
-int wm_fast_add(void) { return WM_FAIL(NO_PREDECODING); }
+int wm_fast_add_in(WmEngine* engine)
+{
+    engine->last_reason = WM_REASON_NO_PREDECODING;
+    return -WM_EUNSUPPORTED;
+}
 #endif
+
+int wm_fast_add(void) { return wm_fast_add_in(&wm_engine); }

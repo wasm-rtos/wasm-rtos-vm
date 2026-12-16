@@ -34,13 +34,28 @@ typedef struct Reader
     const uint8_t* p;
     const uint8_t* end;
     int error;
+#if WM_STORE_BYTES
+    /* The engine of the module read, which keeps the reason of a failure. */
+    WmEngine* engine;
+#endif
 } Reader;
+
+/* A reader's engine: set wherever a reader is made; only WM_STORE_BYTES has one other than the default. */
+#if WM_STORE_BYTES
+#define READER(p, end, e) {(p), (end), 0, (e)}
+#define READER_ENGINE(r) ((r)->engine)
+#define READER_IN(r, e) ((r)->engine = (e))
+#else
+#define READER(p, end, e) {(p), (end), 0}
+#define READER_ENGINE(r) (&wm_engine)
+#define READER_IN(r, e) ((void)(e))
+#endif
 
 /* The first failure of a read: its reason kept (wm_fail_with) only then, so code and reason agree. */
 static void fail(Reader* r, uint32_t reason)
 {
     if (!r->error && reason)
-        r->error = wm_fail_with(reason);
+        r->error = wm_fail_with_in(READER_ENGINE(r), reason);
 }
 
 /* The first failure of a read, made elsewhere already (a part read on its own, a build's limit). */
@@ -279,8 +294,49 @@ static void read_limits(Reader* r, WmLimits* limits, uint32_t bound, uint32_t to
         REJECT(r, WM_REASON_SIZE_MINIMUM_ABOVE_MAXIMUM);
 }
 
+/* Loader state beyond the module itself. */
+typedef struct Loader
+{
+    WmModule* m;
+    /* The store charged during loading, NULL when uncharged. */
+    WmStore* store;
+    /* Functions that ref.func may name: those in exports, elements and globals. */
+    uint8_t* declared;
+    uint32_t declared_count;
+    uint32_t defined_funcs;
+    uint8_t has_data_count;
+    uint32_t data_count;
+    /* Validating a function again (wm_code_side, wm_code_stack): the module is known valid. */
+    uint8_t again;
+    WmCode scratch;
+} Loader;
+
+/*
+ * What loading allocates: charged to the store; for a module shared in its
+ * engine (no store) or revalidated, the module's engine's, uncharged.
+ */
+#if WM_STORE_BYTES
+#define LOADER_MALLOC(l, size)                                                                                 \
+    ((l)->store ? wm_store_malloc((l)->store, (size)) : wm_engine_malloc(wm_engine_of_module((l)->m), (size)))
+#define LOADER_CALLOC(l, count, size)                                                                          \
+    ((l)->store ? wm_store_calloc((l)->store, (count), (size))                                                 \
+                : wm_engine_calloc(wm_engine_of_module((l)->m), (count), (size)))
+#else
+#define LOADER_MALLOC(l, size) wm_store_malloc((l)->store, (size))
+#define LOADER_CALLOC(l, count, size) wm_store_calloc((l)->store, (count), (size))
+#endif
+
+static inline void* loader_resize(Loader* l, void* ptr, size_t size)
+{
+#if WM_STORE_BYTES
+    if (l->again || !l->store)
+        return wm_engine_realloc(wm_engine_of_module(l->m), ptr, size);
+#endif
+    return wm_store_realloc(l->store, ptr, size);
+}
+
 /* A new zeroed element at the end of *array, or NULL with the error set. */
-static void* append(Reader* r, void* array, uint32_t* count, size_t size)
+static void* append(Reader* r, Loader* l, void* array, uint32_t* count, size_t size)
 {
     void** at = (void**)array;
     uint32_t n = *count;
@@ -290,7 +346,7 @@ static void* append(Reader* r, void* array, uint32_t* count, size_t size)
     /* Room for 4, then twice as much each time it is full: few moves, few holes in a small heap. */
     if (n == 0 || (n >= 4u && (n & (n - 1u)) == 0))
     {
-        grown = (uint8_t*)wm_realloc(*at, (size_t)(n ? n * 2u : 4u) * size);
+        grown = (uint8_t*)loader_resize(l, *at, (size_t)(n ? n * 2u : 4u) * size);
         if (!grown)
         {
             fail(r, WM_REASON_OUT_OF_MEMORY);
@@ -303,20 +359,6 @@ static void* append(Reader* r, void* array, uint32_t* count, size_t size)
     return grown;
 }
 
-/* Loader state beyond the module itself. */
-typedef struct Loader
-{
-    WmModule* m;
-    /* Functions that ref.func may name: those in exports, elements and globals. */
-    uint8_t* declared;
-    uint32_t declared_count;
-    uint32_t defined_funcs;
-    uint8_t has_data_count;
-    uint32_t data_count;
-    /* Validating a function again (wm_code_side, wm_code_stack): the module is known valid. */
-    uint8_t again;
-    WmCode scratch;
-} Loader;
 
 static void declare(Loader* l, Reader* r, uint32_t func)
 {
@@ -325,7 +367,7 @@ static void declare(Loader* l, Reader* r, uint32_t func)
     if (!l->declared)
     {
         l->declared_count = l->m->func_count;
-        l->declared = (uint8_t*)wm_calloc(l->declared_count / 8u + 1u, 1);
+        l->declared = (uint8_t*)LOADER_CALLOC(l, l->declared_count / 8u + 1u, 1);
         if (!l->declared)
         {
             fail(r, WM_REASON_OUT_OF_MEMORY);
@@ -495,7 +537,7 @@ static void push(Validator* v, uint8_t type)
     if (v->val_count == v->val_capacity)
     {
         uint32_t capacity = v->val_capacity ? v->val_capacity * 2u : 8u;
-        uint8_t* grown = (uint8_t*)wm_realloc(v->vals, capacity);
+        uint8_t* grown = (uint8_t*)loader_resize(v->l, v->vals, capacity);
         if (!grown)
         {
             fail(v->r, WM_REASON_OUT_OF_MEMORY);
@@ -568,7 +610,7 @@ static Control* push_control(Validator* v, uint8_t kind, const uint8_t* params, 
     {
         /* Four blocks more at a time: nesting is shallow, and a doubled stack would sit unused through the load. */
         uint32_t capacity = v->ctl_capacity + 4u;
-        Control* grown = (Control*)wm_realloc(v->ctls, capacity * sizeof(Control));
+        Control* grown = (Control*)loader_resize(v->l, v->ctls, capacity * sizeof(Control));
         if (!grown)
         {
             fail(v->r, WM_REASON_OUT_OF_MEMORY);
@@ -603,7 +645,7 @@ static uint32_t new_side(Validator* v, uint32_t keep)
     if (v->m->side_count >= WM_SIDE_MAX - 1u || keep >= WM_SIDE_MAX)
         fail(v->r, WM_REASON_PROGRAM_TOO_BIG);
     if (!WM_PREDECODE || !v->side_room)
-        e = (WmSide*)append(v->r, &v->m->side, &v->m->side_count, sizeof(WmSide));
+        e = (WmSide*)append(v->r, v->l, &v->m->side, &v->m->side_count, sizeof(WmSide));
     else if (v->m->side_count < v->side_room)
         e = (WmSide*)memset(&v->m->side[v->m->side_count++], 0, sizeof(WmSide));
     else
@@ -852,7 +894,7 @@ typedef struct StackCall
 
 static void note_call(Validator* v, uint32_t func, uint32_t type)
 {
-    StackCall* c = (StackCall*)append(v->r, &v->calls, &v->call_count, sizeof(StackCall));
+    StackCall* c = (StackCall*)append(v->r, v->l, &v->calls, &v->call_count, sizeof(StackCall));
     if (c)
         c->func = func, c->type = type, c->height = v->slots;
 }
@@ -1216,6 +1258,7 @@ static void read_code(Loader* l, Reader* r, uint32_t index, Validator* v)
     body.p = skip(r, size);
     body.end = r->p;
     body.error = r->error;
+    READER_IN(&body, READER_ENGINE(r));
 
     /* Count the locals first, then fill their types. */
     groups = read_u32(&body);
@@ -1234,12 +1277,13 @@ static void read_code(Loader* l, Reader* r, uint32_t index, Validator* v)
         fail_as(r, scan.error);
         return;
     }
-    v->locals = (uint8_t*)wm_realloc(v->locals, total + 1u);
-    if (!v->locals)
+    uint8_t* locals = (uint8_t*)loader_resize(l, v->locals, total + 1u);
+    if (!locals)
     {
         fail(r, WM_REASON_OUT_OF_MEMORY);
         return;
     }
+    v->locals = locals;
     v->local_count = total;
     for (uint32_t i = 0; i < type->param_count; ++i)
         v->locals[i] = WM_RD8(type->params + i);
@@ -1269,7 +1313,7 @@ static void read_code(Loader* l, Reader* r, uint32_t index, Validator* v)
     if (!identity)
     {
         uint32_t offset = 0;
-        code->local_offsets = (uint32_t*)wm_malloc(((size_t)total + 1u) * sizeof(uint32_t));
+        code->local_offsets = (uint32_t*)LOADER_MALLOC(l, ((size_t)total + 1u) * sizeof(uint32_t));
         if (!code->local_offsets)
         {
             fail(r, WM_REASON_OUT_OF_MEMORY);
@@ -1302,7 +1346,7 @@ static void read_types(Loader* l, Reader* r)
         WmType* t;
         if (read_u8(r) != 0x60u)
             REJECT(r, WM_REASON_INTEGER_TOO_LONG);
-        t = (WmType*)append(r, &m->types, &m->type_count, sizeof(WmType));
+        t = (WmType*)append(r, l, &m->types, &m->type_count, sizeof(WmType));
         if (!t)
             return;
         for (uint8_t results = 0; results < 2u; ++results)
@@ -1363,12 +1407,13 @@ static void add_memory(WmModule* m, Reader* r)
     read_limits(r, &m->memory, 65536u, E_MEMORY_SIZE);
 }
 
-static void add_function(WmModule* m, Reader* r, uint32_t type)
+static void add_function(Loader* l, Reader* r, uint32_t type)
 {
+    WmModule* m = l->m;
     uint32_t* slot;
     if (type >= m->type_count)
         fail(r, E_UNKNOWN_TYPE);
-    slot = (uint32_t*)append(r, &m->func_types, &m->func_count, sizeof(uint32_t));
+    slot = (uint32_t*)append(r, l, &m->func_types, &m->func_count, sizeof(uint32_t));
     if (slot)
         *slot = type;
 }
@@ -1379,7 +1424,7 @@ static void read_imports(Loader* l, Reader* r)
     uint32_t count = read_u32(r);
     for (uint32_t i = 0; i < count && !r->error; ++i)
     {
-        WmImport* imp = (WmImport*)append(r, &m->imports, &m->import_count, sizeof(WmImport));
+        WmImport* imp = (WmImport*)append(r, l, &m->imports, &m->import_count, sizeof(WmImport));
         if (!imp)
             return;
         imp->module = read_name(r, &imp->module_length);
@@ -1389,14 +1434,14 @@ static void read_imports(Loader* l, Reader* r)
         {
             case WM_EXTERN_FUNC:
                 imp->index = m->func_count;
-                add_function(m, r, read_u32(r));
+                add_function(l, r, read_u32(r));
                 ++m->func_imports;
                 break;
             case WM_EXTERN_TABLE:
             {
                 WmTableType* t;
                 imp->index = m->table_count;
-                t = (WmTableType*)append(r, &m->tables, &m->table_count, sizeof(WmTableType));
+                t = (WmTableType*)append(r, l, &m->tables, &m->table_count, sizeof(WmTableType));
                 if (t)
                     read_table_type(r, t);
                 ++m->table_imports;
@@ -1411,7 +1456,7 @@ static void read_imports(Loader* l, Reader* r)
             {
                 WmGlobalType* g;
                 imp->index = m->global_count;
-                g = (WmGlobalType*)append(r, &m->globals, &m->global_count, sizeof(WmGlobalType));
+                g = (WmGlobalType*)append(r, l, &m->globals, &m->global_count, sizeof(WmGlobalType));
                 if (g)
                     read_global_type(r, g);
                 ++m->global_imports;
@@ -1426,7 +1471,7 @@ static void read_functions(Loader* l, Reader* r)
 {
     uint32_t count = read_u32(r);
     for (uint32_t i = 0; i < count && !r->error; ++i)
-        add_function(l->m, r, read_u32(r));
+        add_function(l, r, read_u32(r));
     l->defined_funcs = count;
 }
 
@@ -1436,7 +1481,7 @@ static void read_tables(Loader* l, Reader* r)
     uint32_t count = read_u32(r);
     for (uint32_t i = 0; i < count && !r->error; ++i)
     {
-        WmTableType* t = (WmTableType*)append(r, &m->tables, &m->table_count, sizeof(WmTableType));
+        WmTableType* t = (WmTableType*)append(r, l, &m->tables, &m->table_count, sizeof(WmTableType));
         if (t)
             read_table_type(r, t);
     }
@@ -1455,7 +1500,7 @@ static void read_globals(Loader* l, Reader* r)
     uint32_t count = read_u32(r);
     for (uint32_t i = 0; i < count && !r->error; ++i)
     {
-        WmGlobalType* g = (WmGlobalType*)append(r, &m->globals, &m->global_count, sizeof(WmGlobalType));
+        WmGlobalType* g = (WmGlobalType*)append(r, l, &m->globals, &m->global_count, sizeof(WmGlobalType));
         if (!g)
             return;
         read_global_type(r, g);
@@ -1469,7 +1514,7 @@ static void read_exports(Loader* l, Reader* r)
     uint32_t count = read_u32(r);
     for (uint32_t i = 0; i < count && !r->error; ++i)
     {
-        WmExport* e = (WmExport*)append(r, &m->exports, &m->export_count, sizeof(WmExport));
+        WmExport* e = (WmExport*)append(r, l, &m->exports, &m->export_count, sizeof(WmExport));
         uint32_t limit;
         if (!e)
             return;
@@ -1517,7 +1562,7 @@ static void read_elems(Loader* l, Reader* r)
     uint32_t count = read_u32(r);
     for (uint32_t i = 0; i < count && !r->error; ++i)
     {
-        WmElemSegment* s = (WmElemSegment*)append(r, &m->elems, &m->elem_count, sizeof(WmElemSegment));
+        WmElemSegment* s = (WmElemSegment*)append(r, l, &m->elems, &m->elem_count, sizeof(WmElemSegment));
         uint32_t flags;
         if (!s)
             return;
@@ -1574,7 +1619,7 @@ static void read_codes(Loader* l, Reader* r)
         fail(r, WM_REASON_FUNCTION_AND_CODE_LENGTHS);
         return;
     }
-    m->codes = (WmCode*)wm_calloc(count + 1u, sizeof(WmCode));
+    m->codes = (WmCode*)LOADER_CALLOC(l, count + 1u, sizeof(WmCode));
     if (!m->codes)
     {
         fail(r, WM_REASON_OUT_OF_MEMORY);
@@ -1599,7 +1644,7 @@ static void read_datas(Loader* l, Reader* r)
         REJECT(r, WM_REASON_DATA_COUNT_AND_DATA_LENGTHS);
     for (uint32_t i = 0; i < count && !r->error; ++i)
     {
-        WmDataSegment* s = (WmDataSegment*)append(r, &m->datas, &m->data_count, sizeof(WmDataSegment));
+        WmDataSegment* s = (WmDataSegment*)append(r, l, &m->datas, &m->data_count, sizeof(WmDataSegment));
         uint32_t flags;
         if (!s)
             return;
@@ -1644,15 +1689,16 @@ static const SectionReader SECTIONS[] = {read_custom,  read_types,   read_import
 static int load(Loader* l)
 {
     WmModule* m = l->m;
-    Reader r = {m->bytes, m->bytes + m->size, 0};
+    WmEngine* engine = wm_engine_of_module(m);
+    Reader r = READER(m->bytes, m->bytes + m->size, engine);
     uint8_t last = 0;
     uint8_t has_codes = 0;
     static const uint8_t header[8] = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
 
     if (m->size < 4u || !wm_bytes_equal(m->bytes, 4u, header, 4u))
-        return WM_FAIL(MAGIC_HEADER);
+        return WM_FAIL_IN(engine, MAGIC_HEADER);
     if (m->size < 8u || !wm_bytes_equal(m->bytes + 4, 4u, header + 4, 4u))
-        return WM_FAIL(UNKNOWN_BINARY_VERSION);
+        return WM_FAIL_IN(engine, UNKNOWN_BINARY_VERSION);
     r.p += 8;
     while (r.p < r.end && !r.error)
     {
@@ -1662,18 +1708,19 @@ static int load(Loader* l)
         if (r.error)
             break;
         if ((uint32_t)(r.end - r.p) < size)
-            return WM_FAIL(LENGTH_OUT_OF_BOUNDS);
+            return WM_FAIL_IN(engine, LENGTH_OUT_OF_BOUNDS);
         section.p = r.p;
         section.end = r.p + size;
         section.error = 0;
+        READER_IN(&section, engine);
         r.p += size;
         if (id >= sizeof(SECTION_ORDER))
-            return WM_FAIL(SECTION_ID);
+            return WM_FAIL_IN(engine, SECTION_ID);
         if (id != 0)
         {
             uint8_t order = WM_ROM8(SECTION_ORDER + id);
             if (order <= last)
-                return WM_FAIL(UNEXPECTED_CONTENT);
+                return WM_FAIL_IN(engine, UNEXPECTED_CONTENT);
             last = order;
         }
         has_codes |= id == 10u;
@@ -1701,17 +1748,28 @@ static void trim(void* array, uint32_t count, size_t size)
         *at = fit;
 }
 
-static int load_module(WmModule** out, const uint8_t* bytes, uint32_t size)
+static void free_module(WmModule* m);
+
+/* A module of store, or with store NULL one shared in engine (store's engine when it has one). */
+static int load_module(WmModule** out, WmEngine* engine, WmStore* store, const uint8_t* bytes, uint32_t size)
 {
-    Loader l;
     int result;
     *out = NULL;
-    memset(&l, 0, sizeof(l));
-    l.m = (WmModule*)wm_calloc(1, sizeof(WmModule));
-    if (!l.m)
-        return E_MEMORY;
     if (size >= WM_SIDE_MAX)
-        return WM_FAIL(PROGRAM_TOO_BIG);
+        return WM_FAIL_IN(engine, PROGRAM_TOO_BIG);
+    Loader l = {.store = store};
+#if WM_STORE_BYTES
+    l.m = (WmModule*)(store ? wm_store_calloc(store, 1, sizeof(WmModule)) : wm_engine_calloc(engine, 1, sizeof(WmModule)));
+    if (l.m)
+    {
+        l.m->engine = engine;
+        ++engine->modules;
+    }
+#else
+    l.m = (WmModule*)wm_store_calloc(store, 1, sizeof(WmModule));
+#endif
+    if (!l.m)
+        return E_MEMORY_IN(engine);
     l.m->bytes = bytes;
     l.m->size = size;
     l.m->start = WM_NONE;
@@ -1719,7 +1777,7 @@ static int load_module(WmModule** out, const uint8_t* bytes, uint32_t size)
     wm_free(l.declared);
     if (result)
     {
-        wm_module_free(l.m);
+        free_module(l.m);
         return result;
     }
     trim(&l.m->types, l.m->type_count, sizeof(WmType));
@@ -1735,32 +1793,41 @@ static int load_module(WmModule** out, const uint8_t* bytes, uint32_t size)
     return 0;
 }
 
-/* Told of each module loaded and freed (decision 31). */
-static const WmCodeImages* g_images;
-
-void wm_set_code_images(const WmCodeImages* images) { g_images = images; }
-
 /* Memory of programs before code (decision 3): with no room for a module, predecoded code goes first. */
-int wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size)
+static int load_in(WmModule** out, WmEngine* engine, WmStore* store, const uint8_t* bytes, uint32_t size)
 {
     int result;
-#if WM_STORE_BYTES
-    /* Everything allocated while it loads is the module's or freed before it returns: charged to its store. */
-    WmStore* charged = wm_charge;
-    wm_charge = store;
-#endif
-    while ((result = load_module(out, bytes, size)) && result == -WM_ENOMEM && wm_code_drop_one())
+    while ((result = load_module(out, engine, store, bytes, size)) && result == -WM_ENOMEM &&
+           wm_code_drop_one_in(engine))
         ;
-#if WM_STORE_BYTES
-    wm_charge = charged;
-#endif
     if (!result)
     {
         wm_store_link(store, WM_LIST(modules), &(*out)->owned);
-        if (g_images)
-            g_images->loaded(g_images->context, *out, bytes, size);
+        const WmCodeImages* images = engine->code_images;
+        if (images)
+            images->loaded(images->context, *out, bytes, size);
     }
     return result;
+}
+
+int wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size)
+{
+    return load_in(out, wm_engine_of_store(store), store, bytes, size);
+}
+
+WmEngine* wm_module_engine(const WmModule* module) { return wm_engine_of_module(module); }
+
+/* Without WM_STORE_BYTES only the default engine: its shared modules, as wm_module_load without a store. */
+int wm_module_load_in(WmEngine* engine, WmModule** out, const uint8_t* bytes, uint32_t size)
+{
+    if (WM_STORE_BYTES)
+        return load_in(out, engine, NULL, bytes, size);
+    if (engine != &wm_engine)
+    {
+        *out = NULL;
+        return wm_fail_in(engine, WM_EUNSUPPORTED, WM_REASON_ENGINE_NEEDS_STORE_BYTES);
+    }
+    return wm_module_load(out, NULL, bytes, size);
 }
 
 void wm_module_on_unused(WmModule* m, void (*unused)(void* context, WmModule* module), void* context)
@@ -1781,12 +1848,23 @@ void wm_module_free(WmModule* m)
 {
     if (!m)
         return;
-    if (g_images)
-        g_images->freed(g_images->context, m);
+    WmEngine* engine = wm_engine_of_module(m);
+    const WmCodeImages* images = engine->code_images;
+    if (images)
+        images->freed(images->context, m);
     wm_store_unlink(&m->owned, WM_LIST(modules));
 #if WM_PREDECODE
     if (WM_RUNS_FAST(m))
-        wm_fast_ops->remove_module(m);
+        engine->fast->remove_module(engine, m);
+#endif
+    free_module(m);
+}
+
+/* Release the parser's allocations, including for a module that never finished loading. */
+static void free_module(WmModule* m)
+{
+#if WM_STORE_BYTES
+    --m->engine->modules;
 #endif
     if (m->codes)
         for (uint32_t i = 0; i < m->func_count - m->func_imports; ++i)
@@ -1808,11 +1886,10 @@ int wm_module_predecoded(const WmModule* m)
 {
 #if WM_PREDECODE
     if (!m->predecode_tried)
-        return WM_FAIL(NOT_PREDECODED_BEFORE_INSTANCE);
+        return WM_FAIL_IN(wm_engine_of_module(m), NOT_PREDECODED_BEFORE_INSTANCE);
     return m->predecode_result;
 #else
-    (void)m;
-    return WM_FAIL(NO_PREDECODING);
+    return WM_FAIL_IN(wm_engine_of_module(m), NO_PREDECODING);
 #endif
 }
 
@@ -1857,8 +1934,8 @@ static int validate_again(const WmModule* m, uint32_t index, const uint8_t* stop
     memset(v, 0, sizeof(*v));
     shadow->side = NULL;
     shadow->side_count = 0;
-    if (entries && !(shadow->side = (WmSide*)wm_malloc((size_t)entries * sizeof(WmSide))))
-        return WM_FAIL(OUT_OF_MEMORY);
+    if (entries && !(shadow->side = (WmSide*)wm_engine_malloc(wm_engine_of_module(m), (size_t)entries * sizeof(WmSide))))
+        return WM_FAIL_IN(wm_engine_of_module(m), OUT_OF_MEMORY);
     v->side_room = entries;
     l.m = shadow;
     l.again = 1;
@@ -1875,6 +1952,7 @@ static int validate_again(const WmModule* m, uint32_t index, const uint8_t* stop
     r.p = m->code_entries;
     r.end = m->bytes + m->size;
     r.error = 0;
+    READER_IN(&r, wm_engine_of_module(m));
     for (uint32_t i = 0; i < index && !r.error; ++i)
         skip(&r, read_u32(&r));
     read_code(&l, &r, index, v);
@@ -1934,12 +2012,12 @@ int wm_code_stack(const WmModule* m, uint32_t index, uint32_t offset, WmCodeStac
     int result;
     memset(out, 0, sizeof(*out));
     if (index >= m->func_count - m->func_imports || offset >= m->size)
-        return WM_FAIL(SNAPSHOT_MISMATCH);
+        return WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
     result = validate_again(m, index, m->bytes + offset, NULL, &shadow, &v);
     wm_free(shadow.side);
     wm_free(v.ctls);
     if (!result && !v.stopped)
-        result = WM_FAIL(SNAPSHOT_MISMATCH);
+        result = WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
     if (result)
     {
         wm_free(v.vals);
@@ -2074,7 +2152,7 @@ uint32_t wm_module_tables(const WmModule* m, uint32_t index, WmExternType* out)
 uint32_t wm_module_custom_sections(const WmModule* m, const char* name, uint32_t name_length, uint32_t index,
                                    const uint8_t** bytes, uint32_t* size)
 {
-    Reader r = {m->bytes + 8, m->bytes + m->size, 0};
+    Reader r = READER(m->bytes + 8, m->bytes + m->size, wm_engine_of_module(m));
     uint32_t count = 0;
     while (r.p < r.end && !r.error)
     {
@@ -2086,6 +2164,7 @@ uint32_t wm_module_custom_sections(const WmModule* m, const char* name, uint32_t
         section.p = skip(&r, length);
         section.end = r.p;
         section.error = 0;
+        READER_IN(&section, READER_ENGINE(&r));
         if (r.error || id != 0u)
             continue;
         own = read_name(&section, &length);
@@ -2105,17 +2184,18 @@ const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
 {
     const uint8_t* names;
     uint32_t size;
-    Reader r = {NULL, NULL, 0};
+    Reader r = READER(NULL, NULL, NULL);
     if (!m || !wm_module_custom_sections(m, "name", 4u, 0, &names, &size))
         return NULL;
     r.p = names;
     r.end = names + size;
+    READER_IN(&r, wm_engine_of_module(m));
     while (r.p < r.end)
     {
         uint8_t id = read_u8(&r);
         uint32_t size = read_u32(&r);
         /* The subsection on its own, so nothing is read past it. */
-        Reader sub = {r.p, NULL, 0};
+        Reader sub = READER(r.p, NULL, READER_ENGINE(&r));
         sub.end = skip(&r, size) + size;
         if (r.error)
             return NULL;
@@ -2174,11 +2254,11 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
             wm_bytes_equal(m->exports[i].name, m->exports[i].name_length, (const uint8_t*)name, length))
             root = m->exports[i].index;
     if (root == WM_NONE)
-        return WM_FAIL(UNKNOWN_EXPORT);
+        return WM_FAIL_IN(wm_engine_of_module(m), UNKNOWN_EXPORT);
     /* For every function, imports first: its first call, then what it needs (slots from its frame's start, frames). */
-    first = (uint32_t*)wm_calloc(m->func_count + 1u, 4u * sizeof(uint32_t) + 2u);
+    first = (uint32_t*)wm_engine_calloc(wm_engine_of_module(m), m->func_count + 1u, 4u * sizeof(uint32_t) + 2u);
     if (!first)
-        return WM_FAIL(OUT_OF_MEMORY);
+        return WM_FAIL_IN(wm_engine_of_module(m), OUT_OF_MEMORY);
     need = first + m->func_count + 1u;
     depth = need + m->func_count;
     base = depth + m->func_count;
@@ -2239,6 +2319,7 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
     r.p = m->code_entries;
     r.end = m->bytes + m->size;
     r.error = 0;
+    READER_IN(&r, wm_engine_of_module(m));
     for (uint32_t f = m->func_imports; f < m->func_count && !r.error; ++f)
     {
         first[f] = v.call_count;
@@ -2297,7 +2378,7 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
         }
     }
     if (!result && ((!converged && depth[root] != before) || open[root]))
-        result = WM_FAIL(STACK_UNBOUNDED);
+        result = WM_FAIL_IN(wm_engine_of_module(m), STACK_UNBOUNDED);
     if (!result)
     {
         *stack_bytes = 4u * need[root];

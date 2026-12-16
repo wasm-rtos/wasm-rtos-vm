@@ -71,8 +71,52 @@ static size_t pattern(int code_high, size_t* largest, size_t* free_bytes)
     return (size_t)failed;
 }
 
+static void attached_heaps(void)
+{
+    static uint8_t first_arena[8192], second_arena[8192];
+    static const WmHeapPart first = {&wm_heap, first_arena, sizeof(first_arena)};
+    static const WmHeapPart second = {&wm_heap, second_arena, sizeof(second_arena)};
+    WmEngine other = {0};
+    int result = wm_part_attach(&first.part);
+    check(!result, "the default engine attaches its heap");
+    if (result)
+        return;
+
+    WmHeap* default_heap = wm_heap_current();
+    unsigned char* block = wm_heap_allocator(NULL, 64);
+    check(default_heap && block, "the default heap provides ordinary blocks");
+    if (!default_heap || !block)
+        return;
+    fill(block, 64, 19);
+
+    result = wm_part_attach_in(&other, &second.part);
+    check(!result && wm_heap_current() == default_heap, "attaching a second engine leaves the default heap installed");
+    if (!result)
+    {
+        void* separate = wm_allocator_resize(&other.allocator, NULL, 64);
+        uintptr_t address = (uintptr_t)separate;
+        uintptr_t start = (uintptr_t)second_arena;
+        check(separate && address >= start && address - start < sizeof(second_arena),
+              "the second engine receives blocks from its own arena");
+        wm_allocator_resize(&other.allocator, separate, 0);
+        wm_parts_detach_all_in(&other);
+    }
+
+    check(wm_part_attach(&first.part) == -WM_EUNSUPPORTED && wm_heap_check(default_heap) && same(block, 64, 19),
+          "reattaching a live heap is refused before touching its arena");
+#if WM_PREDECODE
+    void* code = wm_code_allocate(&wm_engine, NULL, 64);
+    check(code && (uintptr_t)code > (uintptr_t)block && (uintptr_t)code < (uintptr_t)(first_arena + sizeof(first_arena)),
+          "code still comes from the top of the default heap");
+    wm_code_allocate(&wm_engine, code, 0);
+#endif
+    wm_heap_allocator(block, 0);
+    wm_parts_detach_all();
+}
+
 int main(void)
 {
+    attached_heaps();
     wm_fast_add();
     wm_paging_add();
     static unsigned char arena[256 * 1024];

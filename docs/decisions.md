@@ -3930,3 +3930,667 @@ labels 3.6). Copies of the 40 KB program, each its own module, whose
 303 ms both, least free heap during CoreMark 9 104 -> 10 616 bytes; ESP32
 27/27, CoreMark 18.63 and 18.62, fib(24) 163 ms both. Uno flash 29 972 as
 before.
+
+## 44. Shared engine state is a structure
+
+**Proposed.** The engine shares a TLB, execution and paging dispatch,
+a list of runtimes, an allocation charge and an error reason across its
+files. Put them in `WmEngine` and use its fields directly. The existing
+host API uses a single instance.
+
+The code cache and area, pager and frame pool, dispatch metadata, part
+and import registries, and profiles hold their own state in structures.
+Keep resources that can be linked independently in separate objects.
+Putting the optional store limit callback in the growth check's
+structure increased Uno RAM by two bytes. The callback slot stays separate.
+
+### Measured
+
+The AVR Uno size build is 29,972 bytes of flash and 82 bytes of static RAM
+before and after. The full host check passed, including 27,724 spec checks,
+portable snapshots, fuzz regressions and kernel tests. A short Mac
+CoreMark run using the bench steady clock executed 24,771,468 Wasm
+instructions in both builds. The median was 9 ms for each over eight
+runs, at millisecond timer resolution. The ESP32 and
+Black Pill firmware sizes are in the kernel's decision 25. Board run
+times are pending.
+
+## 45. The loader carries the store that owns its allocations
+
+**Proposed.** The loader passes its store when it allocates a module,
+tables or validation scratch space. The allocator keeps the original
+charge when it resizes an existing block. A host allocator can allocate
+engine memory during a load without that memory becoming the module's
+charge. Scratch allocations for later validation are engine allocations.
+
+### Measured
+
+The host store test passed with and without byte accounting. The new
+callback case fails on the former engine. The spec suite with accounting
+passed 27,724 checks. The AVR Uno build used 29,976 bytes of flash
+(previously 29,972) and 82 bytes of static RAM, unchanged. Board timings
+are pending.
+
+## 46. The allocator owns its selection and first-use state
+
+**Proposed.** Keep the selected resize operation and the default heap's
+first-use flag together in `WmAllocatorState`. The flag needs only one
+byte. The allocator part still checks that selection happens before
+the default allocator is used and before another allocator is installed.
+
+### Measured
+
+On the Uno size build, flash went from 29,976 to 29,970 bytes and static
+RAM from 82 to 80 bytes. The host parts, heap and store tests passed
+with ASan and UBSan, including store tests with accounting on and off.
+Board timings are pending.
+
+## 47. The engine owns its allocator state
+
+**Proposed.** Put `WmAllocatorState` in `WmEngine`. One helper resizes
+memory against that state. A zero-initialized state uses the C heap.
+The allocator part still has to be selected before any default heap request
+and before another part selects an allocator. The existing API still uses
+one engine, and reallocation keeps the original store charge.
+
+### Measured
+
+Initializing the operation pointer to the default allocator placed engine
+state in initialized storage. Use a NULL default and keep the dispatch
+in one function to avoid duplicating the fallback at its callers.
+
+| Size build | Flash before → after | Static RAM before → after |
+|---|---:|---:|
+| Uno | 29,970 → 29,964 bytes | 80 → 81 bytes |
+| ESP32 test firmware | 453,504 → 453,464 bytes | 32,036 → 32,028 bytes |
+| Black Pill test firmware | 207,864 → 207,832 bytes | 121,144 → 121,144 bytes |
+
+The Uno RAM byte needs review. Board timings are pending.
+
+## 48. A store uses its engine's allocator
+
+**Proposed.** In builds that count allocations, each store names the
+engine that allocates it and its charged blocks. The allocation header
+already holds the store, so growing or freeing a block needs no new
+per-block field. A store uses its allocator directly for its own
+allocation and therefore does not need an allocation header itself.
+The public constructor uses the default engine. The internal constructor
+allows tests to select another engine. With accounting off, there is no
+per-block ownership and the default allocator remains in use.
+
+### Measured
+
+The store tests passed with accounting on and off under ASan and UBSan.
+A second engine's allocator handled allocation, resize, and deferred
+release of a store's last block. The four focused kernel tests passed.
+Uno remains at 29,964 bytes flash and 81 bytes static RAM. Board run
+times are pending.
+
+## 49. Part registration has an explicit owner
+
+**Proposed.** Store the attached list and the failed part in the engine's
+registry. Pass that engine through nested lists and rollback and to
+`WmPartKind.attach` and `WmPartKind.detach`. The registration records
+are allocated and freed by the same engine. The first pass installs
+the allocator. The registry then reserves its record before the second
+pass, so a failed record allocation cannot start an ordinary part
+that has no detach callback. If the second pass fails, the unused record
+is freed before unwinding the first pass. Parts without detach remain
+installed if a subsequent callback fails.
+
+The existing public registration entry points select the default engine.
+The internal entry points can use another engine with parts that support
+that owner. Kernel, device, linker and other shared implementations
+accept the new signature. Their resource ownership will move separately.
+
+### Checks
+
+VM, kernel, device and linker sources passed the C11 syntax and
+function-pointer type checks. Runtime tests and size measurements are
+deferred until the structures are migrated.
+
+## 50. Code image notifications follow the module's engine
+
+**Proposed.** A code image part installs its observer on the selected
+engine. Module loading and freeing find that observer through the store
+owner where available; modules without an engine-bearing store use the
+default engine. Detaching an older observer leaves a newer replacement
+installed. A parse failure releases the loader's allocations without
+sending an observer a free notification for an unpublished module.
+
+### Checks
+
+C11 compilation checks passed with normal settings and with byte
+accounting and predecoding disabled. The image test now covers two
+engine observers and notifications after a failed load. Runtime tests
+and board measurements are deferred until the structures are migrated.
+
+## 51. Each engine resolves imports through its own registry
+
+**Proposed.** Move the tables and shared host functions to the engine.
+Resolve by the importing module's store owner when it is explicit.
+A custom table finder receives the same engine so it can construct
+or reuse a function in the correct registry. The default API still uses
+the default engine when there is no store owner. Each registry keeps
+its allocation and the lifetime of its shared functions. Detaching
+its last table releases its cache only after its clients are gone.
+WASI and the kernel's service state still use the default instance.
+
+### Checks
+
+C11 syntax and callback types were checked. The parts test now covers
+two engines with different targets under one import name, custom
+lookup, and retention of the default cache after the second engine
+detaches. Runtime tests and board measurements are deferred.
+
+## 52. Host-call profiling follows the function's engine
+
+**Proposed.** Each engine has its own selected profile and counted call
+entry. The engine is already known when a host function is created or
+freed. Use it also for internal counter queries, keeping the public
+query on the default engine. The counted function's extra storage remains
+in front of the function, so WmFunc and uncounted blocks do not grow.
+
+Detaching a profile stops profiling new functions. Its callback must
+still be alive while previously counted functions can call it. Keep the
+counted entry so those functions can still be identified and freed.
+This change is limited to host-call profiling.
+
+### Checks
+
+C11 syntax checks passed with normal settings and with predecoding
+and byte accounting disabled. The profile test now covers per-engine
+selection and freeing a counted function after detaching its profile.
+Runtime tests and board measurements are deferred.
+
+## 53. The engine allocator can carry a context
+
+The allocator state can select an internal descriptor containing a resize
+callback and its context. The existing public allocator part still uses
+its original callback. Both selections go through the same startup check.
+The descriptor and context live until all their allocations are freed.
+This adds no per-block metadata and prepares the TLSF heap to receive its
+owner explicitly.
+
+### Measured
+
+The standalone Uno size build uses 30,124 bytes of flash, up 22 bytes,
+with static RAM unchanged at 89 bytes. The flash cost was accepted.
+C11 syntax checks passed with store accounting on and with accounting
+and predecoding off. Runtime and physical board tests are deferred.
+
+## 54. An attached TLSF heap belongs to its engine
+
+Put the allocator descriptor in the attached heap's arena and bind it
+to the engine supplied to the part. Check the engine's allocator before
+initializing the arena so a repeated attachment cannot reset live heap
+metadata. The default engine's helpers obtain their heap through its
+allocator state. The shared code cache still uses the default heap's
+high end, and attaching a heap to another engine leaves that cache alone.
+
+### Checks
+
+The Uno size build still uses 30,124 bytes of flash and 89 bytes of
+static RAM. On the Mac host the descriptor costs 16 bytes per attached
+heap. A standalone heap retains its 56-byte fixed header. No block
+header changed. C11 syntax checks passed with and without accounting
+and predecoding. The heap regression for two arenas, repeat attachment
+and high-end code allocation compiled. Runtime and board tests are
+deferred.
+
+## 55. Code-cache state belongs to the engine
+
+Keep the module list, CLOCK position, byte count, limit and allocator
+together in the engine when predecoding is built. The allocator part
+configures the engine that receives it. The current execution path and
+shared code area still use the default engine. A code allocator part
+cannot replace that area's allocator while it holds chunks, so their
+resize and free calls keep using the same allocator.
+
+### Checks
+
+The Uno size build is unchanged at 30,124 bytes of flash and 89 bytes
+of static RAM. C11 checks passed with byte accounting and area checks,
+and with byte accounting and predecoding disabled. The area regression
+covers an allocator attached to another engine and a rejected allocator
+replacement while chunks are live. Runtime and board tests are deferred.
+
+## 56. Translated code chunks belong to their engine
+
+Keep the chunk list and the span being written in the engine's code
+area. Pass that engine through translation, allocation, compaction and
+release. Room-making uses the same engine's cache and runtime list.
+The public execution and code image paths still select the default
+engine. An allocator part cannot switch a live area to another
+allocator. Neither chunk nor span headers grow.
+
+### Checks
+
+The standalone Uno build is unchanged at 30,124 bytes of flash and
+89 bytes of static RAM. C11 syntax checks passed in the checking and
+minimal configurations. The area and image tests linked. The new area
+case covers two simultaneous translations, a resize through the second
+allocator and an independent release. Runtime and board tests are deferred.
+
+## 57. A runtime follows its store's engine
+
+A runtime's store already determines the owner of its stack and
+frames. Use that engine for the runtime list and TLB as well, without
+adding a field to the runtime. Resolve the owner before unlinking the
+runtime from its store. Configurations without store accounting continue
+to use the default engine.
+
+With store accounting and paging or predecoding built, the guest
+execution entry temporarily refuses runtimes from other engines.
+Paging still invalidates the default TLB, and predecoded dispatch and
+module eviction still use the default engine. Remove the guard once
+those paths follow their owners.
+
+### Checks
+
+C11 syntax checks passed in three configurations, and the sanitizer
+build of the store test linked. Its new case checks two runtime lists,
+the TLB selection, buffer growth and release through the original
+allocator, and refusal to enter the shared guest execution path. The
+Uno size build is unchanged at 30,124 bytes of flash and 89 bytes of
+static RAM. Runtime and board tests are deferred.
+
+## 58. Address spaces follow the memory's engine
+
+Address space numbers belong to the engine that owns the TLB using
+them. The memory finds that engine through its store. A frame move
+or eviction invalidates the owner's entry. Freeing a memory resolves
+its engine before unlinking it from the store, then invalidates its
+entries and returns its address space number to that engine.
+
+### Checks
+
+The store test fills two TLBs with the same address space number,
+frees one memory and checks both TLBs and reuse of the released number.
+The interpreter object is byte-identical before and after the change
+with Clang on Mac and GCC for ARM, Xtensa, RISC-V and AVR. The standalone
+Uno size build uses 30,124 bytes of flash and 89 bytes of static RAM
+before and after the change.
+
+For the three affected objects (memory, paging and runtime) at `-Os`,
+the sum of text and initialized data changes by −52 bytes on ARM and
+−60 on Xtensa with `WM_STORE_BYTES=0`. With accounting enabled, the
+changes are 0 and −36 bytes respectively. Static RAM is unchanged for
+one engine. The 64-byte bitmap for 4 KiB frames moves from initialized
+data into the engine's zero-initialized state.
+
+## 59. Paging dispatch follows the memory's engine
+
+Attaching the paging part selects the table in that engine. Memory
+operations, page faults and snapshots use the table selected by the
+memory's store. Builds that page all memory select that table as soon
+as a store is made. A memory without a pager can still fall back from
+a block to frames through its own allocator.
+
+The pager, frame pool and code eviction are still supplied by the
+default engine. Another engine can allocate and grow paged memory
+without borrowing that pager or evicting records from the default
+cache. The pager and pool parts reject attachment to another engine
+until their state follows the caller.
+
+### Checks
+
+The store test makes two engines with heaps that can allocate frames
+but cannot supply a contiguous block. It attaches paging to one,
+checks that the default pager receives no reservation, and grows and
+accesses memory across a frame boundary. The new checks fail with the
+previous dispatch and pass with accounting in normal and always-paged
+builds under ASan and UBSan. With default settings the interpreter
+object is identical with Mac Clang and GCC for ARM, Xtensa and RISC-V.
+The AVR disassembly and code relocations are also identical. The
+standalone Uno build stays at 30,124 bytes of flash and 89 bytes of
+static RAM.
+
+At `-Os`, the six affected objects (paging, memory, stores, parts,
+snapshots and execution) use 32 more text bytes on ARM and 21 more on
+Xtensa with accounting off. With accounting on, the increases are
+244 and 176 bytes respectively. Initialized data and static RAM in
+these objects are unchanged. These are object sizes before linking
+a board image.
+
+## 60. Pager state, the frame pool and CLOCK belong to the engine
+
+Each engine owns its pager descriptor, resident count, frame errors,
+memory list, frame pool and CLOCK ring. Frame operations resolve their
+engine through the memory's store. Destruction passes the owner through
+after the memory has been unlinked, so a completed transfer and the last
+ring entry are still handled by the right engine. Pool metadata and ring
+entries use the engine allocator without a store charge. Existing public
+host-frame and pager queries use the default engine.
+
+An active memory or borrowed frame keeps the pager in place. An occupied
+pool cannot be replaced or removed. A failed pool allocation leaves the
+previous pool in place. Bulk shutdown follows destruction of memories
+and return of borrowed frames.
+
+### Checks
+
+A store test attaches two pagers and pools, evicts and reloads a frame,
+and releases one engine while the other continues using its pool and
+backing store. Redirecting the CLOCK ring to the default engine in a
+temporary build breaks the test. Full `tools/check.sh` passed with the
+architecture branch of the kernel. The paged differential fuzzer ran
+424,178 inputs without failure. The default interpreter object was
+identical with Clang and GCC for ARM, Xtensa, RISC-V and AVR.
+
+| Build | Flash before / after | Static RAM before / after |
+|---|---:|---:|
+| Uno size test | 30,124 / 30,124 bytes | 89 / 89 bytes |
+| Black Pill `blackpill-os-nano` | 208,808 / 209,424 bytes | 121,136 / 121,136 bytes |
+| ESP32 `esp32dev-test-nano` | 453,980 / 454,476 bytes | 32,028 / 32,028 bytes |
+
+The Black Pill and ESP32 figures are from linked builds with the
+existing board flags. Firmware execution and timing still need a run
+on hardware. MMU engines reserve space for the three state structures
+even if no pager or pool is installed. The frame tables and CLOCK
+entries are allocated on demand.
+
+## 61. A module's store selects the fast part and code cache
+
+The module already belongs to its loading store, or to the default
+engine when it was loaded without one. The first instance selects that
+engine's fast part. Predecoding, loading or serializing records, and
+cache eviction use the module's engine. On free, the module captures its
+engine before unlinking from the store and removes its records and cache
+registration from that engine. Allocation retries for modules and frames
+give back records from the engine supplying the memory.
+
+A module can be instantiated in multiple stores of its engine. Guest
+execution still uses the default engine's dispatch. Scratch allocations
+for revalidation and translation still use the default allocator.
+
+### Checks
+
+The optimized store test keeps live translated records in both engines.
+It evicts a function from one engine, translates it again, then frees
+the store. Redirecting eviction to the default engine in a temporary
+build breaks the test. Full `tools/check.sh` passed with the architecture
+branch of the kernel, and the paged differential fuzzer ran 442,482
+inputs without failure. The default register-loop instruction bytes
+match on GCC for ARM, Xtensa and RISC-V. The Uno size build uses
+30,124 bytes of flash and 89 bytes of static RAM.
+
+| Linked build | Flash before / after | Static RAM before / after |
+|---|---:|---:|
+| Black Pill `blackpill-os-nano` | 209,424 / 209,376 bytes | 121,136 / 121,136 bytes |
+| ESP32 `esp32dev-test-nano` | 454,476 / 454,496 bytes | 32,028 / 32,028 bytes |
+
+The comparison starts from the pager migration in decision 60. The
+boards were built with their existing flags. Execution on hardware
+was not measured.
+
+## 62. Uncharged code allocations remember their engine
+
+Revalidation, stack analysis, translation, fallback side tables and
+code images allocate through the module's engine. These allocations
+stay outside the store's accounting, including the tails kept by the
+code cache. Initial parsing still charges the loading store.
+
+With accounting enabled, the existing allocation header holds either
+the charged store or the engine. A size of `SIZE_MAX` selects the
+engine, since a block of that size cannot fit alongside the header.
+Resize and free recover the owner from the header. No field is added
+to the header, and builds without accounting keep their existing
+allocation path.
+
+### Checks
+
+The optimized store test refuses all allocations in the default
+engine while the alternate engine revalidates and translates a module,
+analyzes its stack and writes a code image. Scratch does not raise the
+store's peak. The test also resizes and frees an uncharged block with
+the generic API. Restoring the default allocation for the translator's
+first buffer in a temporary build breaks the test. The interpreter
+object is byte-identical with Clang and GCC for ARM, Xtensa, RISC-V
+and AVR. Full `tools/check.sh` passed with the architecture branch
+of the kernel. The paged differential fuzzer ran 359,565 inputs
+without failure.
+
+| Linked build | Flash before / after | Static RAM before / after |
+|---|---:|---:|
+| Uno size test | 30,124 / 30,124 bytes | 89 / 89 bytes |
+| Black Pill `blackpill-os-nano` | 209,376 / 209,384 bytes | 121,136 / 121,136 bytes |
+| ESP32 `esp32dev-test-nano` | 454,496 / 454,508 bytes | 32,028 / 32,028 bytes |
+
+These are build sizes with the existing board flags. Hardware timing
+was not measured.
+
+## 63. Guest execution follows the runtime's engine
+
+The interpreter dispatches through the runtime's fast table on entry,
+after a stop, and when it switches between the two loops. Guest
+function calls remain within the engine so that its cache pins their
+records and its TLB holds the memory's address spaces. The host entry,
+import binding and instruction paths reject foreign guest functions,
+including references placed in a table by the host. An instance also
+rejects a foreign linear memory import. Host functions can be shared.
+
+Snapshots use the same engine for their function positions and
+scratch allocations. A group must belong to the runtime's engine.
+Snapshots can still be read into an equivalent group in another
+engine, since their serialized format is unchanged. The legacy
+last-reason query and optional instruction counters still use shared
+state.
+
+### Checks
+
+One engine executes in place while the other alone has the fast part.
+Both stop inside linked modules on their fuel budgets and resume to
+the same result. The alternate engine also writes a snapshot that both engines can restore and resume. The test
+runs with forced paging and, separately, without the register loop.
+Removing the fast loop's cross-engine check in a temporary build
+breaks the indirect-call regression. Full `tools/check.sh` passed
+with the architecture branch of the kernel. The paged differential
+fuzzer ran 295,542 inputs without failure.
+
+| Build | Flash before / after | Static RAM before / after |
+|---|---:|---:|
+| Uno size test | 30,124 / 30,126 bytes | 89 / 89 bytes |
+| Black Pill `blackpill-os-nano` | 209,384 / 209,480 bytes | 121,136 / 121,136 bytes |
+| ESP32 `esp32dev-test-nano` | 454,508 / 454,584 bytes | 32,028 / 32,028 bytes |
+
+The board sizes use their existing flags. The images were linked,
+with hardware execution and timing still pending.
+
+## 64. Store limits and WASI state follow their engine
+
+Growth uses the policy of the store's engine. WASI function records
+and the fallback generator belong to that engine when store ownership
+is enabled. The existing public calls select the default engine, and
+WASI callers with an explicit engine can release its cache separately.
+The standalone Uno keeps the default growth callback in storage that
+the linker can omit when there is no policy.
+
+A part callback can attach more parts before it returns. A failed
+outer attach unwinds the registry entries created by those calls,
+including their detachable resources, and retains the original failed
+part and reason. Permanent parts still have their existing lifetime.
+
+The store and WASI tests exercise separate policies and caches. The
+part test fails after attaching a child and checks that the child was
+removed and that the failure belongs to the parent.
+
+## 65. The engine whose objects failed keeps the reason
+
+A failure keeps its reason in the engine of the object that failed: the
+store's engine for a module, an instance, a memory, a table or a
+runtime, and the given engine for parts, shared host functions and
+WASI's records. `wm_fail_in` and `wm_last_reason_in` take the engine, so
+a part's callback, which is handed its engine, fails there. `wm_fail`
+and `wm_last_reason` keep the default engine's reason, as before.
+
+The engine's failure sites name the engine they have at hand
+(`WM_FAIL_IN`). Only with `WM_STORE_BYTES` can an object belong to
+another engine; without it the macro is the old `WM_FAIL`, and the
+code is the same. The numeric helpers of the loops know no runtime and
+are on the instruction path: with `WM_STORE_BYTES` they put the reason
+in their trap value, below every code, and only the loops' numeric
+branch fails with it in the runtime's engine. A host function's own
+result goes back as it is. A trap a host function asks for
+(`wm_trap`) takes its reason from the runtime's engine and fails there
+when the function returns. A module's reader carries its engine with
+`WM_STORE_BYTES`.
+
+Considered: a pointer to the engine at work, set and restored around
+every call on an engine's objects, so that `wm_fail` without an engine
+would land in it. It is one more piece of shared state for every call,
+wrong for calls on several threads, and every entry point would have to
+set it. Passing the engine to every failure costs an argument at about
+two hundred places on the boards that have one engine; the macro keeps
+that cost out of builds without `WM_STORE_BYTES`.
+
+Not covered: a brick's callback that fails with `wm_fail` on another
+engine (the kernel's pager, dylink's resolver, the hardware's parts)
+keeps its reason in the default engine; such a callback moves to
+`wm_fail_in` with the engine it is handed.
+
+Measured: with `WM_STORE_BYTES` off, the AVR objects are the same but
+for `wm_error.o` (+32 bytes: the two new functions, each in its own
+section, linked only when used) and renamed local symbols. ARM and
+Xtensa (GCC -O2) differ by operand order in a few comparisons and by
+`walk` taking the engine: +20 and +11 bytes of text over all objects.
+`test/errors.c` runs two engines: traps of the numeric helpers, memory
+and loading, a host function that calls the other engine and then
+fails (by its return and by `wm_trap`), host results of -1000 and
+`INT_MIN` through both loops, and a failed attach rolled back.
+
+## 66. A module belongs to an engine
+
+A module now records its engine when `WM_STORE_BYTES` is on: its
+store's, or the engine it was loaded in to be shared
+(`wm_module_load_in`). Every place that needs a module's engine asks one
+function for it: allocation while loading and revalidating, failure
+reasons, the import tables a program's imports are found in, the fast
+part and the code cache. A store's module and the shared module of the
+default engine behave as before; `wm_module_load` with no store is still
+the default engine's. `wm_store_engine` tells a host which engine a
+store belongs to, so a loader of shared libraries can keep a module of
+each in each engine.
+
+The WebAssembly specification has no engine: a module is a static value
+and instantiation takes a store. The host APIs we follow tie a module to
+an engine and let any store of that engine instantiate it; objects of
+one store do not meet another store's. A module of another engine is
+refused when instantiated, with a reason, not a fault.
+
+Without `WM_STORE_BYTES` there is one engine, the module has no field
+and the function returns the default engine, so the code is the same;
+`wm_module_load_in` refuses another engine there
+(`WM_REASON_ENGINE_NEEDS_STORE_BYTES`).
+
+Considered: a store inside each engine to hold its shared modules
+(no field in the module, but a second kind of store, and the default
+engine changed), and loading a library into each process's store (no
+sharing between processes). The field is one pointer in builds that
+can have several engines.
+
+Measured: without `WM_STORE_BYTES` the AVR objects are the same but for
+`wm_module_load_in` and `wm_store_engine`, each in its own section, and
+one byte more in the table of reasons' codes. ARM and Xtensa (GCC -O2)
+keep loading in a function of its own behind `wm_module_load`: 4 and
+about 20 bytes more. `test/store.c` loads a module shared in a second
+engine with the default allocator refusing, instantiates it in two
+stores of that engine, has a store of the default engine refuse it,
+finds its imports in its engine's tables, and frees it after its last
+store; finding imports through the store, or loading into the default
+engine, makes it fail.
+
+A linker builds a process in the engine of its program: `wm_module_engine`
+says which, and `wm_store_new_in` makes a store there (outside the
+engine it was internal). Without `WM_STORE_BYTES` it makes stores of the
+default engine only, and refuses another with the same reason as
+`wm_module_load_in`.
+
+## 67. Engines made and freed by the host
+
+A host makes another engine with `wm_engine_new` (with `WM_STORE_BYTES`)
+and attaches its parts with `wm_parts_attach_in`: its allocators, its
+tables of imports, the register loop. `wm_engine_free` frees it under
+one contract.
+
+Everything that refers to an engine is one of three kinds:
+
+| Kind | What | At `wm_engine_free` |
+|---|---|---|
+| The host's | stores, with what they hold (instances, memories, tables, globals, runtimes and the calls in progress on them, modules loaded in them); modules shared in it, and what a linker keeps of them | refused: `-WM_EBUSY`, `WM_REASON_ENGINE_IN_USE` in that engine, nothing freed |
+| The engine's own | WASI's functions, shared host functions, the code cache and area (empty once no module lives) | freed |
+| Its parts | allocators, tables of imports, the loop, a pager, a pool, profiles, images | detached, the others first, allocators last |
+
+The engine counts its stores and modules; while either is not 0, it is
+refused before anything is touched, so a refusal leaves the engine as it
+was and nothing points to a freed engine. Then WASI's and the shared
+host functions go (they need the engine's allocator), then the parts in
+the reverse of their order, then the engine, which is allocated in the
+default engine's memory. The default engine is never freed
+(`-WM_EINVAL`, `WM_REASON_DEFAULT_ENGINE_STAYS`), whoever asks. A store
+freed with bytes still charged counts until its last block goes. WASI
+leaves the engine a pointer to its own release the first time it makes
+a function, so a build without WASI links none of it.
+
+A part's detach callback can also refuse after those checks. Shutdown
+returns its error and keeps the engine alive. A retry skips the callbacks
+already completed in the current attachment record, including nested
+lists, and starts with the one that refused. A host can read the reason
+and resolve the refusal, then calls `wm_engine_free` again. It cannot
+resume using the engine after shutdown has started. Detach callbacks
+must leave a refused part safe to retry.
+
+A linker keeps a module of each library in each engine, and frees it
+when its last instance goes or when a build that found it ends without
+one (wasm-rtos-dylink decisions 8, 9): once every process of an engine
+is freed, nothing of the engine is left in its cache, and the engine
+can be freed. A device table of imports (`hw_driver_imports`) takes the
+functions it bound in the engine with it when it is detached.
+
+Considered: freeing an engine with what it holds, as freeing a store
+frees its objects. The host's modules and stores are referred to by
+others (a linker's cache, a kernel's tasks) that the engine does not
+know, so it would leave them dangling; refusing makes the host free them
+in the order it knows. A count of every block allocated would also see
+what the engine makes for itself; the two counts say what the host
+still owns.
+
+Measured: without `WM_STORE_BYTES` the AVR objects are the same but
+for the new functions, each in its own section, and two reasons'
+codes. `test/engines.c` uses `wm.h` and `wm_wasi.h` alone: two engines,
+each with its allocators counted and its table of imports, a module
+shared in each, a store and a runtime each; the second refused while
+its store, then its module, lives, still running; freed, every byte back
+to its allocator, while the first goes on and makes a new process; a new
+engine made after, and one with a shared host function and no table.
+Not refusing, not freeing WASI's or the shared functions, or freeing the
+default engine each make it fail.
+
+The shutdown retry test refuses once in a nested list and once during
+the detach pass for parts that attach first. It detects both ignoring a
+refusal and rerunning completed callbacks. The full check passed and
+the Uno budget build used the same 30,128 bytes of flash as before.
+
+### The host's one system stays on the default engine
+
+Some parts set what a host has once for every engine: the kernel's
+state, a device's port, the drivers' registry, a loader's settings, the
+texts of reasons. Attached to another engine, such a part changed the
+default engine's world, and that engine's detach (at its free) undid it
+for all; its callback also failed in the default engine, so the other
+engine kept a stale reason. A kind marks this with `default_engine`;
+`attach` refuses it in any other engine before its callback runs, with
+`WM_REASON_PART_DEFAULT_ENGINE_ONLY` in that engine, and
+`wm_part_failed_in` names the part. Without `WM_STORE_BYTES` there is no
+other engine and the check is not compiled.
+
+Considered: a check at the top of each upper brick's callbacks (about
+forty of them, one helper per brick), and separate kernel and port
+contexts per engine. The first repeats one rule in three bricks; the
+second is a multi-host design nobody needs yet. One byte in the kind,
+one test in the engine.
+
+An engine's last table of imports detached while a store or a module of
+it lives no longer frees the shared host functions their instances
+call: they stay, found again by a table attached later, and go when the
+last table goes with nothing alive or the engine is freed.

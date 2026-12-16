@@ -132,3 +132,8 @@ WM_REASON(UNLINKED_FUNCTION_IN_GLOBAL, EUNSUPPORTED, "unsupported: a reference t
 WM_REASON(UNLINKED_FUNCTION_IN_TABLE, EUNSUPPORTED, "unsupported: a reference to a function of no linked instance in a table")
 WM_REASON(UNLINKED_FUNCTION_ON_STACK, EUNSUPPORTED, "unsupported: a reference to a function of no linked instance on the stack")
 WM_REASON(STACK_UNBOUNDED, ELIMIT, "limit: the calls' stack has no bound (a function calls itself, or a table the host can fill)")
+WM_REASON(CALL_ENGINE_MISMATCH, EUNSUPPORTED, "unsupported: the runtime and function belong to different engines")
+WM_REASON(ENGINE_NEEDS_STORE_BYTES, EUNSUPPORTED, "unsupported: an engine other than the default needs WM_STORE_BYTES")
+WM_REASON(DEFAULT_ENGINE_STAYS, EINVAL, "invalid: the default engine is not freed")
+WM_REASON(ENGINE_IN_USE, EBUSY, "busy: a store or a module of the engine lives")
+WM_REASON(PART_DEFAULT_ENGINE_ONLY, EUNSUPPORTED, "unsupported: a part of the host's one system on an engine other than the default")

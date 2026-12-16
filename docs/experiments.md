@@ -1067,3 +1067,31 @@ with memory in sum fell from about 850 to 0–21 a run. The boards list
 starts and ends many programs lists it too. Only the cost stays: a memory
 of 1 KB paged takes a 4 KB frame (13 tasks without churn, against 20 in
 blocks), which a smaller `WM_FRAME_SIZE` would lower.
+
+## Read the shared TLB directly from the engine
+
+**Set aside.** Removing the TLB pointer from each runtime reduced its
+size on Mac from 240 to 232 bytes. Both interpreter loops used the
+engine's shared TLB directly. Paging, the frame pool, fuel and the
+27,724 spec checks with a three-frame pager passed. The standalone
+swap test did not finish during the run. No board timing was measured.
+
+ESP32 test firmware flash grew from 453,464 to 453,604 bytes (+140),
+and Black Pill from 207,832 to 207,840 (+8). Static RAM was unchanged
+in both builds. The Uno build was unchanged at 29,964 bytes flash and
+81 bytes static RAM. The runtime retains the TLB pointer pending a
+design without those flash costs.
+
+## Allocator context alongside the existing callback
+
+**Adopted after review (decision 53).** A state can hold either the existing resize
+callback or a pointer to a descriptor with a resize callback and its
+context. Both use the same install-before-allocation rule. No block
+header changes. The existing public allocator part keeps its signature.
+
+The standalone Uno size build went from 30,102 to 30,124 bytes of flash
+with the same 89 bytes of static RAM. The call path cost remains even when
+the build uses the C heap. Clang syntax checks passed with store accounting
+on and with accounting and predecode off. Runtime and board tests were
+deferred. The patch is saved in the local workspace at
+`patches/vm-allocator-context-experiment.patch`.

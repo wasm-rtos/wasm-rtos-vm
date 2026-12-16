@@ -5,6 +5,7 @@
  * has always answered.
  */
 #include "../include/wm_wasi.h"
+#include "wm_internal.h"
 
 #include <string.h>
 
@@ -86,7 +87,7 @@ static uint64_t read64(const uint8_t* p) { return (uint64_t)read32(p) | (uint64_
     do \
     { \
         if (!in_bounds(memory, (address), (length))) \
-            return wm_fail(WM_ETRAPPED, WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS); \
+            return wm_engine_fail(wm_runtime_engine(runtime), WM_ETRAPPED, WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS); \
     } while (0)
 
 static uint64_t now_ns(const WmWasiHost* host, uint32_t clock)
@@ -289,12 +290,17 @@ static int environ_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory
 static int proc_exit(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
     (void)memory;
-    return host_of(user)->exit ? host_of(user)->exit(host_of(user)->context, runtime, arg32(slots, 0)) : wm_fail(WM_ETRAPPED, WM_REASON_EXIT);
+    return host_of(user)->exit ? host_of(user)->exit(host_of(user)->context, runtime, arg32(slots, 0)) : wm_engine_fail(wm_runtime_engine(runtime), WM_ETRAPPED, WM_REASON_EXIT);
 }
 
 static int random_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
 {
-    static uint32_t state = 0x2545F491u;
+#if WM_STORE_BYTES
+    uint32_t* state = &wm_engine_of_store(runtime ? runtime->owned.store : NULL)->wasi_random;
+#else
+    static uint32_t fallback = 0x2545F491u;
+    uint32_t* state = &fallback;
+#endif
     CALL();
     uint32_t buffer = arg32(slots, 0), length = arg32(slots, 1);
     uint8_t chunk[32];
@@ -305,13 +311,17 @@ static int random_get(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory*
         if (c.host->random)
             c.host->random(c.host->context, chunk, n);
         else
+        {
+            uint32_t value = *state ? *state : 0x2545F491u;
             for (uint32_t i = 0; i < n; ++i)
             {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                chunk[i] = (uint8_t)state;
+                value ^= value << 13;
+                value ^= value >> 17;
+                value ^= value << 5;
+                chunk[i] = (uint8_t)value;
             }
+            *state = value;
+        }
         (void)put(&c, buffer, chunk, n);
         buffer += n;
         length -= n;
@@ -384,14 +394,26 @@ static const Entry g_calls[] = {
 };
 
 /* Functions made, kept until wm_wasi_free: a call of a host, or an ENOSYS of a type. */
-typedef struct Made
+typedef struct WmWasiMade
 {
-    struct Made* next;
+    struct WmWasiMade* next;
     const void* key;
     char signature[24];
     WmFunc* func;
 } Made;
+#if !WM_STORE_BYTES
 static Made* g_made;
+#endif
+
+static inline Made** wasi_functions(WmEngine* engine)
+{
+#if WM_STORE_BYTES
+    return &engine->wasi_functions;
+#else
+    (void)engine;
+    return &g_made;
+#endif
+}
 
 static int is_wasi(const char* module, uint32_t length)
 {
@@ -404,45 +426,57 @@ static int is_wasi(const char* module, uint32_t length)
  * call, or a type), made once: in the engine's memory (wm_allocate), its
  * signature read as every host function's is (wm_signature).
  */
-static int made(const void* key, const char* signature, WmHostFunction function, void* user, WmFunc** out)
+static int made(WmEngine* engine, const void* key, const char* signature, WmHostFunction function, void* user, WmFunc** out)
 {
     uint8_t params[16], result = 0;
     uint32_t param_count = 0, result_count = 0;
+    Made** list = wasi_functions(engine);
     Made* m;
-    for (m = g_made; m; m = m->next)
-        if (m->key == key && !strcmp(m->signature, signature))
+    for (m = *list; m; m = m->next)
+        if (m->key == key && m->func->user == user && !strcmp(m->signature, signature))
         {
             *out = m->func;
             return 0;
         }
     if (wm_signature(signature, params, &param_count, &result, &result_count) != 0)
-        return wm_fail(WM_EINVAL, WM_REASON_HOST_FUNCTION_SIGNATURE);
-    if (!(m = (Made*)wm_allocate(NULL, sizeof(Made))))
-        return wm_fail(WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
-    if (!(m->func = wm_host_function_new(params, param_count, &result, result_count, function, user)))
+        return wm_engine_fail(engine, WM_EINVAL, WM_REASON_HOST_FUNCTION_SIGNATURE);
+    if (!(m = (Made*)wm_engine_malloc(engine, sizeof(Made))))
+        return wm_engine_fail(engine, WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
+    if (!(m->func = wm_host_function_new_in(engine, params, param_count, &result, result_count, function, user)))
     {
         wm_allocate(m, 0);
-        return wm_fail(WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
+        return wm_engine_fail(engine, WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
     }
     m->key = key;
     memset(m->signature, 0, sizeof(m->signature));
     strncpy(m->signature, signature, sizeof(m->signature) - 1);
-    m->next = g_made;
-    g_made = m;
+    m->next = *list;
+    *list = m;
+#if WM_STORE_BYTES
+    engine->free_wasi = wm_wasi_free_in;
+#endif
     *out = m->func;
     return 0;
 }
 
-int wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length, const char* name,
+int wm_wasi_resolve_in(WmEngine* engine, const WmWasiHost* host, const char* module, uint32_t module_length, const char* name,
                          uint32_t name_length, WmFunc** out)
 {
     *out = NULL;
+    if (!WM_STORE_BYTES && engine != &wm_engine)
+        return -WM_EUNSUPPORTED;
     if (!is_wasi(module, module_length))
         return 0;
     for (uint32_t i = 0; i < sizeof(g_calls) / sizeof(g_calls[0]); ++i)
         if (strlen(g_calls[i].name) == name_length && !memcmp(name, g_calls[i].name, name_length))
-            return made((const char*)host + i, g_calls[i].signature, g_calls[i].function, (void*)(uintptr_t)host, out);
+            return made(engine, &g_calls[i], g_calls[i].signature, g_calls[i].function, (void*)(uintptr_t)host, out);
     return 0;
+}
+
+int wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length, const char* name,
+                    uint32_t name_length, WmFunc** out)
+{
+    return wm_wasi_resolve_in(&wm_engine, host, module, module_length, name, name_length, out);
 }
 
 static int absent(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* memory)
@@ -479,17 +513,22 @@ int wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t
     signature[length] = '\0';
     /* An i32 result says ENOSYS; any other result stays 0. */
     if (result_count == 1 && results[0] == WM_I32)
-        return made(&key_nosys, signature, absent, (void*)&key_nosys, out);
-    return made(&key_quiet, signature, absent, NULL, out);
+        return made(wm_engine_of_module(program), &key_nosys, signature, absent, (void*)&key_nosys, out);
+    return made(wm_engine_of_module(program), &key_quiet, signature, absent, NULL, out);
 }
 
-void wm_wasi_free(void)
+void wm_wasi_free_in(WmEngine* engine)
 {
-    while (g_made)
+    if (!WM_STORE_BYTES && engine != &wm_engine)
+        return;
+    Made** list = wasi_functions(engine);
+    while (*list)
     {
-        Made* m = g_made;
-        g_made = m->next;
-        wm_host_function_free(m->func);
+        Made* m = *list;
+        *list = m->next;
+        wm_host_function_free_in(engine, m->func);
         wm_allocate(m, 0);
     }
 }
+
+void wm_wasi_free(void) { wm_wasi_free_in(&wm_engine); }

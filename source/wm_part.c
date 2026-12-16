@@ -16,251 +16,376 @@ typedef struct WmAttached
     const WmPart* one;
 } WmAttached;
 
-static WmAttached* g_attached;
-static const WmPart* g_failed;
-
 /*
  * A call attaches in two passes, the kinds marked first, then the others,
  * each in the order listed; a list inside is walked in each pass, so
  * nothing depends on where a part is listed.
  */
-static void detach_pass(const WmPart* const* parts, uint32_t count, uint8_t first)
+static void detach_pass(WmEngine* engine, const WmPart* const* parts, uint32_t count, uint8_t first)
 {
     while (count-- > 0u)
     {
         const WmPartKind* kind = *parts[count];
         if (kind == &wm_part_list)
-            detach_pass(((const WmPartList*)parts[count])->parts, ((const WmPartList*)parts[count])->count, first);
+            detach_pass(engine, ((const WmPartList*)parts[count])->parts, ((const WmPartList*)parts[count])->count, first);
         else if (kind->first == first && kind->detach)
-            (void)kind->detach(parts[count]);
+            (void)kind->detach(engine, parts[count]);
     }
 }
 
 /* Detach in the opposite order: the others, then the first. */
-static void detach_range(const WmPart* const* parts, uint32_t count)
+static void detach_range(WmEngine* engine, const WmPart* const* parts, uint32_t count)
 {
-    detach_pass(parts, count, 0);
-    detach_pass(parts, count, 1);
+    detach_pass(engine, parts, count, 0);
+    detach_pass(engine, parts, count, 1);
 }
 
+static void detach_to(WmEngine* engine, WmAttached* before)
+{
+    while (engine->parts.attached != before && engine->parts.attached)
+    {
+        WmAttached* node = engine->parts.attached;
+        engine->parts.attached = node->next;
+        detach_range(engine, node->parts, node->count);
+        wm_allocator_resize(&engine->allocator, node, 0);
+    }
+}
+
+#if WM_STORE_BYTES
+/* A retry walks the same list, skipping callbacks already completed in this record. */
+static int shutdown_pass(WmEngine* engine, const WmPart* const* parts, uint32_t count, uint8_t first, size_t* skip)
+{
+    while (count-- > 0u)
+    {
+        const WmPart* part = parts[count];
+        const WmPartKind* kind = *part;
+        int result;
+        if (kind == &wm_part_list)
+        {
+            const WmPartList* list = (const WmPartList*)part;
+            if ((result = shutdown_pass(engine, list->parts, list->count, first, skip)))
+                return result;
+        }
+        else if (kind->first == first && kind->detach)
+        {
+            if (*skip)
+                --*skip;
+            else
+            {
+                if ((result = kind->detach(engine, part)))
+                    return result;
+                ++engine->parts.shutdown;
+            }
+        }
+    }
+    return 0;
+}
+
+int wm_parts_shutdown(WmEngine* engine)
+{
+    while (engine->parts.attached)
+    {
+        WmAttached* node = engine->parts.attached;
+        size_t skip = engine->parts.shutdown - 1u;
+        int result;
+        if ((result = shutdown_pass(engine, node->parts, node->count, 0, &skip)) ||
+            (result = shutdown_pass(engine, node->parts, node->count, 1, &skip)))
+            return result;
+        engine->parts.attached = node->next;
+        engine->parts.shutdown = 1;
+        wm_allocator_resize(&engine->allocator, node, 0);
+    }
+    return 0;
+}
+#endif
+
 /* One pass; on an error detach what this pass attached, and remember which part failed. */
-static int attach_pass(const WmPart* const* parts, uint32_t count, uint8_t first)
+static int attach_pass(WmEngine* engine, const WmPart* const* parts, uint32_t count, uint8_t first)
 {
     for (uint32_t i = 0; i < count; ++i)
     {
         const WmPartKind* kind = *parts[i];
         int result;
         if (kind == &wm_part_list)
-            result = attach_pass(((const WmPartList*)parts[i])->parts, ((const WmPartList*)parts[i])->count, first);
+            result = attach_pass(engine, ((const WmPartList*)parts[i])->parts, ((const WmPartList*)parts[i])->count, first);
         else if (kind->first != first)
             continue;
-        else if ((result = kind->attach(parts[i])) != 0 && !g_failed)
-            g_failed = parts[i];
+        else
+        {
+            /* What the host has once is the default engine's alone (decision 67). */
+            result = WM_STORE_BYTES && kind->default_engine && engine != &wm_engine
+                         ? WM_FAIL_IN(engine, PART_DEFAULT_ENGINE_ONLY)
+                         : kind->attach(engine, parts[i]);
+            if (result && !engine->parts.failed)
+                engine->parts.failed = parts[i];
+        }
         if (result)
         {
-            detach_pass(parts, i, first);
+            const WmPart* failed = engine->parts.failed;
+            uint32_t reason = engine->last_reason;
+            detach_pass(engine, parts, i, first);
+            engine->parts.failed = failed;
+            engine->last_reason = reason;
             return result;
         }
     }
     return 0;
 }
 
-static int attach_range(const WmPart* const* parts, uint32_t count)
+static int attach_range(WmEngine* engine, const WmPart* const* parts, uint32_t count)
 {
     int result;
-    if ((result = attach_pass(parts, count, 1)))
+    if ((result = attach_pass(engine, parts, count, 1)))
         return result;
-    if ((result = attach_pass(parts, count, 0)))
-        detach_pass(parts, count, 1);
+    if ((result = attach_pass(engine, parts, count, 0)))
+        detach_pass(engine, parts, count, 1);
     return result;
 }
 
-/* Cold, one copy for wm_parts_attach and wm_part_attach (inlined in both, it doubled). */
-WM_COLD static int attach(const WmPart* const* parts, uint32_t count, const WmPart* one)
+/* Cold, one copy for wm_parts_attach and wm_part_attach. */
+WM_COLD static int attach(WmEngine* engine, const WmPart* const* parts, uint32_t count, const WmPart* one)
 {
-    WmAttached* node;
+    WmAttached* before = engine->parts.attached;
+    WmAttached* node = NULL;
     int result;
-    g_failed = NULL;
+    engine->parts.failed = NULL;
     if (!parts && count)
-        return WM_FAIL(NO_PARTS);
-    if ((result = attach_range(parts, count)))
-        return result;
-    /* After the parts: an allocator among them makes the record too. */
-    if (!(node = (WmAttached*)wm_malloc(sizeof(WmAttached))))
     {
-        detach_range(parts, count);
-        return E_MEMORY;
+        engine->last_reason = WM_REASON_NO_PARTS;
+        return -WM_EINVAL;
+    }
+    result = attach_pass(engine, parts, count, 1);
+    if (!result)
+    {
+        /* Reserve the record before ordinary callbacks can install permanent parts. */
+        node = wm_allocator_resize(&engine->allocator, NULL, sizeof(*node));
+        if (!node)
+        {
+            result = -WM_ENOMEM;
+            engine->last_reason = WM_REASON_OUT_OF_MEMORY;
+        }
+        else
+            result = attach_pass(engine, parts, count, 0);
+        if (result)
+        {
+            const WmPart* failed = engine->parts.failed;
+            uint32_t reason = engine->last_reason;
+            if (node)
+                wm_allocator_resize(&engine->allocator, node, 0);
+            detach_pass(engine, parts, count, 1);
+            engine->parts.failed = failed;
+            engine->last_reason = reason;
+        }
+    }
+    if (result)
+    {
+        /* A callback may have attached other parts through the public entry points. */
+        const WmPart* failed = engine->parts.failed;
+        uint32_t reason = engine->last_reason;
+        detach_to(engine, before);
+        engine->parts.failed = failed;
+        engine->last_reason = reason;
+        return result;
     }
     node->one = one;
     node->parts = one ? &node->one : parts;
     node->count = count;
-    node->next = g_attached;
-    g_attached = node;
+    node->next = engine->parts.attached;
+    engine->parts.attached = node;
     return 0;
 }
 
-int wm_parts_attach(const WmPart* const* parts, uint32_t count) { return attach(parts, count, NULL); }
+int wm_parts_attach_in(WmEngine* engine, const WmPart* const* parts, uint32_t count)
+{
+    return attach(engine, parts, count, NULL);
+}
 
-int wm_part_attach(const WmPart* part) { return attach(&part, 1, part); }
+int wm_part_attach_in(WmEngine* engine, const WmPart* part) { return attach(engine, &part, 1, part); }
 
 /* The part whose attach failed last, for a host's message: its kind's name. */
-const WmPart* wm_part_failed(void) { return g_failed; }
+const WmPart* wm_part_failed_in(const WmEngine* engine) { return engine->parts.failed; }
 
-int wm_part_detach(const WmPart* part)
+const WmPart* wm_part_failed(void) { return wm_part_failed_in(&wm_engine); }
+
+int wm_part_detach_in(WmEngine* engine, const WmPart* part)
 {
     int result;
-    for (WmAttached** at = &g_attached; *at; at = &(*at)->next)
+    /* A list's record has no part alone: NULL names none. */
+    for (WmAttached** at = &engine->parts.attached; part && *at; at = &(*at)->next)
         if ((*at)->one == part)
         {
             WmAttached* node = *at;
             if (!(*part)->detach)
-                return WM_FAIL(PART_STAYS);
-            if ((result = (*part)->detach(part)))
+            {
+                engine->last_reason = WM_REASON_PART_STAYS;
+                return -WM_EUNSUPPORTED;
+            }
+            if ((result = (*part)->detach(engine, part)))
                 return result;
             *at = node->next;
-            wm_free(node);
+            wm_allocator_resize(&engine->allocator, node, 0);
             return 0;
         }
-    return WM_FAIL(PART_NOT_ALONE);
+    engine->last_reason = WM_REASON_PART_NOT_ALONE;
+    return -WM_EINVAL;
 }
 
-void wm_parts_detach_all(void)
+void wm_parts_detach_all_in(WmEngine* engine) { detach_to(engine, NULL); }
+
+int wm_parts_attach(const WmPart* const* parts, uint32_t count)
 {
-    while (g_attached)
-    {
-        WmAttached* node = g_attached;
-        g_attached = node->next;
-        detach_range(node->parts, node->count);
-        wm_free(node);
-    }
+    return wm_parts_attach_in(&wm_engine, parts, count);
 }
+
+int wm_part_attach(const WmPart* part) { return wm_part_attach_in(&wm_engine, part); }
+
+int wm_part_detach(const WmPart* part) { return wm_part_detach_in(&wm_engine, part); }
+
+void wm_parts_detach_all(void) { wm_parts_detach_all_in(&wm_engine); }
 
 /* ---- A list of parts as one part ------------------------------------------------------------------------------- */
 
-static int list_attach(const WmPart* part)
+static int list_attach(WmEngine* engine, const WmPart* part)
 {
     const WmPartList* list = (const WmPartList*)part;
-    return attach_range(list->parts, list->count);
+    return attach_range(engine, list->parts, list->count);
 }
 
-static int list_detach(const WmPart* part)
+static int list_detach(WmEngine* engine, const WmPart* part)
 {
     const WmPartList* list = (const WmPartList*)part;
-    detach_range(list->parts, list->count);
+    detach_range(engine, list->parts, list->count);
     return 0;
 }
 
-const WmPartKind wm_part_list = {"part list", list_attach, list_detach, 0};
+const WmPartKind wm_part_list = {"part list", list_attach, list_detach, 0, 0};
 
 /* ---- The engine's own parts ---------------------------------------------------------------------------------- */
 
-static int fast_attach(const WmPart* part)
+static int fast_attach(WmEngine* engine, const WmPart* part)
 {
     (void)part;
-    return wm_fast_add();
+    return wm_fast_add_in(engine);
 }
 
-static int paging_attach(const WmPart* part)
+static int paging_attach(WmEngine* engine, const WmPart* part)
 {
     (void)part;
-    return wm_paging_add();
+    return wm_paging_add_in(engine);
 }
 
-static const WmPartKind fast_kind = {"fast loop", fast_attach, NULL, 0};
-static const WmPartKind paging_kind = {"paging", paging_attach, NULL, 0};
+static const WmPartKind fast_kind = {"fast loop", fast_attach, NULL, 0, 0};
+static const WmPartKind paging_kind = {"paging", paging_attach, NULL, 0, 0};
 const WmPart wm_fast = &fast_kind;
 const WmPart wm_paging = &paging_kind;
 
 /* Before the first allocation, and once: a block is freed by the allocator that made it. */
-static int allocator_attach(const WmPart* part)
+static int allocator_attach(WmEngine* engine, const WmPart* part)
 {
-    if (wm_allocator_fixed())
-        return WM_FAIL(ALLOCATOR_COMES_FIRST);
-    wm_set_allocator(((const WmAllocatorPart*)part)->allocator);
-    return 0;
+    return wm_allocator_bind(engine, ((const WmAllocatorPart*)part)->allocator, NULL);
 }
 
-static int code_allocator_attach(const WmPart* part)
+static int code_allocator_attach(WmEngine* engine, const WmPart* part)
 {
-    wm_set_code_allocator(((const WmAllocatorPart*)part)->allocator);
-    return 0;
-}
-
-const WmPartKind wm_allocator = {"allocator", allocator_attach, NULL, 1};
-const WmPartKind wm_code_allocator = {"code allocator", code_allocator_attach, NULL, 1};
-
-static int profile_attach(const WmPart* part)
-{
-    wm_set_profile((const WmProfile*)part);
-    return 0;
-}
-
-static int profile_detach(const WmPart* part)
-{
+#if WM_PREDECODE
+    WmAllocator allocator = ((const WmAllocatorPart*)part)->allocator;
+    /* Live chunks must be resized and freed by the allocator that made them. */
+    if (allocator != engine->code_cache.allocator && engine->code_area.bytes)
+    {
+        engine->last_reason = WM_REASON_ALLOCATOR_COMES_FIRST;
+        return -WM_EUNSUPPORTED;
+    }
+    engine->code_cache.allocator = allocator;
+#else
+    (void)engine;
     (void)part;
-    wm_set_profile(NULL);
+#endif
     return 0;
 }
 
-const WmPartKind wm_profile = {"profile", profile_attach, profile_detach, 0};
+const WmPartKind wm_allocator = {"allocator", allocator_attach, NULL, 1, 0};
+const WmPartKind wm_code_allocator = {"code allocator", code_allocator_attach, NULL, 1, 0};
 
-static int pager_attach(const WmPart* part)
+static int profile_attach(WmEngine* engine, const WmPart* part)
 {
-    wm_set_pager((const WmPager*)part);
+    wm_set_profile(engine, (const WmProfile*)part);
     return 0;
 }
 
-static int pager_detach(const WmPart* part)
+static int profile_detach(WmEngine* engine, const WmPart* part)
 {
-    (void)part;
-    wm_set_pager(NULL);
+    if (engine->profile.port == (const WmProfile*)part)
+        wm_set_profile(engine, NULL);
     return 0;
 }
 
-const WmPartKind wm_pager = {"pager", pager_attach, pager_detach, 0};
+const WmPartKind wm_profile = {"profile", profile_attach, profile_detach, 0, 0};
 
-static int frame_pool_attach(const WmPart* part)
+static int pager_attach(WmEngine* engine, const WmPart* part)
+{
+    return wm_set_pager_in(engine, (const WmPager*)part);
+}
+
+static int pager_detach(WmEngine* engine, const WmPart* part)
+{
+#if WM_HAS_MMU
+    if (engine->pager.port == (const WmPager*)part)
+        return wm_set_pager_in(engine, NULL);
+#else
+    (void)engine, (void)part;
+#endif
+    return 0;
+}
+
+const WmPartKind wm_pager = {"pager", pager_attach, pager_detach, 0, 0};
+
+static int frame_pool_attach(WmEngine* engine, const WmPart* part)
 {
     const WmFramePool* pool = (const WmFramePool*)part;
-    wm_set_frame_pool(pool->memory, pool->frames);
-    return 0;
+    return wm_set_frame_pool_in(engine, pool->memory, pool->frames);
 }
 
-static int frame_pool_detach(const WmPart* part)
+static int frame_pool_detach(WmEngine* engine, const WmPart* part)
 {
-    (void)part;
-    wm_set_frame_pool(NULL, 0);
+#if WM_HAS_MMU
+    const WmFramePool* pool = (const WmFramePool*)part;
+    if (engine->page_pool.frames == pool->memory && engine->page_pool.count == pool->frames)
+        return wm_set_frame_pool_in(engine, NULL, 0);
+#else
+    (void)engine, (void)part;
+#endif
     return 0;
 }
 
-const WmPartKind wm_frame_pool = {"frame pool", frame_pool_attach, frame_pool_detach, 0};
+const WmPartKind wm_frame_pool = {"frame pool", frame_pool_attach, frame_pool_detach, 0, 0};
 
-static int code_images_attach(const WmPart* part)
+static int code_images_attach(WmEngine* engine, const WmPart* part)
 {
-    wm_set_code_images((const WmCodeImages*)part);
+    engine->code_images = (const WmCodeImages*)part;
     return 0;
 }
 
-static int code_images_detach(const WmPart* part)
+static int code_images_detach(WmEngine* engine, const WmPart* part)
 {
-    (void)part;
-    wm_set_code_images(NULL);
+    if (engine->code_images == (const WmCodeImages*)part)
+        engine->code_images = NULL;
     return 0;
 }
 
-const WmPartKind wm_code_images = {"code images", code_images_attach, code_images_detach, 0};
+const WmPartKind wm_code_images = {"code images", code_images_attach, code_images_detach, 0, 0};
 
-static int store_limit_attach(const WmPart* part)
+static int store_limit_attach(WmEngine* engine, const WmPart* part)
 {
-    wm_set_store_growing(((const WmStoreLimit*)part)->growing);
+    if (!WM_STORE_BYTES && engine != &wm_engine)
+        return -WM_EUNSUPPORTED;
+    wm_set_store_growing_in(engine, ((const WmStoreLimit*)part)->growing);
     return 0;
 }
 
-static int store_limit_detach(const WmPart* part)
+static int store_limit_detach(WmEngine* engine, const WmPart* part)
 {
-    (void)part;
-    wm_set_store_growing(NULL);
+    wm_clear_store_growing_in(engine, ((const WmStoreLimit*)part)->growing);
     return 0;
 }
 
-const WmPartKind wm_store_limit = {"store limit", store_limit_attach, store_limit_detach, 0};
+const WmPartKind wm_store_limit = {"store limit", store_limit_attach, store_limit_detach, 0, 0};

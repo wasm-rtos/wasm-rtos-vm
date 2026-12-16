@@ -160,7 +160,7 @@ static const uint8_t* step(const WmCode* code, const uint8_t* p, uint32_t* cells
     return p;
 }
 
-#define E_DOES_NOT_FIT WM_FAIL(OPERAND_TOO_LARGE_TO_PREDECODE)
+#define E_DOES_NOT_FIT(engine) WM_FAIL_IN(engine, OPERAND_TOO_LARGE_TO_PREDECODE)
 
 static int is_branch(uint8_t op)
 {
@@ -168,11 +168,11 @@ static int is_branch(uint8_t op)
 }
 
 typedef struct RegFind RegFind;
-static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find, int keep);
+static int reg_translate(WmEngine* engine, WmModule* m, WmCode* code, const WmSide* side, RegFind* find, int keep);
 
-int wm_predecode(WmModule* m, WmCode* code, const WmSide* side, int keep)
+int wm_predecode(WmEngine* engine, WmModule* m, WmCode* code, const WmSide* side, int keep)
 {
-    return reg_translate(m, code, side, NULL, keep);
+    return reg_translate(engine, m, code, side, NULL, keep);
 }
 
 /*
@@ -185,7 +185,7 @@ int wm_fast_position(const WmModule* m, const WmCode* code, const WmCell* ip, ui
     WmPlace place;
     if (!ip || (ip->u32 & 0xFFFFu) != wm_fast_handlers()[WM_R_SEG] ||
         !wm_place_at_cell(m, code, (uint32_t)(ip - code->records), &place, NULL))
-        return WM_FAIL(SNAPSHOT_MISMATCH);
+        return WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
     *offset = place.offset;
     *side = code->side + place.sides;
     return 0;
@@ -224,6 +224,7 @@ typedef struct
 typedef struct
 {
     WmCell* cells;
+    WmEngine* engine;
     uint32_t count, capacity;
     RegValue pend[WM_REG_PENDING];
     uint32_t pending;
@@ -269,9 +270,9 @@ static void reg_put(RegOut* o, uint32_t value)
         return;
     if (o->scratch)
     {
-        if (!o->cells && !(o->cells = (WmCell*)wm_malloc(REG_WINDOW * sizeof(WmCell))))
+        if (!o->cells && !(o->cells = (WmCell*)wm_engine_malloc(o->engine, REG_WINDOW * sizeof(WmCell))))
         {
-            o->error = E_MEMORY;
+            o->error = E_MEMORY_IN(o->engine);
             return;
         }
         REG_CELL(o, o->count).u32 = value;
@@ -287,13 +288,13 @@ static void reg_put(RegOut* o, uint32_t value)
             capacity = 0x8000u;
         if (capacity <= o->capacity)
         {
-            o->error = E_DOES_NOT_FIT;
+            o->error = E_DOES_NOT_FIT(o->engine);
             return;
         }
-        grown = o->cells ? wm_area_grow(capacity) : wm_area_begin(capacity);
+        grown = o->cells ? wm_area_grow(o->engine, capacity) : wm_area_begin(o->engine, capacity);
         if (!grown)
         {
-            o->error = E_MEMORY;
+            o->error = E_MEMORY_IN(o->engine);
             return;
         }
         o->cells = grown;
@@ -307,7 +308,7 @@ static void reg_push(RegOut* o, uint8_t kind, uint32_t value, uint32_t slot);
 static void reg_head(RegOut* o, uint8_t kind, uint32_t operand)
 {
     if (operand > 0xFFFFu)
-        o->error = WM_FAIL(OPERAND_TOO_LARGE);
+        o->error = WM_FAIL_IN(o->engine, OPERAND_TOO_LARGE);
     reg_put(o, (uint32_t)o->handlers[kind] | (operand << 16));
     o->last = UINT32_MAX;
     o->kind = kind;
@@ -472,13 +473,13 @@ static void reg_entry(RegOut* o, uint32_t offset, uint32_t cell, uint32_t charge
         return;
     if (sides > 0xFFFFu)
     {
-        o->error = WM_FAIL(FUNCTION_TOO_LARGE);
+        o->error = WM_FAIL_IN(o->engine, FUNCTION_TOO_LARGE);
         return;
     }
     /* Made for as many as the function can have (reg_translate): more is a bug. */
     if (o->place_count == o->place_capacity)
     {
-        o->error = WM_FAIL(FUNCTION_TOO_LARGE);
+        o->error = WM_FAIL_IN(o->engine, FUNCTION_TOO_LARGE);
         return;
     }
     o->places[o->place_count].offset = offset;
@@ -547,7 +548,7 @@ static void reg_map(RegOut* o, uint32_t body)
     uint32_t word = 0, at = 0, stream = 0;
     if (!o->place_count || o->place_count > 0xFFFFu || o->places[o->place_count - 1u].offset - body > 0xFFFFu)
     {
-        o->error = WM_FAIL(FUNCTION_TOO_LARGE);
+        o->error = WM_FAIL_IN(o->engine, FUNCTION_TOO_LARGE);
         return;
     }
     map_u16(o, &word, &at, o->place_count);
@@ -559,7 +560,7 @@ static void reg_map(RegOut* o, uint32_t body)
         {
             if (stream > 0xFFFFu)
             {
-                o->error = WM_FAIL(FUNCTION_TOO_LARGE);
+                o->error = WM_FAIL_IN(o->engine, FUNCTION_TOO_LARGE);
                 return;
             }
             map_u16(o, &word, &at, e->offset - body);
@@ -618,7 +619,7 @@ struct RegFind
  * keep 0: the records are counted, not kept (code->cells), with the same
  * checks; a function's records are then made at that size at once.
  */
-static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind* find, int keep)
+static int reg_translate(WmEngine* engine, WmModule* m, WmCode* code, const WmSide* side, RegFind* find, int keep)
 {
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
@@ -628,7 +629,7 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     uint32_t instructions = 0, label_count = 0, next_label = 0, ordinal = 0;
     RegFixup* fixups = NULL;
     uint32_t fixup_count = 0, fixup_capacity = 0, ends = 0, calls = 0;
-    RegOut* o = (RegOut*)wm_calloc(1, sizeof(RegOut));
+    RegOut* o = (RegOut*)wm_engine_calloc(engine, 1, sizeof(RegOut));
     const WmSide* st = side;
     const uint8_t* p;
     int dead = 0;
@@ -637,7 +638,8 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     int need_seg = 1;
     int error;
     if (!o)
-        return E_MEMORY;
+        return E_MEMORY_IN(engine);
+    o->engine = engine;
     o->handlers = wm_fast_handlers();
     o->last = UINT32_MAX;
     o->base = frame_base;
@@ -646,7 +648,7 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     /* Their count when known; else about half a cell per byte of the body (0.66 at the median), and they grow. */
     o->hint = code->cells ? code->cells : (uint32_t)(code->end - code->body) / 2u + 16u;
     if (!o->handlers)
-        o->error = WM_FAIL(HANDLERS_TOO_FAR_APART);
+        o->error = WM_FAIL_IN(engine, HANDLERS_TOO_FAR_APART);
     /*
      * The instructions, and the labels: where branches land, so the frame
      * there must be the stack machine's. What ends a segment and what is a
@@ -665,10 +667,10 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     }
     /* A fixup for each branch's target at most. */
     fixup_capacity = label_count;
-    heights = (uint16_t*)wm_malloc(((size_t)instructions + 1u) * sizeof(uint16_t));
-    labels = (RegLabel*)wm_malloc(((size_t)label_count + 1u) * sizeof(RegLabel));
+    heights = (uint16_t*)wm_engine_malloc(engine, ((size_t)instructions + 1u) * sizeof(uint16_t));
+    labels = (RegLabel*)wm_engine_malloc(engine, ((size_t)label_count + 1u) * sizeof(RegLabel));
     if (!o->error && (!heights || !labels))
-        o->error = E_MEMORY;
+        o->error = E_MEMORY_IN(engine);
     label_count = 0;
     for (p = code->body; !o->error && p <= code->end;)
     {
@@ -693,21 +695,21 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     if (!o->error && !o->finding)
     {
         o->place_capacity = label_count + ends + calls + 2u;
-        if (!(o->places = (WmTailEntry*)wm_malloc((size_t)o->place_capacity * sizeof(WmTailEntry))))
-            o->error = E_MEMORY;
+        if (!(o->places = (WmTailEntry*)wm_engine_malloc(engine, (size_t)o->place_capacity * sizeof(WmTailEntry))))
+            o->error = E_MEMORY_IN(engine);
     }
-    if (!o->error && fixup_capacity && !(fixups = (RegFixup*)wm_malloc((size_t)fixup_capacity * sizeof(RegFixup))))
-        o->error = E_MEMORY;
+    if (!o->error && fixup_capacity && !(fixups = (RegFixup*)wm_engine_malloc(engine, (size_t)fixup_capacity * sizeof(RegFixup))))
+        o->error = E_MEMORY_IN(engine);
     if (!o->error)
         o->error = wm_code_heights(m, index, heights);
     if (!o->error && frame_base + code->max_stack > 0xFFF0u)
-        o->error = WM_FAIL(FRAME_TOO_LARGE);
+        o->error = WM_FAIL_IN(engine, FRAME_TOO_LARGE);
 #define FIXUP_AT(PC, IN_HEAD)                                                                                  \
     do                                                                                                         \
     {                                                                                                          \
         if (fixup_count == fixup_capacity)                                                                     \
         {                                                                                                      \
-            o->error = WM_FAIL(FUNCTION_TOO_LARGE);                                                            \
+            o->error = WM_FAIL_IN(engine, FUNCTION_TOO_LARGE);                                                 \
             break;                                                                                             \
         }                                                                                                      \
         fixups[fixup_count].cell = (IN_HEAD) ? head_cell : o->count;                                            \
@@ -758,7 +760,7 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
             if (seg_cell != UINT32_MAX)
             {
                 if (seg_count > 0xFFFFu)
-                    o->error = WM_FAIL(SEGMENT_TOO_LONG);
+                    o->error = WM_FAIL_IN(engine, SEGMENT_TOO_LONG);
                 if (!o->scratch)
                     o->cells[seg_cell].u32 = (o->cells[seg_cell].u32 & 0xFFFFu) | (seg_count << 16);
             }
@@ -1179,7 +1181,7 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
                     reg_put(o, top);
                 }
                 else
-                    o->error = WM_FAIL(INSTRUCTION_NOT_KNOWN);
+                    o->error = WM_FAIL_IN(engine, INSTRUCTION_NOT_KNOWN);
             }
         }
         /* What ends a segment: the next instruction starts one. */
@@ -1195,7 +1197,7 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     {
         const RegLabel* l = reg_label(labels, label_count, fixups[i].pc);
         if (!l || l->cell == UINT32_MAX)
-            o->error = WM_FAIL(BRANCH_CANNOT_BE_PLACED);
+            o->error = WM_FAIL_IN(engine, BRANCH_CANNOT_BE_PLACED);
         else if (o->scratch)
             continue;
         else if (fixups[i].in_head)
@@ -1207,13 +1209,13 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     if (!o->error && !o->finding)
         reg_map(o, (uint32_t)(code->body - m->bytes));
     if (!o->error && o->count > 0x7FFFu)
-        o->error = E_DOES_NOT_FIT;
+        o->error = E_DOES_NOT_FIT(engine);
     if (!o->error && !o->finding)
         code->cells = (uint16_t)o->count;
     if (!o->error && !o->scratch && o->count)
     {
         /* The cells were written in the code area: they become the records, cut to their size. */
-        code->own = wm_area_end(code, o->count);
+        code->own = wm_area_end(engine, code, o->count);
         code->record_cells = (uint16_t)o->count;
         code->mapped = 0;
         o->cells = NULL;
@@ -1221,7 +1223,7 @@ static int reg_translate(WmModule* m, WmCode* code, const WmSide* side, RegFind*
     if (o->scratch)
         wm_free(o->cells);
     else if (o->cells)
-        wm_area_cancel();
+        wm_area_cancel(engine);
     wm_free(o->places);
     wm_free(fixups);
     wm_free(heights);
@@ -1247,10 +1249,11 @@ uint32_t wm_reg_sides_before(const WmModule* m, const WmCode* code, uint32_t off
 /* The function's side table entries, from 0, in its tail. */
 static int reg_side_make(WmModule* m, WmCode* code)
 {
-    WmTail* tail = (WmTail*)wm_calloc(1, sizeof(WmTail));
+    WmEngine* engine = wm_engine_of_module(m);
+    WmTail* tail = (WmTail*)wm_engine_calloc(engine, 1, sizeof(WmTail));
     int result;
     if (!tail)
-        return E_MEMORY;
+        return E_MEMORY_IN(wm_engine_of_module(m));
     /* Its entries kept in the module's table (wm_fast_predecode): used there. */
     if (code->unchecked)
         tail->side = m->side + code->side;
@@ -1260,10 +1263,10 @@ static int reg_side_make(WmModule* m, WmCode* code)
         return result;
     }
     /* A function without branches has no entries: one all the same, so a frame in place never has st NULL (a caller of the register loop). */
-    if (!tail->side && !(tail->side = (WmSide*)wm_calloc(1, sizeof(WmSide))))
+    if (!tail->side && !(tail->side = (WmSide*)wm_engine_calloc(engine, 1, sizeof(WmSide))))
     {
         wm_free(tail);
-        return E_MEMORY;
+        return E_MEMORY_IN(wm_engine_of_module(m));
     }
     code->tail = tail;
     return 0;
@@ -1274,7 +1277,7 @@ int wm_reg_side(WmModule* m, WmCode* code, WmTail** out)
     int result = 0;
     ++code->pinned;
     /* The heap refused: again while the code cache can let something go, as wm_code_make does for records. */
-    while (!code->tail && (result = reg_side_make(m, code)) && result == -WM_ENOMEM && wm_code_drop_one())
+    while (!code->tail && (result = reg_side_make(m, code)) && result == -WM_ENOMEM && wm_code_drop_one_in(wm_engine_of_module(m)))
         ;
     --code->pinned;
     *out = code->tail;
@@ -1422,16 +1425,17 @@ int wm_place_near(const WmModule* m, const WmCode* code, uint32_t offset, WmPlac
  */
 static int reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top)
 {
-    RegFind* find = (RegFind*)wm_calloc(1, sizeof(RegFind));
+    WmEngine* engine = wm_engine_of_module(m);
+    RegFind* find = (RegFind*)wm_engine_calloc(engine, 1, sizeof(RegFind));
     int result;
     uint32_t index = (uint32_t)(code - m->codes);
     const WmType* type = &m->types[m->func_types[m->func_imports + index]];
     if (!find)
-        return E_MEMORY;
+        return E_MEMORY_IN(wm_engine_of_module(m));
     find->cell = cell;
-    result = reg_translate(m, code, code->tail->side, find, 0);
+    result = reg_translate(engine, m, code, code->tail->side, find, 0);
     if (!result && !find->found)
-        result = WM_FAIL(NO_ACCESS_AT_STOP);
+        result = WM_FAIL_IN(wm_engine_of_module(m), NO_ACCESS_AT_STOP);
     if (!result)
     {
         for (uint32_t i = 0; i < find->pending; ++i)
@@ -1449,7 +1453,7 @@ int wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint
     int result;
     ++code->pinned;
     while ((result = reg_stack_at(m, code, cell, fp, offset, top)) && result == -WM_ENOMEM &&
-           wm_code_drop_one())
+           wm_code_drop_one_in(wm_engine_of_module(m)))
         ;
     --code->pinned;
     return result;
@@ -1465,7 +1469,7 @@ int wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint
  * runs on are made at each function's first call, from its side table
  * entries made again (wm_code_side), and come and go with the code cache
  * (wm_code.c). A module that cannot be predecoded, or without the memory to
- * try, runs in place. Reached through wm_fast_ops (decision 29).
+ * try, runs in place. Reached through the module's engine (decision 29).
  */
 void wm_fast_predecode(WmModule* m)
 {
@@ -1513,12 +1517,13 @@ void wm_fast_predecode(WmModule* m)
 /* Settled once, before the first instance: predecoded when the register loop was added by then, in place for good if not. */
 void wm_module_predecode(WmModule* m)
 {
-    if (wm_fast_ops)
-        wm_fast_ops->predecode(m);
+    const WmFast* fast = wm_engine_of_module(m)->fast;
+    if (fast)
+        fast->predecode(m);
     else if (!m->predecode_tried)
     {
         m->predecode_tried = 1;
-        m->predecode_result = WM_FAIL(FAST_NOT_LISTED);
+        m->predecode_result = WM_FAIL_IN(wm_engine_of_module(m), FAST_NOT_LISTED);
     }
 }
 

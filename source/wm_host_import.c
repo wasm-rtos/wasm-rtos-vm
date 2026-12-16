@@ -27,9 +27,6 @@ typedef struct WmShared
     char signature[];
 } WmShared;
 
-static WmTableNode* g_tables;
-static WmShared* g_shared;
-
 static uint8_t signature_type(char letter)
 {
     switch (letter)
@@ -71,7 +68,7 @@ int wm_signature(const char* signature, uint8_t params[16], uint32_t* param_coun
     return 0;
 }
 
-int wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out)
+int wm_host_function_shared_in(WmEngine* engine, const char* signature, WmHostFunction function, WmFunc** out)
 {
     WmShared* node;
     uint8_t params[16];
@@ -79,28 +76,40 @@ int wm_host_function_shared(const char* signature, WmHostFunction function, WmFu
     uint32_t param_count = 0u;
     uint32_t result_count = 0u;
     *out = NULL;
-    for (node = g_shared; node; node = node->next)
+    for (node = engine->imports.shared; node; node = node->next)
         if (node->function == function && strcmp(node->signature, signature) == 0)
         {
             *out = node->func;
             return 0;
         }
     if (wm_signature(signature, params, &param_count, &result, &result_count) != 0)
-        return WM_FAIL(HOST_FUNCTION_SIGNATURE);
-    if (!(node = (WmShared*)wm_malloc(sizeof(WmShared) + strlen(signature) + 1u)))
-        return E_MEMORY;
-    /* Shared by every module: the engine's, charged to no store. */
-    if (!(node->func = wm_host_function_new(params, param_count, &result, result_count, function, NULL)))
     {
-        wm_free(node);
-        return E_MEMORY;
+        engine->last_reason = WM_REASON_HOST_FUNCTION_SIGNATURE;
+        return -WM_EINVAL;
+    }
+    if (!(node = (WmShared*)wm_allocator_resize(&engine->allocator, NULL, sizeof(WmShared) + strlen(signature) + 1u)))
+    {
+        engine->last_reason = WM_REASON_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
+    }
+    /* Shared by every module: the engine's, charged to no store. */
+    if (!(node->func = wm_host_function_new_in(engine, params, param_count, &result, result_count, function, NULL)))
+    {
+        wm_allocator_resize(&engine->allocator, node, 0);
+        engine->last_reason = WM_REASON_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     memcpy(node->signature, signature, strlen(signature) + 1u);
     node->function = function;
-    node->next = g_shared;
-    g_shared = node;
+    node->next = engine->imports.shared;
+    engine->imports.shared = node;
     *out = node->func;
     return 0;
+}
+
+int wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out)
+{
+    return wm_host_function_shared_in(&wm_engine, signature, function, out);
 }
 
 static int name_is(const char* text, uint32_t length, const char* name)
@@ -111,18 +120,19 @@ static int name_is(const char* text, uint32_t length, const char* name)
 int wm_host_import_find(const WmModule* program, const char* module, uint32_t module_length, const char* name,
                              uint32_t name_length, WmFunc** out)
 {
+    WmEngine* engine = program ? wm_engine_of_module(program) : &wm_engine;
     *out = NULL;
     for (int absent = 0; absent < 2; ++absent)
-        for (const WmTableNode* node = g_tables; node; node = node->next)
+        for (const WmTableNode* node = engine->imports.tables; node; node = node->next)
         {
             const WmHostImports* t = node->table;
             if (!absent && t->functions && (!t->module || name_is(module, module_length, t->module)))
                 for (uint32_t i = 0; i < t->count; ++i)
                     if (name_is(name, name_length, t->functions[i].name))
-                        return wm_host_function_shared(t->functions[i].signature, t->functions[i].function, out);
+                        return wm_host_function_shared_in(engine, t->functions[i].signature, t->functions[i].function, out);
             if (t->find)
             {
-                int result = t->find(program, module, module_length, name, name_length, absent, out);
+                int result = t->find(engine, program, module, module_length, name, name_length, absent, out);
                 if (result || *out)
                     return result;
             }
@@ -136,20 +146,26 @@ int wm_host_imports_resolve(void* program, const char* module, uint32_t module_l
     out->kind = kind;
     out->as.func = NULL;
     if (kind != WM_EXTERN_FUNC)
-        return WM_FAIL(HOST_TABLES_ONLY_FUNCTIONS);
+        return WM_FAIL_IN(wm_engine_of_module((const WmModule*)program), HOST_TABLES_ONLY_FUNCTIONS);
     return wm_host_import_find((const WmModule*)program, module, module_length, name, name_length, &out->as.func);
 }
 
 /* Last, or with first before the tables attached so far. */
-static int table_attach(const WmPart* part, int first)
+static int table_attach(WmEngine* engine, const WmPart* part, int first)
 {
     const WmHostImports* table = (const WmHostImports*)part;
-    WmTableNode** at = &g_tables;
+    WmTableNode** at = &engine->imports.tables;
     WmTableNode* node;
     if (!table->functions && !table->find)
-        return WM_FAIL(HOST_IMPORTS_EMPTY);
-    if (!(node = (WmTableNode*)wm_malloc(sizeof(WmTableNode))))
-        return E_MEMORY;
+    {
+        engine->last_reason = WM_REASON_HOST_IMPORTS_EMPTY;
+        return -WM_EINVAL;
+    }
+    if (!(node = (WmTableNode*)wm_allocator_resize(&engine->allocator, NULL, sizeof(WmTableNode))))
+    {
+        engine->last_reason = WM_REASON_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
+    }
     while (!first && *at)
         at = &(*at)->next;
     node->table = table;
@@ -158,33 +174,56 @@ static int table_attach(const WmPart* part, int first)
     return 0;
 }
 
-static int tables_attach(const WmPart* part) { return table_attach(part, 0); }
-
-static int tables_attach_first(const WmPart* part) { return table_attach(part, 1); }
-
-/* The last table gone takes the shared functions with it: modules that used them are gone by then. */
-static int tables_detach(const WmPart* part)
+static int tables_attach(WmEngine* engine, const WmPart* part)
 {
-    for (WmTableNode** at = &g_tables; *at; at = &(*at)->next)
+    return table_attach(engine, part, 0);
+}
+
+static int tables_attach_first(WmEngine* engine, const WmPart* part)
+{
+    return table_attach(engine, part, 1);
+}
+
+static void free_shared(WmEngine* engine)
+{
+    while (engine->imports.shared)
+    {
+        WmShared* next = engine->imports.shared->next;
+        wm_host_function_free_in(engine, engine->imports.shared->func);
+        wm_allocator_resize(&engine->allocator, engine->imports.shared, 0);
+        engine->imports.shared = next;
+    }
+}
+
+#if WM_STORE_BYTES
+void wm_host_imports_free_shared(WmEngine* engine) { free_shared(engine); }
+#endif
+
+/*
+ * The last table gone takes the shared functions with it, unless a store or
+ * a module of the engine lives and may call them: they stay then, found
+ * again by a table attached later, until the last table goes with none
+ * alive or the engine is freed. Without WM_STORE_BYTES the engine counts
+ * neither.
+ */
+static int tables_detach(WmEngine* engine, const WmPart* part)
+{
+    for (WmTableNode** at = &engine->imports.tables; *at; at = &(*at)->next)
         if ((*at)->table == (const WmHostImports*)part)
         {
             WmTableNode* node = *at;
             *at = node->next;
-            wm_free(node);
+            wm_allocator_resize(&engine->allocator, node, 0);
             break;
         }
-    if (!g_tables)
-    {
-        while (g_shared)
-        {
-            WmShared* next = g_shared->next;
-            wm_host_function_free(g_shared->func);
-            wm_free(g_shared);
-            g_shared = next;
-        }
-    }
+#if WM_STORE_BYTES
+    if (engine->stores || engine->modules)
+        return 0;
+#endif
+    if (!engine->imports.tables)
+        free_shared(engine);
     return 0;
 }
 
-const WmPartKind wm_host_imports = {"host imports", tables_attach, tables_detach, 0};
-const WmPartKind wm_host_imports_first = {"host imports, first", tables_attach_first, tables_detach, 0};
+const WmPartKind wm_host_imports = {"host imports", tables_attach, tables_detach, 0, 0};
+const WmPartKind wm_host_imports_first = {"host imports, first", tables_attach_first, tables_detach, 0, 0};

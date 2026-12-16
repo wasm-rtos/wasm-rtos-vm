@@ -163,6 +163,10 @@ code cache's tuning, reading a module's imports one by one).
 
 int         wm_fail(int code, uint32_t reason);   /* keeps reason, returns -code: how every brick fails */
 uint32_t    wm_last_reason(void);                 /* why the last call failed: WM_REASON_... (wm_reasons.def) */
+int         wm_fail_in(WmEngine* engine, int code, uint32_t reason);  /* the same in an engine: a part's callbacks */
+WmEngine*   wm_engine_new(void);              /* another engine, empty (WM_STORE_BYTES; decision 67) */
+int         wm_engine_free(WmEngine* engine); /* refuses live stores or modules; retry a part's shutdown error */
+uint32_t    wm_last_reason_in(const WmEngine* engine);                /* the reason an engine keeps (decision 65) */
 const char* wm_reason_text(uint32_t reason);      /* "" unless a table of texts is listed */
 typedef struct WmReasonTexts { WmPart part; uint32_t first; uint32_t count; const char* const* texts; } WmReasonTexts;
 extern const WmReasonTexts wm_error_texts;        /* the engine's texts: "trap: integer divide by zero" */
@@ -200,6 +204,8 @@ uint32_t wm_type_slots(uint8_t type);   /* 32-bit slots a value takes: 2 for i64
 WmStore* wm_store_new(void* host);         /* what a program makes: instances, memories, tables, globals */
 void     wm_store_free(WmStore* store);    /* all of it, in whatever order it was made */
 void*    wm_store_host(const WmStore* store);
+WmEngine* wm_store_engine(const WmStore* store);   /* its engine; the default one for NULL (decision 66) */
+WmStore* wm_store_new_in(WmEngine* engine, void* host);   /* in engine; another than the default needs WM_STORE_BYTES */
 
 /* Asked before a store's memory or table is made or grows: what they would then hold. 0 refuses. */
 typedef int (*WmStoreGrowing)(void* host, WmStore* store, uint8_t kind, size_t bytes);
@@ -211,6 +217,9 @@ typedef struct WmStoreLimit { WmPart part; WmStoreGrowing growing; } WmStoreLimi
 ```c
 /* In store; store NULL: the engine's, shared by any instance. bytes must outlive the module. */
 int      wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
+/* Shared in engine: any store of that engine instantiates it, another engine's refuses (decision 66). */
+int      wm_module_load_in(WmEngine* engine, WmModule** out, const uint8_t* bytes, uint32_t size);
+WmEngine* wm_module_engine(const WmModule* module);   /* its store's, or the one it is shared in */
 void     wm_module_free(WmModule* module);
 /* The type a function import declares, for a resolver that makes the function: 0 when it is not one. */
 int      wm_module_import_type(const WmModule* module, const char* name,
@@ -248,11 +257,13 @@ wm_instance_new(&inst, store, module, rt, wm_host_imports_resolve, module);
 ```c
 /* A part: a constant structure whose first field is its kind; nothing is copied, it stays while attached. */
 typedef const struct WmPartKind* WmPart;
+typedef struct WmEngine WmEngine;   /* the default one, and those of wm_engine_new */
 typedef struct WmPartKind {
     const char* name;
-    int (*attach)(const WmPart*);
-    int (*detach)(const WmPart*);   /* NULL: stays until wm_parts_detach_all */
+    int (*attach)(WmEngine*, const WmPart*);
+    int (*detach)(WmEngine*, const WmPart*);   /* NULL: stays until wm_parts_detach_all */
     uint8_t first;                  /* 1: before the other parts of a call, wherever listed (allocators) */
+    uint8_t default_engine;         /* 1: the host's once for every engine (a kernel, a port): another refuses it */
 } WmPartKind;
 
 int            wm_parts_attach(const WmPart* const* parts, uint32_t count);
@@ -260,6 +271,11 @@ int            wm_part_attach(const WmPart* part);    /* later: seen by modules 
 int            wm_part_detach(const WmPart* part);    /* one attached alone, whose kind can detach */
 void           wm_parts_detach_all(void);             /* the last first */
 const WmPart*  wm_part_failed(void);                  /* the part whose attach failed; (*part)->name its kind */
+/* The same for another engine (wm_engine_new): its own allocators, imports, loop; detached when it is freed. */
+int            wm_parts_attach_in(WmEngine* engine, const WmPart* const* parts, uint32_t count);
+int            wm_part_attach_in(WmEngine* engine, const WmPart* part);
+int            wm_part_detach_in(WmEngine* engine, const WmPart* part);
+const WmPart*  wm_part_failed_in(const WmEngine* engine);
 
 extern const WmPart wm_fast, wm_paging;               /* the register loop, paging: kinds alone */
 typedef struct WmPartList { WmPart part; const WmPart* const* parts; uint32_t count; } WmPartList;   /* wm_part_list */
@@ -275,6 +291,8 @@ int      wm_host_import_find(const WmModule* program, const char* module, uint32
 int      wm_host_imports_resolve(void* program, const char* module, uint32_t module_length, const char* name,
                                  uint32_t name_length, uint8_t kind, WmExtern* out);
 int      wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out);
+/* The same in the engine a find callback is handed. */
+int      wm_host_function_shared_in(WmEngine* engine, const char* signature, WmHostFunction function, WmFunc** out);
 ```
 
 ### Host functions, globals, tables
@@ -436,6 +454,10 @@ int      wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t mo
 int      wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t module_length,
                                 const char* name, WmFunc** out);
 void     wm_wasi_free(void);   /* the functions both made, given back */
+/* The same in a given engine: a find callback's, with WM_STORE_BYTES. */
+int      wm_wasi_resolve_in(WmEngine* engine, const WmWasiHost* host, const char* module, uint32_t module_length,
+                            const char* name, uint32_t name_length, WmFunc** out);
+void     wm_wasi_free_in(WmEngine* engine);
 ```
 
 Clocks, `poll_oneoff` on clocks, `sched_yield`, the standard streams,

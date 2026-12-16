@@ -1,10 +1,10 @@
 /* Runtimes: a call's stack and frames, fuel, calling and resuming, and the trace of a trapped call. */
 #include "wm_internal.h"
 
-#if WM_TRACKS_CALLERS
-static WmRuntime* g_runtimes;
-
-WmRuntime* wm_runtimes(void) { return g_runtimes; }
+#if WM_HAS_MMU && WM_MEMORY_ALWAYS_PAGED
+WmEngine wm_engine = {.paging = &wm_default_paging};
+#else
+WmEngine wm_engine;
 #endif
 
 void wm_set_makes_code(WmRuntime* runtime, int makes)
@@ -26,8 +26,11 @@ WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_fra
     uint32_t frames = WM_STACK_START && WM_STACK_START / 32u < max_frames ? WM_STACK_START / 32u : max_frames;
     if (!rt)
         return NULL;
+#if WM_TRACKS_CALLERS
+    WmEngine* engine = wm_engine_of_store(store);
+#endif
 #if WM_HAS_MMU
-    rt->tlb = &wm_tlb_default;
+    rt->tlb = &engine->tlb;
 #endif
     /* One slot below the stack, 0: the fast loop reads the top of an empty stack there. */
     rt->stack = (uint32_t*)wm_store_malloc(store, ((size_t)slots + 2u) * sizeof(uint32_t));
@@ -51,8 +54,8 @@ WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_fra
     rt->makes_code = 1;
 #endif
 #if WM_TRACKS_CALLERS
-    rt->next = g_runtimes;
-    g_runtimes = rt;
+    rt->next = engine->runtimes;
+    engine->runtimes = rt;
 #endif
     wm_store_link(store, WM_LIST(runtimes), &rt->owned);
     return rt;
@@ -62,15 +65,16 @@ void wm_runtime_free(WmRuntime* rt)
 {
     if (!rt)
         return;
-    wm_store_unlink(&rt->owned, WM_LIST(runtimes));
 #if WM_TRACKS_CALLERS
-    for (WmRuntime** at = &g_runtimes; *at; at = &(*at)->next)
+    WmEngine* engine = wm_engine_of_store(rt->owned.store);
+    for (WmRuntime** at = &engine->runtimes; *at; at = &(*at)->next)
         if (*at == rt)
         {
             *at = rt->next;
             break;
         }
 #endif
+    wm_store_unlink(&rt->owned, WM_LIST(runtimes));
     if (rt->stack)
         wm_free(rt->stack - 1);
     wm_free(rt->frames);
@@ -99,14 +103,14 @@ int wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames)
     uint32_t had = (uint32_t)(rt->stack_end - rt->stack);
     uint32_t count = rt->max_frames ? rt->max_frames : 1u;
     if (slots > rt->stack_limit || frames > rt->frames_limit || (slots > had && rt->nesting > 1u))
-        return WM_FAIL(CALL_STACK_EXHAUSTED);
+        return WM_FAIL_IN(wm_runtime_engine(rt), CALL_STACK_EXHAUSTED);
     if (frames > rt->max_frames)
     {
         WmFrame* moved;
         while (count < frames)
             count = count * 2u < rt->frames_limit ? count * 2u : rt->frames_limit;
         if (!(moved = (WmFrame*)wm_store_allocate(rt->owned.store, rt->frames, ((size_t)count + 1u) * sizeof(WmFrame))))
-            return E_MEMORY;
+            return E_MEMORY_IN(wm_runtime_engine(rt));
         rt->frames = moved;
         rt->max_frames = count;
     }
@@ -118,7 +122,7 @@ int wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames)
         while (size < slots)
             size = size * 2u < rt->stack_limit ? size * 2u : rt->stack_limit;
         if (!(block = (uint32_t*)wm_store_allocate(rt->owned.store, NULL, ((size_t)size + 2u) * sizeof(uint32_t))))
-            return E_MEMORY;
+            return E_MEMORY_IN(wm_runtime_engine(rt));
         /* The slot below, the stack, and the rest filled as a new one is. */
         stack = block + 1;
         memcpy(block, rt->stack - 1, ((size_t)had + 2u) * sizeof(uint32_t));
@@ -166,7 +170,7 @@ int wm_trap(WmRuntime* rt, int trap)
     if (!rt->host_trap)
     {
         rt->host_trap = trap;
-        rt->host_reason = (uint16_t)wm_last_reason();
+        rt->host_reason = (uint16_t)wm_engine_reason(wm_runtime_engine(rt));
     }
     return trap;
 }
@@ -214,12 +218,14 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
     /* A host function calling in: its caller keeps its records while this call runs. */
     WmNest nest;
 #endif
+    if (f->instance && wm_engine_of_store(f->instance->owned.store) != wm_engine_of_store(rt->owned.store))
+        return WM_FAIL_IN(wm_runtime_engine(rt), CALL_ENGINE_MISMATCH);
     uint32_t room = f->param_slots > f->result_slots ? f->param_slots : f->result_slots;
     /* The outermost call may grow the stack; one a host function makes may not (wm_stack_room). */
     if ((uint32_t)(rt->stack_end - rt->sp) < room)
     {
         if (rt->nesting)
-            return WM_FAIL(CALL_STACK_EXHAUSTED);
+            return WM_FAIL_IN(wm_runtime_engine(rt), CALL_STACK_EXHAUSTED);
         if ((result = wm_stack_room(rt, (size_t)(rt->sp - rt->stack) + room, rt->depth)))
             return result;
     }
@@ -228,7 +234,7 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
     if (f->param_slots)
     {
         if (!args)
-            return WM_FAIL(ARGUMENTS_MISSING);
+            return WM_FAIL_IN(wm_runtime_engine(rt), ARGUMENTS_MISSING);
         memcpy(base, args, f->param_slots * 4u);
     }
     rt->trap_code = NULL;
@@ -260,14 +266,14 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
     else if (f->code)
         result = wm_execute(rt, f->code, f->instance, 0);
     else
-        result = WM_FAIL(UNLINKED_IMPORT);
+        result = WM_FAIL_IN(wm_runtime_engine(rt), UNLINKED_IMPORT);
     return finish(rt, f, at, depth, result, results);
 }
 
 int wm_resume(WmRuntime* rt, uint32_t* results)
 {
     if (!rt->suspended)
-        return WM_FAIL(NOTHING_TO_RESUME);
+        return WM_FAIL_IN(wm_runtime_engine(rt), NOTHING_TO_RESUME);
     rt->trap_code = NULL;
     /* Every instance with a call on the stack may run again, and change its memory. */
     WM_MEMORY_CHANGES(rt->saved.inst->memory);
