@@ -1,0 +1,11 @@
+(module
+  (import "env" "hook" (func $hook (result i32)))
+  (memory 1)
+  (func (export "div") (param i32 i32) (result i32)
+    (i32.div_s (local.get 0) (local.get 1)))
+  (func (export "trunc") (param f32) (result i32)
+    (i32.trunc_f32_s (local.get 0)))
+  (func (export "load") (param i32) (result i32)
+    (i32.load (local.get 0)))
+  (func (export "hook") (result i32)
+    (call $hook)))

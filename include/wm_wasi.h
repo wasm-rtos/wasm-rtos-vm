@@ -38,7 +38,7 @@ typedef struct WmWasiHost
     uint32_t (*write)(void* context, WmRuntime* runtime, uint32_t fd, const void* data, uint32_t length);
     /* The program's arguments, argv[0] its name; NULL: none. */
     uint32_t (*args)(void* context, WmRuntime* runtime, const char* const** out_argv);
-    /* Random bytes; NULL: a generator of the module's own (not for secrets). */
+    /* Random bytes; NULL: the engine's generator (not for secrets). */
     void (*random)(void* context, void* out, uint32_t length);
     /* proc_exit: the trap that ends the program with the code. */
     int (*exit)(void* context, WmRuntime* runtime, uint32_t code);
@@ -49,6 +49,8 @@ typedef struct WmWasiHost
  * user (kept until wm_wasi_free): *out NULL when this module does not
  * answer it (another module, or a file call).
  */
+int wm_wasi_resolve_in(WmEngine* engine, const WmWasiHost* host, const char* module, uint32_t module_length,
+                       const char* name, uint32_t name_length, WmFunc** out);
 int wm_wasi_resolve(const WmWasiHost* host, const char* module, uint32_t module_length, const char* name,
                          uint32_t name_length, WmFunc** out);
 /*
@@ -61,5 +63,6 @@ int wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t
                                 const char* name, WmFunc** out);
 /* The functions both made, given back. */
 void wm_wasi_free(void);
+void wm_wasi_free_in(WmEngine* engine);
 
 #endif

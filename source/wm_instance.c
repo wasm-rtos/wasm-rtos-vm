@@ -46,7 +46,7 @@ static int wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* ou
             {
                 WmFunc* f = wm_instance_func(instance, wm_leb_u32(&p));
                 if (!f)
-                    return E_MEMORY;
+                    return E_MEMORY_IN(wm_engine_of_store(instance->owned.store));
                 value = (uintptr_t)f;
                 break;
             }
@@ -57,7 +57,7 @@ static int wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* ou
                 /* Extended constant expressions: the two values on top, i32 wrapped to 32 bits. */
                 WmConst b;
                 if (depth < 2u)
-                    return WM_FAIL(CONSTANT_EXPRESSION_REQUIRED);
+                    return WM_FAIL_IN(wm_engine_of_store(instance->owned.store), CONSTANT_EXPRESSION_REQUIRED);
                 b = stack[--depth];
                 value = stack[--depth];
                 if (op == WM_OP_I32_ADD || op == WM_OP_I64_ADD)
@@ -70,10 +70,10 @@ static int wm_eval_const(WmInstance* instance, const uint8_t* expr, uint64_t* ou
                     value = (uint32_t)value;
                 break;
             }
-            default: return WM_FAIL(CONSTANT_EXPRESSION_REQUIRED);
+            default: return WM_FAIL_IN(wm_engine_of_store(instance->owned.store), CONSTANT_EXPRESSION_REQUIRED);
         }
         if (depth == WM_CONST_DEPTH)
-            return WM_FAIL(CONSTANT_EXPRESSION_REQUIRED);
+            return WM_FAIL_IN(wm_engine_of_store(instance->owned.store), CONSTANT_EXPRESSION_REQUIRED);
         stack[depth++] = value;
     }
 }
@@ -94,12 +94,13 @@ static int limits_match(uint32_t size, uint32_t max, int has_max, const WmLimits
     return 1;
 }
 
-#define E_INCOMPATIBLE WM_FAIL(INCOMPATIBLE_IMPORT_TYPE)
+#define E_INCOMPATIBLE(engine) WM_FAIL_IN(engine, INCOMPATIBLE_IMPORT_TYPE)
 
 /* The imports, through the resolver; a kept memory (decision 24) is the memory import's, not asked for. */
 static int link_imports(WmInstance* inst, WmResolver resolver, void* context, WmMemory* kept)
 {
     const WmModule* m = inst->module;
+    WmEngine* engine = wm_engine_of_store(inst->owned.store);
     for (uint32_t i = 0; i < m->import_count; ++i)
     {
         const WmImport* imp = &m->imports[i];
@@ -114,11 +115,11 @@ static int link_imports(WmInstance* inst, WmResolver resolver, void* context, Wm
         else
             result = resolver ? resolver(context, (const char*)imp->module, imp->module_length, (const char*)imp->name,
                                          imp->name_length, imp->kind, &ext)
-                              : WM_FAIL(UNKNOWN_IMPORT);
+                              : WM_FAIL_IN(wm_engine_of_store(inst->owned.store), UNKNOWN_IMPORT);
         if (result)
             return result;
         if (ext.kind != imp->kind)
-            return E_INCOMPATIBLE;
+            return E_INCOMPATIBLE(wm_engine_of_store(inst->owned.store));
         switch (imp->kind)
         {
             case WM_EXTERN_FUNC:
@@ -128,8 +129,8 @@ static int link_imports(WmInstance* inst, WmResolver resolver, void* context, Wm
                 /* Unresolved: it gets a stub of this instance that traps until linked. */
                 if (!f)
                     break;
-                if (!wm_func_has_type(f, t))
-                    return E_INCOMPATIBLE;
+                if ((f->instance && wm_engine_of_store(f->instance->owned.store) != engine) || !wm_func_has_type(f, t))
+                    return E_INCOMPATIBLE(wm_engine_of_store(inst->owned.store));
                 inst->funcs[imp->index] = f;
                 break;
             }
@@ -139,16 +140,16 @@ static int link_imports(WmInstance* inst, WmResolver resolver, void* context, Wm
                 const WmTableType* wanted = &m->tables[imp->index];
                 if (!t || t->type != wanted->type ||
                     !limits_match(t->size, t->max, t->max != WM_NONE, &wanted->limits))
-                    return E_INCOMPATIBLE;
+                    return E_INCOMPATIBLE(wm_engine_of_store(inst->owned.store));
                 inst->tables[imp->index] = t;
                 break;
             }
             case WM_EXTERN_MEMORY:
             {
                 WmMemory* mem = ext.as.memory;
-                if (!mem || mem->page_log2 != m->memory.page_log2 ||
+                if (!mem || wm_engine_of_store(mem->owned.store) != engine || mem->page_log2 != m->memory.page_log2 ||
                     !limits_match(mem->pages, mem->max_pages, mem->max_pages != WM_NONE, &m->memory))
-                    return E_INCOMPATIBLE;
+                    return E_INCOMPATIBLE(wm_engine_of_store(inst->owned.store));
                 inst->memory = mem;
                 break;
             }
@@ -157,7 +158,7 @@ static int link_imports(WmInstance* inst, WmResolver resolver, void* context, Wm
                 WmGlobal* g = ext.as.global;
                 const WmGlobalType* wanted = &m->globals[imp->index];
                 if (!g || g->type != wanted->type || g->mutable_ != wanted->mutable_)
-                    return E_INCOMPATIBLE;
+                    return E_INCOMPATIBLE(wm_engine_of_store(inst->owned.store));
                 inst->globals[imp->index] = g;
                 break;
             }
@@ -179,7 +180,7 @@ static int elem_item(WmInstance* inst, const WmElemSegment* s, const uint8_t** p
         return result == -WM_ENOMEM ? result : 0;
     }
     if (!(f = wm_instance_func(inst, wm_leb_u32(p))))
-        return E_MEMORY;
+        return E_MEMORY_IN(wm_engine_of_store(inst->owned.store));
     *out = (uintptr_t)f;
     return 0;
 }
@@ -195,7 +196,7 @@ int wm_table_init(WmInstance* inst, uint32_t segment, WmTable* table, uint32_t d
     uintptr_t item;
     int result = 0;
     if (wm_out_of_bounds(src, count, size) || wm_out_of_bounds(dst, count, table->size))
-        return WM_FAIL(OUT_OF_BOUNDS_TABLE_ACCESS);
+        return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), OUT_OF_BOUNDS_TABLE_ACCESS);
     for (uint32_t i = 0; i < src && !result; ++i)
         result = elem_item(inst, s, &p, &item);
     for (uint32_t i = 0; i < count && !result; ++i)
@@ -234,7 +235,7 @@ static int initialize(WmInstance* inst, int kept_memory)
             offset = (uint32_t)value;
             /* No memory for a data segment only in a module not validated. */
             if (!inst->memory || wm_out_of_bounds(offset, s->size, WM_MEMORY_SIZE(inst->memory)))
-                return WM_FAIL(OUT_OF_BOUNDS_MEMORY_ACCESS);
+                return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
             /* A memory kept from before has its bytes already. */
             if (kept_memory)
             {
@@ -243,7 +244,7 @@ static int initialize(WmInstance* inst, int kept_memory)
             }
 #if WM_HAS_MMU
             if (wm_memory_write(inst->memory, offset, s->data, s->size))
-                return E_MEMORY;
+                return E_MEMORY_IN(wm_engine_of_store(inst->owned.store));
 #else
             for (uint32_t k = 0; k < s->size; ++k)
                 inst->memory->data[offset + k] = WM_RD8(s->data + k);
@@ -277,7 +278,7 @@ static int make_stubs(WmInstance* inst)
     for (uint32_t i = 0; i < imports; ++i)
         count += inst->funcs[i] == NULL;
     if (count && !(inst->stubs = (WmFunc*)wm_store_calloc(inst->owned.store, count, sizeof(WmFunc))))
-        return E_MEMORY;
+        return E_MEMORY_IN(wm_engine_of_store(inst->owned.store));
     for (uint32_t i = 0, k = 0; i < imports; ++i)
         if (!inst->funcs[i])
             func_init(&inst->stubs[k++], inst, i);
@@ -307,9 +308,14 @@ static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime*
     uint32_t own_globals = m->global_count - m->global_imports;
 
     *out = NULL;
+    WmEngine* engine = wm_engine_of_store(store);
+    if (engine != wm_engine_of_module(m))
+        return E_INCOMPATIBLE(engine);
+    if (runtime && engine != wm_engine_of_store(runtime->owned.store))
+        return WM_FAIL_IN(engine, CALL_ENGINE_MISMATCH);
     inst = (WmInstance*)wm_store_calloc(store, 1, sizeof(WmInstance));
     if (!inst)
-        return E_MEMORY;
+        return E_MEMORY_IN(engine);
     inst->module = m;
     ++m->instance_count;
     wm_store_link(store, WM_LIST(instances), &inst->owned);
@@ -324,7 +330,7 @@ static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime*
         !inst->own_tables || !inst->elem_dropped || !inst->data_dropped)
     {
         wm_instance_free(inst);
-        return E_MEMORY;
+        return E_MEMORY_IN(engine);
     }
 
     if ((result = link_imports(inst, resolver, context, kept)) || (result = make_stubs(inst)))
@@ -356,7 +362,7 @@ static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime*
         if (!wm_store_may_grow(store, WM_EXTERN_TABLE, (size_t)type->limits.min * sizeof(uintptr_t)))
         {
             wm_instance_free(inst);
-            return E_MEMORY;
+            return E_MEMORY_IN(engine);
         }
         t->size = type->limits.min;
         t->elems = (uintptr_t*)wm_store_calloc(store, t->size + 1u, sizeof(uintptr_t));
@@ -364,7 +370,7 @@ static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime*
         if (!t->elems)
         {
             wm_instance_free(inst);
-            return E_MEMORY;
+            return E_MEMORY_IN(engine);
         }
     }
     /* A kept memory the module imports was bound with the imports, and stays the caller's. */
@@ -373,7 +379,7 @@ static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime*
         if (inst->memory != kept)
         {
             wm_instance_free(inst);
-            return E_INCOMPATIBLE;
+            return E_INCOMPATIBLE(engine);
         }
     }
     else if (kept)
@@ -382,7 +388,7 @@ static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime*
             !limits_match(kept->pages, kept->max_pages, kept->max_pages != WM_NONE, &m->memory))
         {
             wm_instance_free(inst);
-            return E_INCOMPATIBLE;
+            return E_INCOMPATIBLE(engine);
         }
         /* The store's, kept when the instance goes. */
         inst->memory = kept;
@@ -395,7 +401,7 @@ static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime*
         if (!inst->memory)
         {
             wm_instance_free(inst);
-            return E_MEMORY;
+            return E_MEMORY_IN(engine);
         }
     }
 
@@ -426,11 +432,11 @@ int wm_instance_new_with_memory(WmInstance** out, WmStore* store, WmModule* m, W
     *out = NULL;
     /* A store builds only on a memory of its own. */
     if (!memory || memory->owned.store != store)
-        return E_INCOMPATIBLE;
+        return E_INCOMPATIBLE(wm_engine_of_store(store));
     result = instantiate(out, store, m, NULL, resolver, context, memory);
     /* Not taken: it stays the caller's (the store's). */
     if (!*out || (*out)->memory != memory)
-        return result ? result : E_INCOMPATIBLE;
+        return result ? result : E_INCOMPATIBLE(wm_engine_of_store(store));
     return result;
 }
 
@@ -440,8 +446,10 @@ int wm_instance_start(WmInstance* inst, WmRuntime* runtime)
     WmFunc* start;
     if (inst->module->start == WM_NONE || inst->started)
         return 0;
+    if (wm_engine_of_store(runtime->owned.store) != wm_engine_of_store(inst->owned.store))
+        return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), CALL_ENGINE_MISMATCH);
     if (!(start = wm_instance_func(inst, inst->module->start)))
-        return E_MEMORY;
+        return E_MEMORY_IN(wm_engine_of_store(inst->owned.store));
     inst->started = 1;
     return wm_call(runtime, start, NULL, NULL);
 }
@@ -486,7 +494,7 @@ int wm_instance_export(WmInstance* inst, const char* name, uint32_t length, WmEx
         {
             case WM_EXTERN_FUNC:
                 if (!(out->as.func = wm_instance_func(inst, e->index)))
-                    return E_MEMORY;
+                    return E_MEMORY_IN(wm_engine_of_store(inst->owned.store));
                 break;
             case WM_EXTERN_TABLE: out->as.table = inst->tables[e->index]; break;
             case WM_EXTERN_MEMORY: out->as.memory = inst->memory; break;
@@ -494,7 +502,7 @@ int wm_instance_export(WmInstance* inst, const char* name, uint32_t length, WmEx
         }
         return 0;
     }
-    return WM_FAIL(UNKNOWN_EXPORT);
+    return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), UNKNOWN_EXPORT);
 }
 
 WmMemory* wm_instance_memory(const WmInstance* inst) { return inst->memory; }
@@ -509,10 +517,6 @@ typedef struct WmCounted
     uint64_t time;
 } WmCounted;
 
-static const WmProfile* g_profile;
-/* The call that counts, set by the first wm_set_profile: a host that never profiles links none of it. */
-static WmHostFunction g_counted_call;
-
 static int counted_call(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
     WmCounted* c = (WmCounted*)user;
@@ -523,18 +527,18 @@ static int counted_call(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* me
     return result;
 }
 
-void wm_set_profile(const WmProfile* profile)
+void wm_set_profile(WmEngine* engine, const WmProfile* profile)
 {
     /* NULL stops counting the functions made next; those made counted stay so, and are freed as such. */
-    g_profile = profile;
+    engine->profile.port = profile;
     if (profile)
-        g_counted_call = counted_call;
+        engine->profile.call = counted_call;
 }
 
-int wm_host_function_counts(const WmFunc* f, uint32_t* calls, uint64_t* time)
+int wm_host_function_counts_in(const WmEngine* engine, const WmFunc* f, uint32_t* calls, uint64_t* time)
 {
     const WmCounted* c;
-    if (!f || !g_counted_call || f->host != g_counted_call)
+    if (!f || !engine->profile.call || f->host != engine->profile.call)
         return 0;
     c = (const WmCounted*)f->user;
     *calls = c->calls;
@@ -542,17 +546,33 @@ int wm_host_function_counts(const WmFunc* f, uint32_t* calls, uint64_t* time)
     return 1;
 }
 
-WmFunc* wm_host_function_new(const uint8_t* params, uint32_t param_count, const uint8_t* results,
-                             uint32_t result_count, WmHostFunction function, void* user)
+int wm_host_function_counts(const WmFunc* f, uint32_t* calls, uint64_t* time)
 {
-    /* Its counts first when profiled, then the function, its type and the type's bytes, in one block. */
-    size_t counted = g_profile ? sizeof(WmCounted) : 0u;
-    uint8_t* block = param_count > WM_MAX_SLOTS / 2u || result_count > WM_MAX_SLOTS / 2u
-                         ? NULL
-                         : (uint8_t*)wm_calloc(1, counted + sizeof(WmFunc) + sizeof(WmType) + param_count + result_count);
-    WmFunc* f = block ? (WmFunc*)(block + counted) : NULL;
+    return wm_host_function_counts_in(&wm_engine, f, calls, time);
+}
+
+WmFunc* wm_host_function_new_in(WmEngine* engine, const uint8_t* params, uint32_t param_count,
+                               const uint8_t* results, uint32_t result_count, WmHostFunction function, void* user)
+{
+    /* Counts, when enabled, precede the function and its signature. */
+    size_t counted = engine->profile.port ? sizeof(WmCounted) : 0u;
+    uint8_t* block;
+    WmFunc* f;
     WmType* t;
     uint8_t* types;
+    size_t size;
+    if (param_count > WM_MAX_SLOTS / 2u || result_count > WM_MAX_SLOTS / 2u)
+        return NULL;
+    size = counted + sizeof(WmFunc) + sizeof(WmType) + param_count + result_count;
+    if (engine == &wm_engine)
+        block = (uint8_t*)wm_calloc(1, size);
+    else
+    {
+        block = (uint8_t*)wm_allocator_resize(&engine->allocator, NULL, size);
+        if (block)
+            memset(block, 0, size);
+    }
+    f = block ? (WmFunc*)(block + counted) : NULL;
     if (!f)
         return NULL;
     t = (WmType*)(f + 1);
@@ -578,18 +598,32 @@ WmFunc* wm_host_function_new(const uint8_t* params, uint32_t param_count, const 
         WmCounted* c = (WmCounted*)block;
         c->host = function;
         c->user = user;
-        c->profile = g_profile;
-        f->host = g_counted_call;
+        c->profile = engine->profile.port;
+        f->host = engine->profile.call;
         f->user = c;
     }
     return f;
 }
 
-void wm_host_function_free(WmFunc* f)
+WmFunc* wm_host_function_new(const uint8_t* params, uint32_t param_count, const uint8_t* results,
+                             uint32_t result_count, WmHostFunction function, void* user)
 {
-    /* A counted one's block starts at its counts. */
-    wm_free(f && g_counted_call && f->host == g_counted_call ? (void*)f->user : (void*)f);
+    return wm_host_function_new_in(&wm_engine, params, param_count, results, result_count, function, user);
 }
+
+void wm_host_function_free_in(WmEngine* engine, WmFunc* f)
+{
+    if (!f)
+        return;
+    /* A counted one's block starts at its counts. */
+    void* block = engine->profile.call && f->host == engine->profile.call ? (void*)f->user : (void*)f;
+    if (engine == &wm_engine)
+        wm_free(block);
+    else
+        wm_allocator_resize(&engine->allocator, block, 0);
+}
+
+void wm_host_function_free(WmFunc* f) { wm_host_function_free_in(&wm_engine, f); }
 
 void wm_func_type(const WmFunc* f, const uint8_t** params, uint32_t* param_count, const uint8_t** results,
                   uint32_t* result_count)
@@ -680,9 +714,9 @@ WmFunc* wm_table_get(const WmTable* t, uint32_t index)
 int wm_table_set(WmTable* t, uint32_t index, WmFunc* func)
 {
     if (t->type != WM_FUNCREF)
-        return E_INCOMPATIBLE;
+        return E_INCOMPATIBLE(wm_engine_of_store(t->store));
     if (index >= t->size)
-        return WM_FAIL(OUT_OF_BOUNDS_TABLE_ACCESS);
+        return WM_FAIL_IN(wm_engine_of_store(t->store), OUT_OF_BOUNDS_TABLE_ACCESS);
     t->elems[index] = (uintptr_t)func;
     return 0;
 }
@@ -694,14 +728,15 @@ int wm_instance_link_function(WmInstance* inst, uint32_t index, WmFunc* func)
 {
     WmFunc* stub;
     if (index >= inst->module->func_imports || !func)
-        return WM_FAIL(UNKNOWN_FUNCTION_IMPORT);
+        return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), UNKNOWN_FUNCTION_IMPORT);
     stub = inst->funcs[index];
     if (!unlinked(inst, stub))
-        return WM_FAIL(IMPORT_ALREADY_LINKED);
+        return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), IMPORT_ALREADY_LINKED);
     if (func->instance && unlinked(func->instance, func))
-        return WM_FAIL(IMPORT_NOT_LINKED_YET);
-    if (!wm_func_has_type(func, stub->type))
-        return E_INCOMPATIBLE;
+        return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), IMPORT_NOT_LINKED_YET);
+    if ((func->instance && wm_engine_of_store(func->instance->owned.store) != wm_engine_of_store(inst->owned.store)) ||
+        !wm_func_has_type(func, stub->type))
+        return E_INCOMPATIBLE(wm_engine_of_store(inst->owned.store));
     *stub = *func;
     return 0;
 }

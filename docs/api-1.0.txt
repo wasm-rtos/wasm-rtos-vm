@@ -51,6 +51,7 @@ WM_STORE_BYTES
 WmAllocator
 WmAllocatorPart
 WmCodeImages
+WmEngine
 WmExtern
 WmExternType
 WmFramePool
@@ -89,7 +90,10 @@ wm_code_cache_trim
 wm_code_image_map
 wm_code_image_write
 wm_disable_fuel
+wm_engine_free
+wm_engine_new
 wm_fail
+wm_fail_in
 wm_frame_get
 wm_frame_put
 wm_frame_size
@@ -107,6 +111,7 @@ wm_host_function_counts
 wm_host_function_free
 wm_host_function_new
 wm_host_function_shared
+wm_host_function_shared_in
 wm_host_import_find
 wm_host_imports_resolve
 wm_instance_export
@@ -119,6 +124,7 @@ wm_instance_start
 wm_is_fuel_enabled
 wm_is_suspended
 wm_last_reason
+wm_last_reason_in
 wm_memory_block_frames
 wm_memory_block_in
 wm_memory_block_out
@@ -149,6 +155,8 @@ wm_module_import_type
 wm_module_imports
 wm_module_instance_count
 wm_module_load
+wm_module_load_in
+wm_module_engine
 wm_module_memories
 wm_module_on_unused
 wm_module_predecoded
@@ -157,9 +165,13 @@ wm_module_tables
 wm_pager_hand
 wm_pager_resident
 wm_part_attach
+wm_part_attach_in
 wm_part_detach
+wm_part_detach_in
 wm_part_failed
+wm_part_failed_in
 wm_parts_attach
+wm_parts_attach_in
 wm_parts_detach_all
 wm_reason_text
 wm_resume
@@ -175,10 +187,12 @@ wm_snapshot_write
 wm_snapshot_write_state
 wm_store_allocate
 wm_store_bytes
+wm_store_engine
 wm_store_free
 wm_store_host
 wm_store_memory
 wm_store_new
+wm_store_new_in
 wm_store_peak_bytes
 wm_store_release
 wm_table_free
@@ -197,8 +211,10 @@ WmWasiHost
 uint32_t
 uint64_t
 wm_wasi_free
+wm_wasi_free_in
 wm_wasi_resolve
 wm_wasi_resolve_absent
+wm_wasi_resolve_in
 
 # include/wm_heap.h
 WmHeap

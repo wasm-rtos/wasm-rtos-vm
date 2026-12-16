@@ -2,7 +2,7 @@
  * Linear memory: made, grown, freed, read and written. A memory is one
  * block when the heap has room for it; when it has not, and paging is listed
  * (wm_paging), it is paged, and these functions go on through
- * wm_paging_ops (wm_paging.c). The interpreter reaches a one-block memory
+ * its engine's paging table (wm_paging.c). The interpreter reaches a one-block memory
  * directly and a paged one through the TLB (wm_exec.c); everything else
  * (segments, bulk instructions, snapshots, the host) goes through here.
  */
@@ -33,8 +33,9 @@ WmMemory* wm_memory_new(WmStore* store, uint32_t pages, uint32_t max_pages, uint
     mem->max_pages = max_pages;
     mem->page_log2 = page_log2;
 #if WM_HAS_MMU
-    if (wm_paging_ops ? !wm_paging_ops->make(mem, store, size)
-                  : !(mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1)))
+    const WmPaging* paging = wm_engine_of_store(store)->paging;
+    if (paging ? !paging->make(mem, store, size)
+               : !(mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1)))
 #else
     if (!(mem->data = (uint8_t*)wm_store_calloc(store, (size_t)size + 1u, 1)))
 #endif
@@ -50,10 +51,13 @@ void wm_memory_free(WmMemory* mem)
 {
     if (!mem)
         return;
+#if WM_HAS_MMU
+    WmEngine* engine = wm_engine_of_store(mem->owned.store);
+#endif
     wm_store_unlink(&mem->owned, WM_LIST(memories));
 #if WM_HAS_MMU
-    if (wm_paging_ops)
-        wm_paging_ops->release(mem);
+    if (engine->paging)
+        engine->paging->release(mem, engine);
 #endif
     wm_free(mem->data);
     wm_free(mem);
@@ -72,7 +76,7 @@ uint32_t wm_memory_resident(const WmMemory* mem)
         return (uint32_t)WM_MEMORY_SIZE(mem);
 #if WM_HAS_MMU
     /* Paged: only with paging added. */
-    return wm_paging_ops->resident(mem);
+    return wm_engine_of_store(mem->owned.store)->paging->resident(mem);
 #else
     return 0;
 #endif
@@ -94,8 +98,9 @@ uint32_t wm_memory_grow(WmMemory* mem, uint32_t delta)
         return WM_NONE;
     WM_MEMORY_CHANGES(mem);
 #if WM_HAS_MMU
-    if (wm_paging_ops)
-        return wm_paging_ops->grow(mem, old, delta, pages, size);
+    const WmPaging* paging = wm_engine_of_store(mem->owned.store)->paging;
+    if (paging)
+        return paging->grow(mem, old, delta, pages, size);
 #endif
     if (mem->data)
     {
@@ -118,14 +123,14 @@ int wm_memory_pointer(WmMemory* memory, uint32_t address, uint32_t length, uint8
     WM_MEMORY_CHANGES(memory);
     *out = NULL;
     if (!in_bounds(memory, address, length))
-        return E_OOB;
+        return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
     if (memory->data)
     {
         *out = memory->data + address;
         return 0;
     }
 #if WM_HAS_MMU
-    return wm_paging_ops->pointer(memory, address, length, out);
+    return wm_engine_of_store(memory->owned.store)->paging->pointer(memory, address, length, out);
 #else
     return 0;
 #endif
@@ -135,7 +140,7 @@ int wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t lengt
 {
     uint8_t* to = (uint8_t*)out;
     if (!in_bounds(memory, address, length))
-        return E_OOB;
+        return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
     /* Nothing to copy: no buffer is needed (memcpy wants one even for 0 bytes). */
     if (!length)
         return 0;
@@ -145,7 +150,7 @@ int wm_memory_read(WmMemory* memory, uint32_t address, void* out, uint32_t lengt
         return 0;
     }
 #if WM_HAS_MMU
-    return wm_paging_ops->read(memory, address, to, length);
+    return wm_engine_of_store(memory->owned.store)->paging->read(memory, address, to, length);
 #else
     return 0;
 #endif
@@ -156,7 +161,7 @@ int wm_memory_write(WmMemory* memory, uint32_t address, const void* data, uint32
     const uint8_t* from = (const uint8_t*)data;
     WM_MEMORY_CHANGES(memory);
     if (!in_bounds(memory, address, length))
-        return E_OOB;
+        return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
     if (!length)
         return 0;
     if (memory->data)
@@ -165,7 +170,7 @@ int wm_memory_write(WmMemory* memory, uint32_t address, const void* data, uint32
         return 0;
     }
 #if WM_HAS_MMU
-    return wm_paging_ops->write(memory, address, from, length);
+    return wm_engine_of_store(memory->owned.store)->paging->write(memory, address, from, length);
 #else
     return 0;
 #endif
@@ -175,14 +180,14 @@ int wm_memory_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_t l
 {
     WM_MEMORY_CHANGES(memory);
     if (!in_bounds(memory, address, length))
-        return E_OOB;
+        return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
     if (memory->data)
     {
         memset(memory->data + address, value, length);
         return 0;
     }
 #if WM_HAS_MMU
-    return wm_paging_ops->fill(memory, address, value, length);
+    return wm_engine_of_store(memory->owned.store)->paging->fill(memory, address, value, length);
 #else
     return 0;
 #endif
@@ -193,7 +198,7 @@ int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length
     WM_MEMORY_CHANGES(memory);
     uint8_t chunk[64];
     if (!in_bounds(memory, to, length) || !in_bounds(memory, from, length))
-        return E_OOB;
+        return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
     if (memory->data)
     {
         memmove(memory->data + to, memory->data + from, length);
@@ -218,9 +223,9 @@ int wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int delta
 {
 #if WM_HAS_MMU
     if (!in_bounds(memory, address, length))
-        return E_OOB;
+        return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
     /* A block with a pager counts its pins too: it does not leave RAM while one is held. Marks are paging's. */
-    return memory->marks && length ? wm_paging_ops->pin(memory, address, length, delta) : 0;
+    return memory->marks && length ? wm_engine_of_store(memory->owned.store)->paging->pin(memory, address, length, delta) : 0;
 #else
     (void)memory, (void)address, (void)length, (void)delta;
     return 0;

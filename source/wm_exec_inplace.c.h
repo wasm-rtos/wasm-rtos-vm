@@ -47,6 +47,7 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
     profile_start();
 #endif
 #if WM_PREDECODE
+    WmEngine* engine = wm_engine_of_store(rt->owned.store);
     /*
      * The loop in place runs part of a function of the register loop: where
      * fuel ends inside a segment, or a snapshot stopped. It keeps to that
@@ -73,7 +74,7 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
         if (resume && rt->saved.inplace == 2u)
         {
             WmModule* m = rt->saved.inst->module;
-            if (rt->makes_code && !wm_fast_ops->load(m, rt->saved.code) && !wm_fast_ops->side(m, rt->saved.code, &tail))
+            if (rt->makes_code && !engine->fast->load(m, rt->saved.code) && !engine->fast->side(m, rt->saved.code, &tail))
             {
                 rt->saved.inplace = 1;
                 mixed = 1;
@@ -82,7 +83,7 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
         }
         if (resume && rt->saved.inplace)
         {
-            if ((result = wm_fast_ops->side(rt->saved.inst->module, rt->saved.code, &tail)))
+            if ((result = engine->fast->side(rt->saved.inst->module, rt->saved.code, &tail)))
                 return result;
             mixed = 1;
             goto in_place;
@@ -92,14 +93,14 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
             result = WM_STOP_STACK_SHORT;
         else
         {
-            result = resume ? 0 : code_or_alone(rt, start_code, start_inst);
+            result = resume ? 0 : code_or_alone(engine->fast, rt, start_code, start_inst);
             if (result == WM_STOP_CODE_ALONE)
                 goto in_place;
             if (result)
                 return rt->nesting == 1u && result == -WM_ENOMEM
                            ? wait_at_start(rt, start_code, start_inst)
                            : result;
-            result = wm_fast_ops->run(rt, start_code, start_inst, resume);
+            result = engine->fast->run(rt, start_code, start_inst, resume);
         }
     fast_checked:
         for (;;)
@@ -110,7 +111,7 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
 #if WM_HAS_MMU
             if (result == WM_STOP_PAGE_FAULT)
             {
-                if ((result = wm_fast_ops->page_fault(rt)))
+                if ((result = engine->fast->page_fault(rt)))
                 {
                     /* Waiting for a frame, or for heap to make it in: still suspended at the access, which runs again. */
                     if (result == -WM_ENOMEM)
@@ -131,7 +132,7 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
             }
             else if (result == WM_STOP_CODE_MISS)
             {
-                if ((result = code_or_alone(rt, rt->saved.code, rt->saved.inst)) == WM_STOP_CODE_ALONE)
+                if ((result = code_or_alone(engine->fast, rt, rt->saved.code, rt->saved.inst)) == WM_STOP_CODE_ALONE)
                 {
                     /* Its frame is made, locals zeroed: it runs in place by itself, from its start. */
                     rt->saved.pc = rt->saved.code->body;
@@ -159,7 +160,7 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
                 WmPlace e;
                 if (rt->fuel == 0)
                     return WM_STOP_FUEL;
-                if ((result = wm_fast_ops->side(m, c, &tail)))
+                if ((result = engine->fast->side(m, c, &tail)))
                 {
                     /*
                      * No heap for its side table: the slice ends here, a little
@@ -172,10 +173,10 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
                     return result;
                 }
                 /* The loop in place starts the segment, and hands over at the next place: at once if it is a call or return here. */
-                if (!wm_fast_ops->place_at_cell(m, c, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records), &e, &near))
+                if (!engine->fast->place_at_cell(m, c, (uint32_t)((const WmCell*)(const void*)rt->saved.pc - c->records), &e, &near))
                 {
                     rt->suspended = 0;
-                    return WM_FAIL(SNAPSHOT_MISMATCH);
+                    return WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
                 }
                 rt->saved.pc = m->bytes + e.offset;
                 rt->saved.sp = rt->saved.fp + e.top;
@@ -188,7 +189,7 @@ WM_HOT int wm_execute(WmRuntime* rt, WmCode* start_code, WmInstance* start_inst,
             }
             else
                 return result;
-            result = wm_fast_ops->run(rt, NULL, NULL, 1);
+            result = engine->fast->run(rt, NULL, NULL, 1);
         }
     }
 in_place:;
@@ -279,7 +280,7 @@ in_place:;
             const WmPlace* e = at == near.offset ? &place : NULL;
             if (e)
                 place = near;
-            else if (wm_fast_ops->place_near(inst->module, code, at, &place, &near))
+            else if (engine->fast->place_near(inst->module, code, at, &place, &near))
                 e = &place;
             near_from = at + 1u;
             if (e)
@@ -306,7 +307,7 @@ in_place:;
                 if (fuel_on)
                     rt->fuel = fuel;
                 rt->suspended = 1;
-                result = wm_fast_ops->run(rt, NULL, NULL, 1);
+                result = engine->fast->run(rt, NULL, NULL, 1);
                 goto fast_checked;
             }
         }
@@ -362,7 +363,7 @@ in_place:;
 #endif
             }
             if (!sp)
-                TRAP(trap);
+                TRAP_NUMERIC(trap);
             continue;
         }
 #if WM_COMPUTED_GOTO
@@ -554,7 +555,7 @@ in_place:;
                     if (fuel_on)
                         rt->fuel = fuel;
                     rt->suspended = 1;
-                    result = wm_fast_ops->run(rt, NULL, NULL, 1);
+                    result = engine->fast->run(rt, NULL, NULL, 1);
                     goto fast_checked;
                 }
 #endif
@@ -847,8 +848,10 @@ in_place:;
     call:
         if (callee->code)
         {
-            callee_code = callee->code;
             callee_inst = callee->instance;
+            if (wm_engine_of_store(callee_inst->owned.store) != wm_engine_of_store(inst->owned.store))
+                TRAP_WITH(WM_REASON_CALL_ENGINE_MISMATCH);
+            callee_code = callee->code;
             goto call_code;
         }
         if (callee->host)
@@ -929,7 +932,7 @@ in_place:;
                 {
                     code->used = 1;
                     rt->saved.pc = (const uint8_t*)(const void*)code->records;
-                    result = wm_fast_ops->run(rt, NULL, NULL, 1);
+                    result = engine->fast->run(rt, NULL, NULL, 1);
                 }
                 else
                 {

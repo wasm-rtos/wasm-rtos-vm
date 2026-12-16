@@ -50,7 +50,8 @@ static void images_loaded(void* context, WmModule* module, const uint8_t* bytes,
 static void images_freed(void* context, WmModule* module)
 {
     (void)context;
-    g_freed += module == g_told;
+    (void)module;
+    ++g_freed;
 }
 
 static int resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
@@ -277,7 +278,7 @@ int main(int argc, char** argv)
     {
         static const uint8_t junk[8] = {0, 'a', 's', 'm', 2, 0, 0, 0};
         WmCodeImages images = {&wm_code_images, &g_code, images_loaded, images_freed};
-        wm_set_code_images(&images);
+        check(!wm_part_attach(&images.part), "the code image observer attaches");
         check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == 1 && g_told == module && g_told_size == size,
               "told of a module loaded, with its bytes");
         check(wm_code_image_map(module, g_code, g_code_size) != 0, "where its image was mapped");
@@ -287,12 +288,31 @@ int main(int argc, char** argv)
         wm_instance_free(g_inst);
         wm_module_free(module);
         check(g_freed == 1, "told of it freed");
-        check(wm_module_load(&plain, NULL, junk, sizeof(junk)) && g_loaded == 1, "not told of a module that did not load");
-        wm_set_code_images(NULL);
+        check(wm_module_load(&plain, NULL, junk, sizeof(junk)) && g_loaded == 1 && g_freed == 1,
+              "a failed load sends neither notification");
+        check(!wm_part_detach(&images.part), "the code image observer detaches");
         check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == 1, "with none set, no one is told");
         wm_module_free(module);
         check(g_freed == 1, "nor of it freed");
     }
+#if WM_STORE_BYTES
+    {
+        WmEngine other = {0};
+        WmCodeImages images = {&wm_code_images, NULL, images_loaded, images_freed};
+        WmStore* store = wm_store_new_in(&other, NULL);
+        uint32_t loaded = g_loaded, freed = g_freed;
+        check(!wm_part_attach_in(&other, &images.part), "a second engine attaches its observer");
+        check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == loaded,
+              "the second engine's observer ignores a default-engine load");
+        wm_module_free(module);
+        check(g_freed == freed, "the second engine's observer ignores a default-engine free");
+        check(store && !wm_module_load(&module, store, bytes, size) && g_loaded == loaded + 1,
+              "the second engine's observer sees its own module");
+        wm_store_free(store);
+        check(g_freed == freed + 1, "the second engine's observer sees its own module freed");
+        wm_parts_detach_all_in(&other);
+    }
+#endif
     wm_runtime_free(rt);
     wm_host_function_free(g_back);
     return summary();

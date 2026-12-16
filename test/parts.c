@@ -26,8 +26,9 @@ typedef struct Note
     char letter;
 } Note;
 
-static int note_attach(const WmPart* part)
+static int note_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     char letter = ((const Note*)part)->letter;
     if (letter == 'x')
         return wm_fail(WM_EUNSUPPORTED, WM_REASON_NONE) /* x never attaches */;
@@ -35,17 +36,34 @@ static int note_attach(const WmPart* part)
     return 0;
 }
 
-static int note_detach(const WmPart* part)
+static int note_detach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     log_add((char)(((const Note*)part)->letter - 'a' + 'A'));
     return 0;
 }
 
-static const WmPartKind note = {"note", note_attach, note_detach, 0};
-static const WmPartKind first_note = {"first note", note_attach, note_detach, 1};
+static const WmPartKind note = {"note", note_attach, note_detach, 0, 0};
+static const WmPartKind first_note = {"first note", note_attach, note_detach, 1, 0};
+static const WmPartKind permanent_note = {"permanent note", note_attach, NULL, 0, 0};
+static const Note permanent = {&permanent_note, 'z'};
+
 static const Note p = {&first_note, 'p'}, q = {&first_note, 'q'};
 static const Note a = {&note, 'a'}, b = {&note, 'b'}, c = {&note, 'c'}, d = {&note, 'd'};
 static const Note e = {&note, 'e'}, f = {&note, 'f'}, x = {&note, 'x'}, g = {&note, 'g'};
+
+static int attach_then_fail(WmEngine* engine, const WmPart* part)
+{
+    (void)part;
+    int result = wm_part_attach_in(engine, &g.part);
+    if (result)
+        return result;
+    engine->last_reason = WM_REASON_HOST_IMPORTS_EMPTY;
+    return -WM_EINVAL;
+}
+
+static const WmPartKind nested_failure_kind = {"nested failure", attach_then_fail, NULL, 0, 0};
+static const WmPart nested_failure = &nested_failure_kind;
 
 static int add(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
 {
@@ -72,13 +90,13 @@ static const WmHostImport env_functions[] = {{"add", "i(ii)", add}};
 static const WmHostImports env = {&wm_host_imports, "env", env_functions, WM_COUNT(env_functions), NULL};
 
 /* A table that finds its functions itself: "extra" only, twice or (asked as the last word) thrice. */
-static int extra_find(const WmModule* program, const char* module, uint32_t module_length, const char* name,
+static int extra_find(WmEngine* engine, const WmModule* program, const char* module, uint32_t module_length, const char* name,
                            uint32_t name_length, int absent, WmFunc** out)
 {
     (void)program, (void)name, (void)name_length;
     if (module_length != 5 || memcmp(module, "extra", 5) != 0)
         return 0;
-    return absent ? wm_host_function_shared("i(i)", thrice, out) : 0;
+    return absent ? wm_host_function_shared_in(engine, "i(i)", thrice, out) : 0;
 }
 
 static const WmHostImports extra = {&wm_host_imports, NULL, NULL, 0, extra_find};
@@ -87,6 +105,7 @@ static const WmHostImports extra_twice = {&wm_host_imports, "extra", twice_funct
 
 /* The engine's allocations counted: an allocator listed after a table that allocates when it attaches. */
 static unsigned g_counted;
+static int g_refuse_allocation;
 
 static void* counted(void* ptr, size_t size)
 {
@@ -96,7 +115,7 @@ static void* counted(void* ptr, size_t size)
         return NULL;
     }
     ++g_counted;
-    return realloc(ptr, size);
+    return g_refuse_allocation ? NULL : realloc(ptr, size);
 }
 
 static const WmAllocatorPart counting = {&wm_allocator, counted};
@@ -148,6 +167,12 @@ int main(void)
           "an allocator listed after a part that allocates attaches first: both allocations are its");
     check(wm_part_attach(&counting.part) != 0 && wm_last_reason() == WM_REASON_ALLOCATOR_COMES_FIRST,
           "a second allocator is refused");
+    g_refuse_allocation = 1;
+    check(wm_part_attach(&permanent.part) == -WM_ENOMEM && wm_last_reason() == WM_REASON_OUT_OF_MEMORY &&
+              !g_log[0] && !wm_part_failed(),
+          "without memory for its record, a permanent part is never started");
+    g_refuse_allocation = 0;
+    g_log[0] = 0;
     bytes = load("test/parts.wasm", &size);
 
     check(wm_parts_attach(parts, WM_COUNT(parts)) == 0 && strcmp(g_log, "abcd") == 0,
@@ -164,6 +189,13 @@ int main(void)
     check(wm_parts_attach(firsts_failing, WM_COUNT(firsts_failing)) != 0 && strcmp(g_log, "peEP") == 0,
           "an error in the second pass undoes the first too");
 
+    g_log[0] = 0;
+    check(wm_part_attach(&nested_failure) == -WM_EINVAL && !strcmp(g_log, "gG") &&
+          wm_part_failed() == &nested_failure && wm_last_reason() == WM_REASON_HOST_IMPORTS_EMPTY,
+          "a failing callback rolls back its nested attachment and preserves the failure");
+    check(wm_part_detach(&g.part) != 0 && !strcmp(g_log, "gG"),
+          "the rolled-back child is gone from the registry");
+
     check(wm_module_load(&module, NULL, bytes, size) == 0, "the module loads");
     check(run(module, 4, &error) == 0 && error != 0, "without tables a module with imports does not link");
     check(wm_parts_attach(tables, WM_COUNT(tables)) == 0, "host import tables attach");
@@ -179,6 +211,33 @@ int main(void)
     check(wm_part_attach(&extra_twice.part) == 0 && run(module, 4, &error) == 10,
           "a table attached later that has the name links it before any find's last word (twice)");
     check(wm_part_detach(&extra_twice.part) == 0, "a table attached alone detaches");
+
+#if WM_STORE_BYTES
+    {
+        static const WmHostImport other_functions[] = {{"add", "i(ii)", twice}};
+        static const WmHostImports other_env = {&wm_host_imports, "env", other_functions, WM_COUNT(other_functions), NULL};
+        static const WmPart* const other_parts[] = {&other_env.part, &extra.part};
+        WmEngine other = {0};
+        WmStore* store = wm_store_new_in(&other, NULL);
+        WmModule* other_module = NULL;
+        WmFunc *original = NULL, *replacement = NULL, *found = NULL, *from_find = NULL;
+
+        check(!wm_parts_attach_in(&other, other_parts, WM_COUNT(other_parts)) &&
+                  store && !wm_module_load(&other_module, store, bytes, size),
+              "a second engine attaches its own import tables");
+        check(!wm_host_import_find(module, "env", 3, "add", 3, &original) && original && original->host == add &&
+                  other_module && !wm_host_import_find(other_module, "env", 3, "add", 3, &replacement) &&
+                  replacement && replacement->host == twice && replacement != original,
+              "the same import resolves separately in each engine");
+        check(other_module && !wm_host_import_find(other_module, "extra", 5, "twice", 5, &from_find) && from_find &&
+                  !wm_host_function_shared_in(&other, "i(i)", thrice, &found) && from_find == found,
+              "a custom finder uses the same engine's shared functions");
+        wm_store_free(store);
+        wm_parts_detach_all_in(&other);
+        check(!wm_host_import_find(module, "env", 3, "add", 3, &found) && found && found == original,
+              "detaching the second engine's last table leaves the original engine's cache intact");
+    }
+#endif
 
     g_log[0] = 0;
     wm_parts_detach_all();

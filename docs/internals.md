@@ -36,7 +36,40 @@ is a host's to include.
 | `wm_heap.c`, `include/wm_heap.h` | a heap of the engine's own (TLSF) |
 | `wm_wasi.c`, `include/wm_wasi.h` | WASI without files |
 
+## Engine state
+
+The host API uses one engine, `wm_engine`. The interpreter, loader and
+memory code use its fields directly for the TLB, runtime list, last
+error reason and installed operation tables.
+`WmFast` and `WmPaging` supply operations selected by parts.
+
+The engine owns its part registry. Attach and detach pass the selected
+engine to their callbacks, including for nested lists and rollback. The
+public entry points select the default engine. Components whose own
+state is still shared use that engine until they are migrated.
+
+The import registry and its shared functions belong to the engine.
+Modules with an engine-bearing store look up imports there. The code
+cache, code area and paging keep their own state structures. The engine also
+owns the host-call profile selection. Counters are stored with each
+counted host function. Instruction counters remain separate.
+The engine's allocator state holds its selected resize operation and a
+flag for whether the default heap has been used. A NULL operation selects
+the C heap.
+They are separate so an omitted part can still leave its data out of the
+firmware. For example, the store limit's host callback remains separate
+from the growth check that is called by memory and table growth, so a
+host without the limit does not have to link the callback slot.
+
 ## Loading
+
+The loader carries the store for its allocations. A shared module uses
+a NULL store. With byte accounting, each store uses its engine's
+allocator. A resize or free uses the block's original store, even after
+the store has been released.
+An independent allocation made by a host callback during loading uses
+its own store, if any.
+
 
 Loading decodes and validates the whole module once and builds a side
 table with the target of every branch, so execution never searches the
@@ -246,8 +279,8 @@ frame of the pool which memory and index use it, and moving one updates
 that memory's frame table and drops its TLB entry. That keeps the fast path for every
 program that fits (Mac CoreMark with a pager: 2343 paged, 2595 in one
 block). A memory in one block is accessed as ever, by a bounds check. A paged one goes through a TLB
-shared by the memories (each has an address space number in the key), with
-16 entries by default; a miss stops the fast loop and `wm_execute` makes or
+shared by its engine's memories (each has an address space number from
+that engine in the key), with 16 entries by default; a miss stops the fast loop and `wm_execute` makes or
 loads the frame. An access that crosses frames is done through the memory
 functions and the loop steps past it.
 

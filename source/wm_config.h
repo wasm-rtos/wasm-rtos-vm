@@ -9,13 +9,6 @@
 #ifndef WM_CONFIG_H
 #define WM_CONFIG_H
 
-/* The user's choices, when they have a file of them. */
-#if defined(__has_include)
-#if __has_include("wm_options.h")
-#include "wm_options.h"
-#endif
-#endif
-
 #include "../include/wm.h"
 
 #include <stddef.h>

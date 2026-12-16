@@ -117,6 +117,21 @@ int main(void)
     check(!call(instance, rt, "absent", NULL, &r32) && r32 == 52, "a file call nothing answers: ENOSYS");
     check(!call(instance, rt, "absent2", NULL, &r32) && r32 == 52, "another: ENOSYS");
 
+#if WM_STORE_BYTES
+    {
+        WmEngine other = {0};
+        WmFunc *first = NULL, *second = NULL, *again = NULL;
+        const char* ns = "wasi_snapshot_preview1";
+        check(!wm_wasi_resolve(&g_host, ns, 22, "random_get", 10, &first) &&
+              !wm_wasi_resolve_in(&other, &g_host, ns, 22, "random_get", 10, &second) &&
+              first && second && first != second,
+              "each engine caches its own WASI function for the same host");
+        wm_wasi_free_in(&other);
+        check(!other.wasi_functions && !wm_wasi_resolve(&g_host, ns, 22, "random_get", 10, &again) && again == first,
+              "freeing the alternate WASI cache keeps the default engine's functions");
+    }
+#endif
+
     wm_instance_free(instance);
     wm_module_free(g_module);
     wm_runtime_free(rt);

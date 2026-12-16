@@ -16,39 +16,25 @@
 
 #if WM_PREDECODE
 
-
-static WmModule* g_modules;
-static size_t g_bytes;
-static size_t g_limit;
-static WmAllocator g_allocator;
-/* The CLOCK hand: a function of a module in g_modules. */
-static WmModule* g_hand_module;
-static uint32_t g_hand;
-
 static uint32_t defined(const WmModule* m) { return m->func_count - m->func_imports; }
 
-void wm_set_code_allocator(WmAllocator allocator) { g_allocator = allocator; }
-void wm_code_cache_limit(size_t bytes) { g_limit = bytes; }
-size_t wm_code_cache_bytes(void) { return g_bytes; }
+void wm_set_code_allocator(WmAllocator allocator) { wm_engine.code_cache.allocator = allocator; }
+void wm_code_cache_limit(size_t bytes) { wm_engine.code_cache.limit = bytes; }
+size_t wm_code_cache_bytes(void) { return wm_engine.code_cache.bytes; }
 
-void* wm_code_malloc(size_t size) { return g_allocator ? g_allocator(NULL, size ? size : 1u) : wm_malloc(size); }
-
-void* wm_code_realloc(void* ptr, size_t size)
+void* wm_code_allocate(WmEngine* engine, void* ptr, size_t size)
 {
-    return g_allocator ? g_allocator(ptr, size ? size : 1u) : wm_realloc(ptr, size ? size : 1u);
+    WmAllocator allocator = engine->code_cache.allocator;
+    if (!ptr && !size)
+        return NULL;
+    if (allocator)
+        return allocator(ptr, size);
+    if (engine == &wm_engine)
+        return wm_allocate(ptr, size);
+    return wm_allocator_resize(&engine->allocator, ptr, size);
 }
 
-void wm_code_free(void* ptr)
-{
-    if (!ptr)
-        return;
-    if (g_allocator)
-        g_allocator(ptr, 0);
-    else
-        wm_free(ptr);
-}
-
-static void wm_code_drop(WmCode* code)
+static void wm_code_drop(WmEngine* engine, WmCode* code)
 {
     /* A function that ran in place by itself has a tail without records (decision 21). */
     wm_reg_tail_free(code);
@@ -56,8 +42,8 @@ static void wm_code_drop(WmCode* code)
         return;
     if (!code->mapped)
     {
-        wm_area_free(code->own);
-        g_bytes -= (size_t)code->record_cells * sizeof(WmCell);
+        wm_area_free(engine, code->own);
+        engine->code_cache.bytes -= (size_t)code->record_cells * sizeof(WmCell);
     }
     code->records = NULL;
     code->record_cells = 0;
@@ -66,32 +52,34 @@ static void wm_code_drop(WmCode* code)
 }
 
 #if WM_CHECKS
-static void area_check_owner_gone(const WmModule* m);
+static void area_check_owner_gone(WmEngine* engine, const WmModule* m);
 #else
-#define area_check_owner_gone(m) ((void)0)
+#define area_check_owner_gone(engine, m) ((void)0)
 #endif
 void wm_code_add_module(WmModule* m)
 {
-    m->cached_next = g_modules;
-    g_modules = m;
+    WmCodeCache* cache = &wm_engine_of_module(m)->code_cache;
+    m->cached_next = cache->modules;
+    cache->modules = m;
 }
 
-void wm_code_remove_module(WmModule* m)
+void wm_code_remove_module(WmEngine* engine, WmModule* m)
 {
-    for (WmModule** at = &g_modules; *at; at = &(*at)->cached_next)
+    WmCodeCache* cache = &engine->code_cache;
+    for (WmModule** at = &cache->modules; *at; at = &(*at)->cached_next)
         if (*at == m)
         {
             *at = m->cached_next;
             break;
         }
-    if (g_hand_module == m)
+    if (cache->hand_module == m)
     {
-        g_hand_module = NULL;
-        g_hand = 0;
+        cache->hand_module = NULL;
+        cache->hand = 0;
     }
     for (uint32_t i = 0; i < defined(m); ++i)
-        wm_code_drop(&m->codes[i]);
-    area_check_owner_gone(m);
+        wm_code_drop(engine, &m->codes[i]);
+    area_check_owner_gone(engine, m);
 }
 
 /* Pinning counts (decision 18): the area compacts inside code that pinned the stacks already. */
@@ -107,9 +95,9 @@ static void pin_code(WmCode* code, uint8_t on)
 }
 
 /* Mark (or unmark) every function on a call stack; calls nest, as long as the stacks do not change between. */
-static void pin_stacks(uint8_t on)
+static void pin_stacks(WmEngine* engine, uint8_t on)
 {
-    for (WmRuntime* rt = wm_runtimes(); rt; rt = rt->next)
+    for (WmRuntime* rt = engine->runtimes; rt; rt = rt->next)
     {
         for (uint32_t i = 0; i < rt->depth; ++i)
             pin_code(rt->frames[i].code, on);
@@ -125,32 +113,33 @@ static void pin_stacks(uint8_t on)
 }
 
 /* The function at the hand, the hand then one on; only when some module has functions. */
-static WmCode* hand_next(void)
+static WmCode* hand_next(WmCodeCache* cache)
 {
     for (;;)
     {
-        if (!g_hand_module)
+        if (!cache->hand_module)
         {
-            g_hand_module = g_modules;
-            g_hand = 0;
+            cache->hand_module = cache->modules;
+            cache->hand = 0;
         }
-        if (g_hand < defined(g_hand_module))
-            return &g_hand_module->codes[g_hand++];
-        g_hand_module = g_hand_module->cached_next;
-        g_hand = 0;
+        if (cache->hand < defined(cache->hand_module))
+            return &cache->hand_module->codes[cache->hand++];
+        cache->hand_module = cache->hand_module->cached_next;
+        cache->hand = 0;
     }
 }
 
 /* Drop the records of one function, by CLOCK, with the stacks pinned; 0 when none can go. */
-static int evict_one(void)
+static int evict_one(WmEngine* engine)
 {
+    WmCodeCache* cache = &engine->code_cache;
     uint32_t total = 0;
-    for (const WmModule* m = g_modules; m; m = m->cached_next)
+    for (const WmModule* m = cache->modules; m; m = m->cached_next)
         total += defined(m);
     /* Twice round: the first pass may only clear marks. */
     for (uint32_t i = 0; i < 2u * total; ++i)
     {
-        WmCode* code = hand_next();
+        WmCode* code = hand_next(cache);
         /* Records in the image take no RAM: nothing to gain. */
         if (!code->records || code->pinned || code->mapped)
             continue;
@@ -159,7 +148,7 @@ static int evict_one(void)
             code->used = 0;
             continue;
         }
-        wm_code_drop(code);
+        wm_code_drop(engine, code);
         return 1;
     }
     return 0;
@@ -170,16 +159,17 @@ static int evict_one(void)
  * kept (made again in a moment when needed), then records by CLOCK. With
  * the stacks pinned; 0 when nothing can go.
  */
-static int make_room(void)
+static int make_room(WmEngine* engine)
 {
-    for (WmModule* m = g_modules; m; m = m->cached_next)
+    WmCodeCache* cache = &engine->code_cache;
+    for (WmModule* m = cache->modules; m; m = m->cached_next)
         for (uint32_t i = 0; i < defined(m); ++i)
             if (m->codes[i].tail && !m->codes[i].pinned)
             {
                 wm_reg_tail_free(&m->codes[i]);
                 return 1;
             }
-    return evict_one();
+    return evict_one(engine);
 }
 
 /*
@@ -219,28 +209,22 @@ typedef struct WmSpan
 #define SPAN_STEP ((uint32_t)(sizeof(WmCode*) > sizeof(WmCell) ? sizeof(WmCode*) / sizeof(WmCell) : 1u))
 #define BUILD ((WmCode*)(uintptr_t)1)
 
-static WmChunk* g_chunks;
-static size_t g_area;
-/* The span being written: its chunk (NULL: none) and where its header is. */
-static WmChunk* g_build;
-static uint32_t g_build_at;
-
-size_t wm_code_area_bytes(void) { return g_area; }
+size_t wm_code_area_bytes(void) { return wm_engine.code_area.bytes; }
 
 #if WM_CHECKS
 #include <stdio.h>
 #include <stdlib.h>
 /* Checking builds: the area walks right, every owner points at its span, the counts agree. */
-static void area_verify(const char* where)
+static void area_verify(WmEngine* engine, const char* where)
 {
-    for (WmChunk* c = g_chunks; c; c = c->next)
+    for (WmChunk* c = engine->code_area.chunks; c; c = c->next)
     {
         uint32_t at = 0, live = 0;
         while (at < c->top)
         {
             WmSpan* h = (WmSpan*)(void*)((WmCell*)(void*)(c + 1) + at);
             if (c->top - at < SPAN_CELLS || h->cells > c->top - at - SPAN_CELLS || (h->owner && h->owner != BUILD && h->owner->own != (WmCell*)(void*)h + SPAN_CELLS) ||
-                (h->owner == BUILD && (g_build != c || g_build_at != at)))
+                (h->owner == BUILD && (engine->code_area.build != c || engine->code_area.build_at != at)))
             {
                 fprintf(stderr, "wm code area broken (%s): span at %u of %u\n", where, at, c->top);
                 abort();
@@ -259,9 +243,9 @@ static void area_verify(const char* where)
 }
 
 /* Checking builds: a module leaving the cache leaves no span. */
-static void area_check_owner_gone(const WmModule* m)
+static void area_check_owner_gone(WmEngine* engine, const WmModule* m)
 {
-    for (WmChunk* c = g_chunks; c; c = c->next)
+    for (WmChunk* c = engine->code_area.chunks; c; c = c->next)
         for (uint32_t at = 0; at < c->top; at += SPAN_CELLS + ((WmSpan*)(void*)((WmCell*)(void*)(c + 1) + at))->cells)
         {
             const WmCode* owner = ((WmSpan*)(void*)((WmCell*)(void*)(c + 1) + at))->owner;
@@ -273,8 +257,8 @@ static void area_check_owner_gone(const WmModule* m)
         }
 }
 #else
-#define area_verify(where) ((void)0)
-#define area_check_owner_gone(m) ((void)0)
+#define area_verify(engine, where) ((void)0)
+#define area_check_owner_gone(engine, m) ((void)0)
 #endif
 
 static WmCell* chunk_cells(WmChunk* c) { return (WmCell*)(void*)(c + 1); }
@@ -284,22 +268,26 @@ static uint32_t span_len(const WmSpan* h) { return SPAN_CELLS + h->cells; }
 static WmSpan* span_of(WmCell* records) { return (WmSpan*)(void*)(records - SPAN_CELLS); }
 static uint32_t span_round(uint32_t cells) { return (cells + SPAN_STEP - 1u) / SPAN_STEP * SPAN_STEP; }
 
-static WmChunk* chunk_of(const WmCell* p)
+static WmChunk* chunk_of(WmEngine* engine, const WmCell* p)
 {
-    for (WmChunk* c = g_chunks; c; c = c->next)
-        if (p >= chunk_cells(c) && p < chunk_cells(c) + c->size)
+    uintptr_t address = (uintptr_t)p;
+    for (WmChunk* c = engine->code_area.chunks; c; c = c->next)
+    {
+        uintptr_t start = (uintptr_t)chunk_cells(c);
+        if (address >= start && address - start < (size_t)c->size * sizeof(WmCell))
             return c;
+    }
     return NULL;
 }
 
 /* The owner of a span takes its new place. */
-static void span_placed(WmChunk* c, uint32_t at)
+static void span_placed(WmEngine* engine, WmChunk* c, uint32_t at)
 {
     WmSpan* h = span_at(c, at);
     if (h->owner == BUILD)
     {
-        g_build = c;
-        g_build_at = at;
+        engine->code_area.build = c;
+        engine->code_area.build_at = at;
     }
     else if (h->owner)
         h->owner->own = chunk_cells(c) + at + SPAN_CELLS;
@@ -325,9 +313,9 @@ static void chunk_settle_top(WmChunk* c)
     c->top = end;
 }
 
-static void chunk_unlink(WmChunk* c)
+static void chunk_unlink(WmEngine* engine, WmChunk* c)
 {
-    for (WmChunk** at = &g_chunks; *at; at = &(*at)->next)
+    for (WmChunk** at = &engine->code_area.chunks; *at; at = &(*at)->next)
         if (*at == c)
         {
             *at = c->next;
@@ -335,11 +323,11 @@ static void chunk_unlink(WmChunk* c)
         }
 }
 
-static void chunk_free(WmChunk* c)
+static void chunk_free(WmEngine* engine, WmChunk* c)
 {
-    chunk_unlink(c);
-    g_area -= chunk_bytes(c->size);
-    wm_code_free(c);
+    chunk_unlink(engine, c);
+    engine->code_area.bytes -= chunk_bytes(c->size);
+    wm_code_allocate(engine, c, 0);
 }
 
 /*
@@ -348,40 +336,40 @@ static void chunk_free(WmChunk* c)
  * may answer a smaller size with a new address (then every span's owner
  * follows). With the stacks pinned.
  */
-static void chunk_cut(WmChunk* c)
+static void chunk_cut(WmEngine* engine, WmChunk* c)
 {
     WmChunk* cut;
     WmChunk** link;
     uint32_t size = c->size, keep = c->top ? c->top : 1u;
-    if (size - c->top <= WM_CODE_SLACK / 4u || c == g_build || chunk_has_pinned(c))
+    if (size - c->top <= WM_CODE_SLACK / 4u || c == engine->code_area.build || chunk_has_pinned(c))
         return;
-    for (link = &g_chunks; *link != c; link = &(*link)->next)
+    for (link = &engine->code_area.chunks; *link != c; link = &(*link)->next)
         ;
-    if (!(cut = (WmChunk*)wm_code_realloc(c, chunk_bytes(keep))))
+    if (!(cut = (WmChunk*)wm_code_allocate(engine, c, chunk_bytes(keep))))
         return;
     *link = cut;
     cut->size = keep;
-    g_area -= chunk_bytes(size) - chunk_bytes(keep);
+    engine->code_area.bytes -= chunk_bytes(size) - chunk_bytes(keep);
     if (cut != c)
         for (uint32_t at = 0; at < cut->top; at += span_len(span_at(cut, at)))
-            span_placed(cut, at);
+            span_placed(engine, cut, at);
 }
 
 /* A new chunk for at least need cells: half of what the area holds if the heap has it, else just need. */
-static WmChunk* chunk_new(uint32_t need)
+static WmChunk* chunk_new(WmEngine* engine, uint32_t need)
 {
     WmChunk* c;
-    WmChunk** at = &g_chunks;
+    WmChunk** at = &engine->code_area.chunks;
     size_t held = 0;
     uint32_t cells = need;
-    for (WmChunk* k = g_chunks; k; k = k->next)
+    for (WmChunk* k = engine->code_area.chunks; k; k = k->next)
         held += k->size;
     if (cells < held / 2u)
         cells = (uint32_t)(held / 2u);
     if (cells < WM_CODE_SLACK)
         cells = WM_CODE_SLACK;
-    if (!(c = (WmChunk*)wm_code_malloc(chunk_bytes(cells))) && cells > need)
-        c = (WmChunk*)wm_code_malloc(chunk_bytes(cells = need));
+    if (!(c = (WmChunk*)wm_code_allocate(engine, NULL, chunk_bytes(cells))) && cells > need)
+        c = (WmChunk*)wm_code_allocate(engine, NULL, chunk_bytes(cells = need));
     if (!c)
         return NULL;
     c->next = NULL;
@@ -391,16 +379,16 @@ static WmChunk* chunk_new(uint32_t need)
     while (*at)
         at = &(*at)->next;
     *at = c;
-    g_area += chunk_bytes(cells);
+    engine->code_area.bytes += chunk_bytes(cells);
     return c;
 }
 
 /* A span of cells records at the top of a chunk with room (not the one written into): its header, or NULL. */
-static WmSpan* chunk_put(uint32_t cells, WmCode* owner, WmChunk** out_chunk, uint32_t* out_at)
+static WmSpan* chunk_put(WmEngine* engine, uint32_t cells, WmCode* owner, WmChunk** out_chunk, uint32_t* out_at)
 {
     uint32_t len = SPAN_CELLS + cells;
-    for (WmChunk* c = g_chunks; c; c = c->next)
-        if (c != g_build && c->size - c->top >= len)
+    for (WmChunk* c = engine->code_area.chunks; c; c = c->next)
+        if (c != engine->code_area.build && c->size - c->top >= len)
         {
             WmSpan* h = span_at(c, c->top);
             h->owner = owner;
@@ -419,9 +407,9 @@ static WmSpan* chunk_put(uint32_t cells, WmCode* owner, WmChunk** out_chunk, uin
  * that stays), then the spans of later chunks into earlier ones with room,
  * so the last ones may empty and go. With the stacks pinned.
  */
-static void compact(void)
+static void compact(WmEngine* engine)
 {
-    for (WmChunk* c = g_chunks; c; c = c->next)
+    for (WmChunk* c = engine->code_area.chunks; c; c = c->next)
     {
         uint32_t cursor = 0, at = 0;
         while (at < c->top)
@@ -449,7 +437,7 @@ static void compact(void)
                 if (at > cursor)
                 {
                     memmove(chunk_cells(c) + cursor, chunk_cells(c) + at, (size_t)len * sizeof(WmCell));
-                    span_placed(c, cursor);
+                    span_placed(engine, c, cursor);
                 }
                 cursor += len;
             }
@@ -457,18 +445,18 @@ static void compact(void)
         }
         c->top = cursor;
     }
-    for (WmChunk* late = g_chunks ? g_chunks->next : NULL; late; late = late->next)
+    for (WmChunk* late = engine->code_area.chunks ? engine->code_area.chunks->next : NULL; late; late = late->next)
         for (uint32_t at = 0; at < late->top; at += span_len(span_at(late, at)))
         {
             WmSpan* h = span_at(late, at);
             uint32_t len = span_len(h);
             if (!h->owner || h->owner == BUILD || h->owner->pinned)
                 continue;
-            for (WmChunk* early = g_chunks; early != late; early = early->next)
-                if (early != g_build && early->size - early->top >= len)
+            for (WmChunk* early = engine->code_area.chunks; early != late; early = early->next)
+                if (early != engine->code_area.build && early->size - early->top >= len)
                 {
                     memcpy(chunk_cells(early) + early->top, h, (size_t)len * sizeof(WmCell));
-                    span_placed(early, early->top);
+                    span_placed(engine, early, early->top);
                     early->top += len;
                     early->live += len;
                     late->live -= len;
@@ -476,11 +464,11 @@ static void compact(void)
                     break;
                 }
         }
-    for (WmChunk* c = g_chunks; c;)
+    for (WmChunk* c = engine->code_area.chunks; c;)
     {
         WmChunk* next = c->next;
-        if (!c->live && c != g_build)
-            chunk_free(c);
+        if (!c->live && c != engine->code_area.build)
+            chunk_free(engine, c);
         else
             chunk_settle_top(c);
         c = next;
@@ -488,31 +476,31 @@ static void compact(void)
 }
 
 /* Cells the area could give by compacting: room at the tops and in the holes. */
-static size_t area_free_cells(void)
+static size_t area_free_cells(WmEngine* engine)
 {
     size_t free_cells = 0;
-    for (WmChunk* c = g_chunks; c; c = c->next)
+    for (WmChunk* c = engine->code_area.chunks; c; c = c->next)
         free_cells += c->size - c->live;
     return free_cells;
 }
 
 #if WM_CODE_MOVE_ALWAYS
 /* Tests only: every unpinned span, the one written included, to a new chunk; the old places filled with a pattern. */
-static void move_always(void)
+static void move_always(WmEngine* engine)
 {
     uint32_t total = 0;
     WmChunk* fresh;
-    for (WmChunk* c = g_chunks; c; c = c->next)
+    for (WmChunk* c = engine->code_area.chunks; c; c = c->next)
         for (uint32_t at = 0; at < c->top; at += span_len(span_at(c, at)))
             if (span_at(c, at)->owner && !span_stays(span_at(c, at)))
                 total += span_len(span_at(c, at));
-    if (!total || !(fresh = (WmChunk*)wm_code_malloc(chunk_bytes(total))))
+    if (!total || !(fresh = (WmChunk*)wm_code_allocate(engine, NULL, chunk_bytes(total))))
         return;
     fresh->size = total;
     fresh->top = 0;
     fresh->live = 0;
     fresh->next = NULL;
-    for (WmChunk* c = g_chunks; c; c = c->next)
+    for (WmChunk* c = engine->code_area.chunks; c; c = c->next)
         for (uint32_t at = 0; at < c->top; at += span_len(span_at(c, at)))
         {
             WmSpan* h = span_at(c, at);
@@ -524,18 +512,18 @@ static void move_always(void)
             memset((WmCell*)(void*)h + SPAN_CELLS, 0xA5, (size_t)h->cells * sizeof(WmCell));
             h->owner = NULL;
             c->live -= len;
-            span_placed(fresh, fresh->top);
+            span_placed(engine, fresh, fresh->top);
             fresh->top += len;
             fresh->live += len;
         }
-    fresh->next = g_chunks;
-    g_chunks = fresh;
-    g_area += chunk_bytes(total);
-    for (WmChunk* c = g_chunks; c;)
+    fresh->next = engine->code_area.chunks;
+    engine->code_area.chunks = fresh;
+    engine->code_area.bytes += chunk_bytes(total);
+    for (WmChunk* c = engine->code_area.chunks; c;)
     {
         WmChunk* next = c->next;
-        if (!c->live && c != g_build)
-            chunk_free(c);
+        if (!c->live && c != engine->code_area.build)
+            chunk_free(engine, c);
         c = next;
     }
 }
@@ -547,46 +535,46 @@ static void move_always(void)
  * else dropping records by CLOCK and trying again. Its header, or NULL when
  * nothing more can go. The stacks pinned meanwhile.
  */
-static WmSpan* area_take(uint32_t cells, WmCode* owner, WmChunk** out_chunk, uint32_t* out_at)
+static WmSpan* area_take(WmEngine* engine, uint32_t cells, WmCode* owner, WmChunk** out_chunk, uint32_t* out_at)
 {
     WmSpan* h = NULL;
     cells = span_round(cells);
-    pin_stacks(1);
+    pin_stacks(engine, 1);
 #if WM_CODE_MOVE_ALWAYS
-    move_always();
+    move_always(engine);
 #endif
     for (;;)
     {
-        if ((h = chunk_put(cells, owner, out_chunk, out_at)))
+        if ((h = chunk_put(engine, cells, owner, out_chunk, out_at)))
             break;
-        if (area_free_cells() >= SPAN_CELLS + cells)
+        if (area_free_cells(engine) >= SPAN_CELLS + cells)
         {
-            compact();
-            if ((h = chunk_put(cells, owner, out_chunk, out_at)))
+            compact(engine);
+            if ((h = chunk_put(engine, cells, owner, out_chunk, out_at)))
                 break;
         }
-        if (chunk_new(SPAN_CELLS + cells) && (h = chunk_put(cells, owner, out_chunk, out_at)))
+        if (chunk_new(engine, SPAN_CELLS + cells) && (h = chunk_put(engine, cells, owner, out_chunk, out_at)))
             break;
-        if (!make_room())
+        if (!make_room(engine))
             break;
     }
-    pin_stacks(0);
+    pin_stacks(engine, 0);
     return h;
 }
 
-WmCell* wm_area_alloc(WmCode* owner, uint32_t cells)
+WmCell* wm_area_alloc(WmEngine* engine, WmCode* owner, uint32_t cells)
 {
-    area_verify(__func__);
+    area_verify(engine, __func__);
     WmChunk* c;
     uint32_t at;
-    WmSpan* h = area_take(cells ? cells : 1u, owner, &c, &at);
+    WmSpan* h = area_take(engine, cells ? cells : 1u, owner, &c, &at);
     return h ? (WmCell*)(void*)h + SPAN_CELLS : NULL;
 }
 
-void wm_area_free(WmCell* records)
+void wm_area_free(WmEngine* engine, WmCell* records)
 {
-    area_verify(__func__);
-    WmChunk* c = records ? chunk_of(records) : NULL;
+    area_verify(engine, __func__);
+    WmChunk* c = records ? chunk_of(engine, records) : NULL;
     WmSpan* h;
     if (!c)
         return;
@@ -598,32 +586,32 @@ void wm_area_free(WmCell* records)
     c->live -= span_len(h);
     if ((WmCell*)(void*)h + span_len(h) == chunk_cells(c) + c->top)
         chunk_settle_top(c);
-    if (!c->live && c != g_build)
-        chunk_free(c);
+    if (!c->live && c != engine->code_area.build)
+        chunk_free(engine, c);
 }
 
-WmCell* wm_area_begin(uint32_t cells)
+WmCell* wm_area_begin(WmEngine* engine, uint32_t cells)
 {
-    area_verify(__func__);
+    area_verify(engine, __func__);
     WmChunk* c;
     uint32_t at;
-    if (!area_take(cells, BUILD, &c, &at))
+    if (!area_take(engine, cells, BUILD, &c, &at))
         return NULL;
-    g_build = c;
-    g_build_at = at;
+    engine->code_area.build = c;
+    engine->code_area.build_at = at;
     return chunk_cells(c) + at + SPAN_CELLS;
 }
 
 /* The span being written grows in place when it is at its chunk's top and the chunk has room for cells. */
-static int build_grows(uint32_t cells)
+static int build_grows(WmEngine* engine, uint32_t cells)
 {
-    WmChunk* c = g_build;
-    WmSpan* h = span_at(c, g_build_at);
-    if (g_build_at + span_len(h) != c->top || c->size - g_build_at < SPAN_CELLS + cells)
+    WmChunk* c = engine->code_area.build;
+    WmSpan* h = span_at(c, engine->code_area.build_at);
+    if (engine->code_area.build_at + span_len(h) != c->top || c->size - engine->code_area.build_at < SPAN_CELLS + cells)
         return 0;
     c->live += cells - h->cells;
     h->cells = cells;
-    c->top = g_build_at + span_len(h);
+    c->top = engine->code_area.build_at + span_len(h);
     return 1;
 }
 
@@ -633,55 +621,55 @@ static int build_grows(uint32_t cells)
  * written copied once, else dropping records and trying again. Its first
  * cell, or NULL (it stays as it was) when nothing can make room.
  */
-WmCell* wm_area_grow(uint32_t cells)
+WmCell* wm_area_grow(WmEngine* engine, uint32_t cells)
 {
     WmCell* p = NULL;
-    if (!g_build)
+    if (!engine->code_area.build)
         return NULL;
     cells = span_round(cells);
-    pin_stacks(1);
+    pin_stacks(engine, 1);
 #if WM_CODE_MOVE_ALWAYS
-    move_always();
+    move_always(engine);
 #endif
     for (;;)
     {
         WmChunk* c;
         WmChunk* fresh;
         WmSpan* h;
-        if (build_grows(cells))
+        if (build_grows(engine, cells))
             break;
-        if (area_free_cells() >= cells)
+        if (area_free_cells(engine) >= cells)
         {
-            compact();
-            if (build_grows(cells))
+            compact(engine);
+            if (build_grows(engine, cells))
                 break;
         }
-        c = g_build;
-        h = span_at(c, g_build_at);
-        if ((fresh = chunk_new(SPAN_CELLS + cells)))
+        c = engine->code_area.build;
+        h = span_at(c, engine->code_area.build_at);
+        if ((fresh = chunk_new(engine, SPAN_CELLS + cells)))
         {
             uint32_t len = span_len(h);
             memcpy(chunk_cells(fresh), h, (size_t)len * sizeof(WmCell));
             h->owner = NULL;
             c->live -= len;
             chunk_settle_top(c);
-            g_build = fresh;
-            g_build_at = 0;
+            engine->code_area.build = fresh;
+            engine->code_area.build_at = 0;
             fresh->top = len;
             fresh->live = len;
             if (!c->live)
-                chunk_free(c);
-            if (build_grows(cells))
+                chunk_free(engine, c);
+            if (build_grows(engine, cells))
                 break;
         }
-        if (!make_room())
+        if (!make_room(engine))
         {
-            pin_stacks(0);
+            pin_stacks(engine, 0);
             return NULL;
         }
     }
-    p = chunk_cells(g_build) + g_build_at + SPAN_CELLS;
-    pin_stacks(0);
+    p = chunk_cells(engine->code_area.build) + engine->code_area.build_at + SPAN_CELLS;
+    pin_stacks(engine, 0);
     return p;
 }
 
@@ -690,85 +678,85 @@ WmCell* wm_area_grow(uint32_t cells)
  * cell (NULL: none was begun). It is its chunk's last span, so the top
  * follows its end.
  */
-WmCell* wm_area_end(WmCode* owner, uint32_t count)
+WmCell* wm_area_end(WmEngine* engine, WmCode* owner, uint32_t count)
 {
-    area_verify(__func__);
-    WmChunk* c = g_build;
+    area_verify(engine, __func__);
+    WmChunk* c = engine->code_area.build;
     WmSpan* h;
     if (!c)
         return NULL;
-    h = span_at(c, g_build_at);
+    h = span_at(c, engine->code_area.build_at);
     count = span_round(count);
     c->live -= h->cells - count;
     h->cells = count;
     h->owner = owner;
-    c->top = g_build_at + span_len(h);
-    g_build = NULL;
-    return chunk_cells(c) + g_build_at + SPAN_CELLS;
+    c->top = engine->code_area.build_at + span_len(h);
+    engine->code_area.build = NULL;
+    return chunk_cells(c) + engine->code_area.build_at + SPAN_CELLS;
 }
 
-void wm_area_cancel(void)
+void wm_area_cancel(WmEngine* engine)
 {
-    area_verify(__func__);
-    WmChunk* c = g_build;
+    area_verify(engine, __func__);
+    WmChunk* c = engine->code_area.build;
     WmSpan* h;
     if (!c)
         return;
-    h = span_at(c, g_build_at);
+    h = span_at(c, engine->code_area.build_at);
     c->live -= span_len(h);
-    c->top = g_build_at;
-    g_build = NULL;
+    c->top = engine->code_area.build_at;
+    engine->code_area.build = NULL;
     chunk_settle_top(c);
     if (!c->live)
-        chunk_free(c);
+        chunk_free(engine, c);
 }
 
 /* After a span found its owner: a chunk whose unused top is more than a quarter of the area gives it back. */
-void wm_area_settle(void)
+void wm_area_settle(WmEngine* engine)
 {
     size_t held = 0;
-    for (WmChunk* k = g_chunks; k; k = k->next)
+    for (WmChunk* k = engine->code_area.chunks; k; k = k->next)
         held += k->size;
-    for (WmChunk* c = g_chunks; c;)
+    for (WmChunk* c = engine->code_area.chunks; c;)
     {
         WmChunk* next = c->next;
         if ((size_t)(c->size - c->top) * 4u > held && c->size - c->top > WM_CODE_SLACK)
         {
-            pin_stacks(1);
-            chunk_cut(c);
-            pin_stacks(0);
+            pin_stacks(engine, 1);
+            chunk_cut(engine, c);
+            pin_stacks(engine, 0);
         }
         c = next;
     }
 }
 
 /* Every chunk's unused top back to the heap, empty chunks freed (memory before code); 1 when the heap got some. */
-static int area_give_back(void)
+static int area_give_back(WmEngine* engine)
 {
-    size_t before = g_area;
-    if (!g_chunks)
+    size_t before = engine->code_area.bytes;
+    if (!engine->code_area.chunks)
         return 0;
-    pin_stacks(1);
-    compact();
-    for (WmChunk* c = g_chunks; c;)
+    pin_stacks(engine, 1);
+    compact(engine);
+    for (WmChunk* c = engine->code_area.chunks; c;)
     {
         WmChunk* next = c->next;
-        chunk_cut(c);
+        chunk_cut(engine, c);
         c = next;
     }
-    pin_stacks(0);
-    return g_area < before;
+    pin_stacks(engine, 0);
+    return engine->code_area.bytes < before;
 }
 
 /* A function's records copied from the image into the area, dropping others for the room; with none, it runs from the image. */
-static void from_image(WmModule* m, WmCode* code)
+static void from_image(WmEngine* engine, WmModule* m, WmCode* code)
 {
     uint32_t i = (uint32_t)(code - m->codes);
     const WmCell* cells = m->image + m->image_index[i];
     uint32_t count = m->image_index[i + 1u] - m->image_index[i];
     WmCell* copy;
     ++code->pinned;
-    copy = wm_area_alloc(code, count);
+    copy = wm_area_alloc(engine, code, count);
     --code->pinned;
     code->record_cells = (uint16_t)count;
     code->mapped = !copy;
@@ -776,7 +764,7 @@ static void from_image(WmModule* m, WmCode* code)
     {
         memcpy(copy, cells, (size_t)count * sizeof(WmCell));
         code->own = copy;
-        wm_area_settle();
+        wm_area_settle(engine);
     }
     else
         code->records = cells;
@@ -790,61 +778,64 @@ static void from_image(WmModule* m, WmCode* code)
  */
 int wm_code_make(WmModule* m, WmCode* code, const WmSide* side, int keep)
 {
+    WmEngine* engine = wm_engine_of_module(m);
     int result;
     if (m->image && !side)
     {
-        from_image(m, code);
+        from_image(engine, m, code);
         return 0;
     }
-    pin_stacks(1);
+    pin_stacks(engine, 1);
     ++code->pinned;
     do
     {
         WmSide* made = NULL;
         if (side || !(result = wm_code_side(m, (uint32_t)(code - m->codes), &made)))
-            result = wm_predecode(m, code, side ? side : made, keep);
+            result = wm_predecode(engine, m, code, side ? side : made, keep);
         wm_free(made);
-    } while (result == -WM_ENOMEM && make_room());
+    } while (result == -WM_ENOMEM && make_room(engine));
     --code->pinned;
-    pin_stacks(0);
+    pin_stacks(engine, 0);
     if (!result && keep)
-        wm_area_settle();
+        wm_area_settle(engine);
     return result;
 }
 
 int wm_code_load(WmModule* m, WmCode* code)
 {
+    WmEngine* engine = wm_engine_of_module(m);
     int result;
     if (code->records)
         return 0;
     if (!WM_RUNS_FAST(m))
-        return WM_FAIL(CALL_NOT_PREDECODED);
+        return WM_FAIL_IN(engine, CALL_NOT_PREDECODED);
     /*
      * One not checked at load (wm_fast_predecode) keeps its entries, and runs
      * in place when its records cannot be made; refused at a call too, it
      * runs in place for good, as HotSpot leaves a method it could not compile.
      */
     if (code->unchecked == 2)
-        return E_MEMORY;
+        return E_MEMORY_IN(engine);
     if ((result = wm_code_make(m, code, code->unchecked ? m->side + code->side : NULL, 1)))
     {
         if (!code->unchecked)
             return result;
         code->unchecked = 2;
-        return E_MEMORY;
+        return E_MEMORY_IN(engine);
     }
     code->used = 1;
     if (code->mapped)
         return 0;
-    g_bytes += (size_t)code->record_cells * sizeof(WmCell);
-    if (g_limit && g_bytes > g_limit)
+    WmCodeCache* cache = &engine->code_cache;
+    cache->bytes += (size_t)code->record_cells * sizeof(WmCell);
+    if (cache->limit && cache->bytes > cache->limit)
     {
-        pin_stacks(1);
+        pin_stacks(engine, 1);
         ++code->pinned;
-        while (g_bytes > g_limit && evict_one())
+        while (cache->bytes > cache->limit && evict_one(engine))
             ;
         --code->pinned;
-        pin_stacks(0);
+        pin_stacks(engine, 0);
     }
     return 0;
 }
@@ -855,46 +846,59 @@ int wm_code_load(WmModule* m, WmCode* code)
  * records (or a tail) go, and what that frees in the area goes back too.
  * 1 when something went, 0 when nothing could.
  */
-int wm_fast_drop_one(void)
+int wm_fast_drop_one(WmEngine* engine)
 {
     int dropped;
-    if (area_give_back())
+    if (area_give_back(engine))
         return 1;
-    pin_stacks(1);
-    dropped = make_room();
-    pin_stacks(0);
+    pin_stacks(engine, 1);
+    dropped = make_room(engine);
+    pin_stacks(engine, 0);
     if (dropped)
-        (void)area_give_back();
+        (void)area_give_back(engine);
     return dropped;
 }
 
 /* Memory paths call it in every build: the cache is there only with the register loop (decision 29). */
-int wm_code_drop_one(void) { return wm_fast_ops ? wm_fast_ops->drop_one() : 0; }
+static inline int drop_one(WmEngine* engine)
+{
+    return engine->fast ? engine->fast->drop_one(engine) : 0;
+}
+
+int wm_code_drop_one(void) { return drop_one(&wm_engine); }
+#if WM_STORE_BYTES
+int wm_code_drop_one_in(WmEngine* engine) { return drop_one(engine); }
+#endif
 
 size_t wm_code_cache_trim(size_t keep)
 {
-    pin_stacks(1);
-    while (g_bytes > keep && evict_one())
+    WmEngine* engine = &wm_engine;
+    WmCodeCache* cache = &engine->code_cache;
+    pin_stacks(engine, 1);
+    while (cache->bytes > keep && evict_one(engine))
         ;
     /*
      * Functions that found no room run from the image until here: their next
      * call copies them in if there is room. Tails the loop in place kept go.
      */
-    for (WmModule* m = g_modules; m; m = m->cached_next)
+    for (WmModule* m = cache->modules; m; m = m->cached_next)
         for (uint32_t i = 0; i < defined(m); ++i)
             if (!m->codes[i].pinned)
             {
                 if (m->codes[i].mapped)
-                    wm_code_drop(&m->codes[i]);
+                    wm_code_drop(engine, &m->codes[i]);
                 wm_reg_tail_free(&m->codes[i]);
             }
-    pin_stacks(0);
-    return g_bytes;
+    pin_stacks(engine, 0);
+    return cache->bytes;
 }
 
 #else
 
 int wm_code_drop_one(void) { return 0; }
+#if WM_STORE_BYTES
+int wm_code_drop_one_in(WmEngine* engine) { (void)engine; return 0; }
+#endif
 void wm_set_code_allocator(WmAllocator allocator) { (void)allocator; }
 void wm_code_cache_limit(size_t bytes) { (void)bytes; }
 size_t wm_code_cache_bytes(void) { return 0; }

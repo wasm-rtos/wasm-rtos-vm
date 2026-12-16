@@ -54,7 +54,7 @@ int main(void)
         fclose(file);
     wm_fast_add();
     plain = wm_host_function_new(&param, 1, NULL, 0, tick, NULL);
-    wm_set_profile(&profile);
+    wm_set_profile(&wm_engine, &profile);
     g_tick = wm_host_function_new(&param, 1, NULL, 0, tick, NULL);
     check(!wm_host_function_counts(plain, &calls, &time), "a host function made before the profile counts nothing");
     check(wm_host_function_counts(g_tick, &calls, &time) && calls == 0 && time == 0,
@@ -95,7 +95,23 @@ int main(void)
     check(!wm_call(rt, export_func(inst, "run"), &arg, NULL) && wm_trace(rt, frames, 4) == 0,
           "the next call clears the trace");
 
-    wm_set_profile(NULL);
+    wm_set_profile(&wm_engine, NULL);
+    {
+        WmEngine other = {0};
+        check(wm_part_attach_in(&other, &profile.part) == 0, "the second engine attaches its profile");
+        WmFunc* counted = wm_host_function_new_in(&other, &param, 1, NULL, 0, tick, NULL);
+        WmFunc* uncounted = wm_host_function_new(&param, 1, NULL, 0, tick, NULL);
+        check(counted && uncounted &&
+                  !wm_call(rt, counted, &arg, NULL) && !wm_call(rt, uncounted, &arg, NULL) &&
+                  wm_host_function_counts_in(&other, counted, &calls, &time) && calls == 1 && time == 10 &&
+                  !wm_host_function_counts(uncounted, &calls, &time),
+              "the second engine profiles the same host callback independently");
+        check(wm_part_detach_in(&other, &profile.part) == 0 &&
+                  wm_host_function_counts_in(&other, counted, &calls, &time) && calls == 1,
+              "a counted function is still recognized after its profile is detached");
+        wm_host_function_free_in(&other, counted);
+        wm_host_function_free(uncounted);
+    }
     wm_instance_free(inst);
     wm_runtime_free(rt);
     wm_store_free(store);

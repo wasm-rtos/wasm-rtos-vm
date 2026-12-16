@@ -2,6 +2,120 @@
 
 ## Unreleased
 
+- **Parts of the host's one system stay on the default engine**
+  (decision 67). `WmPartKind.default_engine` marks a kind that sets what
+  the host has once for every engine (a kernel, a device's port, a
+  loader's settings, the texts of reasons); another engine refuses it
+  before its callback runs, with `WM_REASON_PART_DEFAULT_ENGINE_ONLY` in
+  that engine. `wm_part_failed_in` names an engine's failed part.
+  `wm_reason_texts` is such a kind. Every kind's initializer now gives
+  both fields.
+
+- **Shared host functions outlive their last table while used**: with
+  `WM_STORE_BYTES`, detaching an engine's last table of imports while a
+  store or a module of it lives keeps the shared functions their
+  instances call; the engine's shutdown frees them. Before, they were
+  freed under a live instance.
+
+- **`wm_part_detach_in(engine, NULL)` is refused** (`PART_NOT_ALONE`)
+  instead of matching a list's record and reading through NULL.
+
+- **Engines made and freed by the host** (decision 67): `wm_engine_new`,
+  `wm_engine_free`, and `wm_parts_attach_in`, `wm_part_attach_in`,
+  `wm_part_detach_in`. An engine is refused while a store or a module of
+  it lives; then its own functions go, its parts are detached and it is
+  freed. A part that refuses to detach stops shutdown. A retry resumes
+  with that part. The default engine is never freed.
+
+- **A module knows its engine** (decision 66). `wm_module_load_in` loads
+  a module shared in a given engine, and `wm_store_engine` says a store's.
+  Allocation, failure reasons, imports and the code cache use the module's
+  engine. `wm_module_engine` says a module's engine and `wm_store_new_in`
+  makes a store in a given one. Without `WM_STORE_BYTES` the AVR objects are unchanged but for
+  the two new functions and one reason.
+
+- **Each engine keeps the reason of its own failures** (decision 65).
+  `wm_fail_in` and `wm_last_reason_in` take the engine; `wm_fail` and
+  `wm_last_reason` stay the default engine's. Without `WM_STORE_BYTES`
+  the AVR objects are unchanged but for the two new functions.
+
+- **Store limits and WASI state follow their engine** (decision 64).
+  Failed attachment also unwinds parts installed by nested calls.
+
+- **Wasm calls, resumption and snapshots use the runtime's engine**
+  (decision 63). Guest functions and linear memory cannot be used
+  across engines.
+
+- **Validation and translation scratch use the module's allocator**
+  (decision 62). Uncharged allocations retain their engine when grown
+  or freed.
+
+- **Modules use their engine's fast part and code cache** (decision 61).
+  Code loading, eviction, code images and module cleanup use that owner.
+
+- **Pager state, frame pools and CLOCK rings belong to their engine**
+  (decision 60). An individual detach returns `-WM_EBUSY` while the
+  pager or pool is in use.
+
+- **Paging dispatch follows the memory's engine** (decision 59).
+  The default interpreter machine code and the standalone Uno size
+  build are unchanged.
+
+- **Address spaces and TLB invalidation follow the memory's engine**
+  (decision 58). With accounting off, the affected objects use 52
+  fewer bytes of text and initialized data on ARM and 60 fewer on
+  Xtensa. Static RAM and the standalone Uno size build are unchanged.
+
+- **Runtime registration and TLB selection follow the store's engine**
+  (decision 57). The standalone Uno size build is unchanged.
+
+- **Translated code chunks belong to their engine** (decision 56).
+  The standalone Uno size build is unchanged.
+
+- **Code-cache state belongs to the engine** (decision 55). The
+  standalone Uno size build is unchanged.
+
+- **Each attached TLSF heap belongs to its engine** (decision 54).
+  The standalone Uno size build is unchanged.
+
+- **Engine allocators can carry an internal context** (decision 53).
+  The public allocator part is unchanged. Uno size build: flash +22
+  bytes, static RAM unchanged.
+
+- **Host-call profile selection belongs to the engine** (decision 52).
+  Uncounted function objects keep their previous size.
+
+- **Host import tables and shared functions belong to their engine**
+  (decision 51). Custom table finders receive the engine selecting
+  the import.
+
+- **Code image notifications follow the module's engine** (decision 50).
+  A failed parse frees the loader's allocations without notifying the
+  code image observer.
+
+- **Part registration belongs to the engine** (decision 49). Part
+  callbacks receive `WmEngine*` before the part pointer, and existing
+  public attach and detach calls select the default engine.
+
+- **Stores use their engine's allocator** with byte accounting (decision
+  48). Generic resize and free use the block's original owner. The Uno
+  size build is unchanged.
+
+- **The engine owns its allocator state** (decision 47). Test build
+  flash: Uno −6 bytes, ESP32 −40, Black Pill −32. Static RAM: Uno +1
+  byte, ESP32 −8, Black Pill unchanged.
+
+- **Allocator state in one structure** (decision 46). Uno size build:
+  flash −6 bytes, static RAM −2 bytes.
+
+- **Module loads account to their own store** (decision 45). Allocations
+  made independently by a host callback during a load are charged to
+  their own owner. Uno size build: flash +4 bytes, static RAM unchanged.
+
+- **Engine state in structures**: shared fields in `WmEngine`, with
+  separate state for caches, paging, registries and profiling (decision
+  44). Uno size build: 29,972 bytes flash and 82 bytes static RAM, as before.
+
 - **WASI's functions in the engine's memory**: the calls `wm_wasi_resolve`
   makes are allocated through the engine's allocator (`wm_allocate`, a
   listed `WmAllocatorPart` or `wm_heap`) instead of the C library's, and

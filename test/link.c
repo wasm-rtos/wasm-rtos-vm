@@ -217,6 +217,30 @@ int main(void)
     check(wm_instance_export(inst, "table", 5, &e) == 0 && wm_table_size(e.as.table) == 1 &&
               wm_table_get(e.as.table, 0) != NULL && wm_table_get(e.as.table, 1) == NULL,
           "the program's table: 1 entry, set by its element segment; past it, NULL");
+#if WM_STORE_BYTES
+    {
+        WmEngine foreign = {0};
+        WmStore* store = wm_store_new_in(&foreign, NULL);
+        WmModule* module = NULL;
+        WmInstance* instance = NULL;
+        WmFunc* original = wm_table_get(e.as.table, 0);
+        int fast = !WM_PREDECODE || !wm_part_attach_in(&foreign, &wm_fast);
+        int made = store && fast && !wm_module_load(&module, store, lib_bytes, lib_size) &&
+            !wm_instance_new(&instance, store, module, NULL, NULL, NULL);
+        check(made && !wm_table_set(e.as.table, 0, export_func(instance, "seven")),
+              "a host can put a reference from another engine in a table");
+        if (made)
+        {
+            call(rt, inst, "indirect", &r);
+            check(r == -WM_EUNSUPPORTED && wm_last_reason() == WM_REASON_CALL_ENGINE_MISMATCH,
+                  "an indirect call cannot enter another engine's code");
+            check(!wm_table_set(e.as.table, 0, original) && call(rt, inst, "indirect", &r) == 7 && !r,
+                  "restoring the local reference lets the caller run again");
+        }
+        wm_store_free(store);
+        wm_parts_detach_all_in(&foreign);
+    }
+#endif
     table = wm_table_new(test_store(), WM_FUNCREF, 2u, 2u);
     check(wm_table_get(table, 0) == 0 && wm_table_set(table, 1, export_func(lib_inst, "seven")) == 0 &&
               wm_table_get(table, 1) == export_func(lib_inst, "seven"),

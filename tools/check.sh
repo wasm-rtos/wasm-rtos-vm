@@ -151,7 +151,7 @@ done
 EOF
 job <<'EOF'
 # Reading and linking modules through wm.h (decision 23), in both loops and without validation.
-for mode in "-fsanitize=address,undefined" "-fsanitize=address" "-fsanitize=address -DWM_PREDECODE=0" "-fsanitize=address -DWM_HAS_VALIDATION=0"; do
+for mode in "-fsanitize=address,undefined" "-fsanitize=address" "-fsanitize=address -DWM_PREDECODE=0" "-fsanitize=address -DWM_HAS_VALIDATION=0" "-O2 -DWM_STORE_BYTES=1" "-fsanitize=address -DWM_STORE_BYTES=1 -DWM_PREDECODE=0"; do
     cc -std=c11 -O1 -g -DWM_CHECKS=1 $mode source/*.c test/link.c -lm -o $B/link || exit 1
     $B/link >/dev/null && echo "linking modules: ok $mode" || { echo "linking modules: FAIL $mode"; $B/link | grep FAIL; fail=1; }
 done
@@ -171,14 +171,28 @@ EOF
 job <<'EOF'
 # Stores (decision 25): what a process makes freed in one call, its growth asked of the host, released to its
 # memory; with every byte counted too (WM_STORE_BYTES=1).
-for mode in "-fsanitize=address,undefined" "-fsanitize=address -DWM_PREDECODE=0" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1" "-fsanitize=address -DWM_STORE_BYTES=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1"; do
+for mode in "-fsanitize=address,undefined" "-fsanitize=address -DWM_PREDECODE=0" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1" "-fsanitize=address -DWM_STORE_BYTES=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1" "-O2 -DWM_STORE_BYTES=1"; do
     cc -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -DWM_CHECKS=1 $mode source/*.c test/store.c -lm -o $B/store || exit 1
     $B/store >/dev/null && echo "stores:        ok $mode" || { echo "stores:        FAIL $mode"; $B/store | grep FAIL; fail=1; }
 done
 EOF
 job <<'EOF'
+# Engines made and freed through the public API (decision 67): two engines, one freed, the other going on.
+for mode in "-fsanitize=address,undefined" "-fsanitize=address,undefined -DWM_STORE_BYTES=1" "-fsanitize=address -DWM_STORE_BYTES=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_PREDECODE=0" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1" "-O2 -DWM_STORE_BYTES=1"; do
+    cc -std=c11 -O1 -g -Wall -Wextra -DWM_CHECKS=1 $mode source/*.c test/engines.c -lm -o $B/engines || exit 1
+    $B/engines >/dev/null && echo "engines:       ok $mode" || { echo "engines:       FAIL $mode"; $B/engines | grep FAIL; fail=1; }
+done
+EOF
+job <<'EOF'
+# Errors (decision 37): each engine keeps its own reason; nested calls, host results and a rolled back attach.
+for mode in "-fsanitize=address,undefined" "-fsanitize=address,undefined -DWM_STORE_BYTES=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_PREDECODE=0" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1" "-O2 -DWM_STORE_BYTES=1"; do
+    cc -std=c11 -O1 -g -Wall -Wextra -DWM_CHECKS=1 $mode source/*.c test/errors.c -lm -o $B/errors || exit 1
+    $B/errors >/dev/null && echo "errors:        ok $mode" || { echo "errors:        FAIL $mode"; $B/errors | grep FAIL; fail=1; }
+done
+EOF
+job <<'EOF'
 # Snapshots of linked instances (decision 23): frames in both modules, shared memory and global, a host function in a table.
-for mode in "-fsanitize=address,undefined" "-fsanitize=address" "-fsanitize=address -DWM_PREDECODE=0" "-fsanitize=address -DWM_HAS_VALIDATION=0" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1"; do
+for mode in "-fsanitize=address,undefined" "-fsanitize=address" "-fsanitize=address -DWM_PREDECODE=0" "-fsanitize=address -DWM_HAS_VALIDATION=0" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1" "-O2 -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_PREDECODE=0"; do
     cc -std=c11 -O1 -g -DWM_CHECKS=1 $mode source/*.c test/group.c -lm -o $B/group || exit 1
     $B/group >/dev/null && echo "linked snapshots: ok $mode" || { echo "linked snapshots: FAIL $mode"; $B/group | grep FAIL; fail=1; }
 done
@@ -227,7 +241,7 @@ cc -std=c11 -O1 -DWM_MEMORY_ALWAYS_PAGED=1 -fsanitize=address,undefined source/*
 $B/fuel >/dev/null && echo "fuel (paged):  ok" || { echo "fuel (paged):  FAIL"; fail=1; }
 EOF
 job <<'EOF'
-for mode in "" "-DWM_MEMORY_ALWAYS_PAGED=1"; do
+for mode in "" "-DWM_MEMORY_ALWAYS_PAGED=1" "-DWM_STORE_BYTES=1"; do
     cc -std=c11 -O1 -g $mode -fsanitize=address,undefined source/*.c test/wasi.c -lm -o $B/wasi || exit 1
     $B/wasi >/dev/null && echo "wasi:          ok ${mode:-(one block)}" || { echo "wasi:          FAIL $mode"; fail=1; }
 done

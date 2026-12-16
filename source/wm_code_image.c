@@ -51,16 +51,17 @@ static void image_put(ImageOut* o, const void* data, uint32_t size)
 
 int wm_code_image_write(WmModule* m, WmSnapshotWrite write, void* context)
 {
+    WmEngine* engine = wm_engine_of_module(m);
     uint32_t defined_count = defined(m), at = 0;
     uint32_t* index;
     uint32_t trailer[IMAGE_TRAILER];
     ImageOut o = {write, context, 0, 0xFFFFFFFFu};
     wm_module_predecode(m);
     if (!WM_RUNS_FAST(m) || m->image)
-        return WM_FAIL(CODE_IMAGE_NOT_MAPPABLE);
-    index = (uint32_t*)wm_malloc(((size_t)defined_count + 1u) * sizeof(uint32_t));
+        return WM_FAIL_IN(wm_engine_of_module(m), CODE_IMAGE_NOT_MAPPABLE);
+    index = (uint32_t*)wm_engine_malloc(engine, ((size_t)defined_count + 1u) * sizeof(uint32_t));
     if (!index)
-        return E_MEMORY;
+        return E_MEMORY_IN(wm_engine_of_module(m));
     /* Each function's records as the cache has them, or made for the image and let go. */
     for (uint32_t i = 0; !o.error && i < defined_count; ++i)
     {
@@ -73,7 +74,7 @@ int wm_code_image_write(WmModule* m, WmSnapshotWrite write, void* context)
         image_put(&o, code->records, code->record_cells * (uint32_t)sizeof(WmCell));
         if (made)
         {
-            wm_area_free(code->own);
+            wm_area_free(engine, code->own);
             code->records = NULL;
             code->record_cells = 0;
         }
@@ -97,32 +98,33 @@ int wm_code_image_write(WmModule* m, WmSnapshotWrite write, void* context)
 
 int wm_code_image_map(WmModule* m, const void* image, uint32_t size)
 {
+    WmEngine* engine = wm_engine_of_module(m);
     const uint32_t* words = (const uint32_t*)image;
     const uint32_t* trailer;
     const uint32_t* index;
     uint32_t defined_count = defined(m), cells;
-    if (m->image || (m->predecode_tried && m->predecode_result) || !wm_fast_ops)
-        return WM_FAIL(CODE_IMAGE_NOT_MAPPABLE);
+    if (m->image || (m->predecode_tried && m->predecode_result) || !engine->fast)
+        return WM_FAIL_IN(wm_engine_of_module(m), CODE_IMAGE_NOT_MAPPABLE);
     if (!wm_fast_handlers())
-        return WM_FAIL(HANDLERS_TOO_FAR_APART);
+        return WM_FAIL_IN(wm_engine_of_module(m), HANDLERS_TOO_FAR_APART);
     /* The trailer, then the index, then the records: each in bounds before it is read. */
     if (((uintptr_t)image & 3u) || (size & 3u) || size < IMAGE_TRAILER * 4u)
-        return WM_FAIL(CODE_IMAGE_MISMATCH);
+        return WM_FAIL_IN(wm_engine_of_module(m), CODE_IMAGE_MISMATCH);
     trailer = words + size / 4u - IMAGE_TRAILER;
     if (trailer[0] != IMAGE_MAGIC || trailer[1] != IMAGE_VERSION || trailer[2] != build_tag() ||
         trailer[4] != m->size || trailer[5] != defined_count || trailer[6] != size ||
         size / 4u - IMAGE_TRAILER < defined_count + 1u)
-        return WM_FAIL(CODE_IMAGE_MISMATCH);
+        return WM_FAIL_IN(wm_engine_of_module(m), CODE_IMAGE_MISMATCH);
     index = trailer - (defined_count + 1u);
     cells = (uint32_t)(index - words);
     if (index[0] != 0 || index[defined_count] != cells)
-        return WM_FAIL(CODE_IMAGE_MISMATCH);
+        return WM_FAIL_IN(wm_engine_of_module(m), CODE_IMAGE_MISMATCH);
     for (uint32_t i = 0; i < defined_count; ++i)
         if (index[i + 1u] <= index[i] || index[i + 1u] - index[i] > 0x7FFFu)
-            return WM_FAIL(CODE_IMAGE_MISMATCH);
+            return WM_FAIL_IN(wm_engine_of_module(m), CODE_IMAGE_MISMATCH);
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     if (~wm_crc32(0xFFFFFFFFu, image, size - 4u) != trailer[7] || trailer[3] != module_crc(m))
-        return WM_FAIL(CODE_IMAGE_MISMATCH);
+        return WM_FAIL_IN(wm_engine_of_module(m), CODE_IMAGE_MISMATCH);
 #endif
 #if WM_HAS_VALIDATION
     /* A record is a jump into the loop: each function's are made again and compared, one at a time. */
@@ -137,12 +139,12 @@ int wm_code_image_map(WmModule* m, const void* image, uint32_t size)
         same = code->record_cells == count && !memcmp(code->records, words + index[i], (size_t)count * sizeof(WmCell));
         if (made)
         {
-            wm_area_free(code->own);
+            wm_area_free(engine, code->own);
             code->records = NULL;
             code->record_cells = 0;
         }
         if (!same)
-            return WM_FAIL(CODE_IMAGE_MISMATCH);
+            return WM_FAIL_IN(wm_engine_of_module(m), CODE_IMAGE_MISMATCH);
     }
 #endif
     m->image = (const WmCell*)image;
@@ -156,13 +158,13 @@ int wm_code_image_map(WmModule* m, const void* image, uint32_t size)
 int wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context)
 {
     (void)module, (void)write, (void)context;
-    return WM_FAIL(NO_PREDECODING);
+    return WM_FAIL_IN(wm_engine_of_module(module), NO_PREDECODING);
 }
 
 int wm_code_image_map(WmModule* module, const void* image, uint32_t size)
 {
     (void)module, (void)image, (void)size;
-    return WM_FAIL(NO_PREDECODING);
+    return WM_FAIL_IN(wm_engine_of_module(module), NO_PREDECODING);
 }
 
 #endif
