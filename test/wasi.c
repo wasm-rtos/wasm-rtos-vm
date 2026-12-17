@@ -132,6 +132,22 @@ int main(void)
     }
 #endif
 
+    {
+        /* wm_module_import_signature: the type of each import written as a signature, by the name's pointer. */
+        static const char* const expected[] = {"i(iiii)", "i(iIi)", "i(ii)", "i(ii)", "i(ii)", "i(iiii)", "v(i)",
+                                               "i(iiiiiIIii)", "i(ii)"};
+        uint32_t right = 0;
+        char signature[24];
+        WmExternType t;
+        for (uint32_t i = 0; i < WM_COUNT(expected); ++i)
+            right += wm_module_imports(g_module, i, &t) && t.kind == WM_EXTERN_FUNC &&
+                     wm_module_import_signature(g_module, t.name, signature) && !strcmp(signature, expected[i]);
+        check(right == WM_COUNT(expected), "an import's signature from its type: results, i32/i64, no result");
+        check(!wm_module_import_signature(NULL, "fd_write", signature) &&
+                  !wm_module_import_signature(g_module, "fd_write", signature),
+              "no signature without a module, or for a name that is not one of its imports");
+    }
+
     wm_instance_free(instance);
     wm_module_free(g_module);
     wm_runtime_free(rt);

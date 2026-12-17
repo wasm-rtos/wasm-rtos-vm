@@ -138,8 +138,9 @@ static int shutdown_detach(WmEngine* engine, const WmPart* part)
 
 static void check_shutdown_retry(void)
 {
-    static const WmPartKind normal = {"shutdown test", shutdown_attach, shutdown_detach, 0, 0};
-    static const WmPartKind first = {"early shutdown test", shutdown_attach, shutdown_detach, 1, 0};
+    static const WmPartKind normal = {.name = "shutdown test", .attach = shutdown_attach, .detach = shutdown_detach};
+    static const WmPartKind first = {.name = "early shutdown test", .attach = shutdown_attach,
+                                     .detach = shutdown_detach, .first = 1};
     unsigned early_calls = 0, nested_calls = 0, last_calls = 0;
     int early_busy = 1, nested_busy = 1, ready = 0;
     const ShutdownPart early = {&first, &early_calls, &early_busy};
@@ -196,7 +197,8 @@ static int host_detach(WmEngine* engine, const WmPart* part)
  */
 static void check_default_engine_parts(void)
 {
-    static const WmPartKind host = {"host system", host_attach, host_detach, 0, 1};
+    static const WmPartKind host = {.name = "host system", .attach = host_attach, .detach = host_detach,
+                                    .default_engine = 1};
     static const WmPart part = &host;
     const WmPart* const parts[] = {&first_imports.part, &part};
     const WmPart* const table[] = {&first_imports.part};

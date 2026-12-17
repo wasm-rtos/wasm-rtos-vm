@@ -138,6 +138,11 @@ for flags in "" "-DWM_PREDECODE=0" "-DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HA
     cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/parts.c -lm -o $B/parts || exit 1
     $B/parts >/dev/null && echo "parts: ok $flags" || { echo "parts: FAIL $flags"; $B/parts | grep FAIL; fail=1; }
 done
+# Objects (decision 68): one kind native and of a .wasm module's exports, the same client, refusals.
+for flags in "" "-DWM_PREDECODE=0" "-DWM_STORE_BYTES=1"; do
+    cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined $flags source/*.c test/objects.c -lm -o $B/objects || exit 1
+    $B/objects >/dev/null && echo "objects: ok $flags" || { echo "objects: FAIL $flags"; $B/objects | grep FAIL; fail=1; }
+done
 # Stack need (decision 41): exact for wm_runtime_new, no bound through recursion or a table the host fills.
 for flags in "" "-DWM_PREDECODE=0" "-DWM_HAS_VALIDATION=0"; do
     cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/stack.c -lm -o $B/stack || exit 1

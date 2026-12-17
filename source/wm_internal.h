@@ -790,6 +790,8 @@ struct WmRuntime
 int wm_execute(WmRuntime* runtime, WmCode* code, WmInstance* inst, int resume);
 /* The object of function index of inst (decision 33), made the first time it is a value; NULL short of memory. */
 WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
+/* The export of inst's module named name, or NULL: none (no reason set). */
+const WmExport* wm_instance_find_export(const WmInstance* inst, const char* name, uint32_t length);
 
 /*
  * What the engine's parts attach (wm_part.c, decision 35): hosts list the

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **An import's signature in one place**: `wm_module_import_signature`
+  writes a function import's type as a host function's signature
+  (`"i(iI)"`); WASI's absent functions use it, and so does a host that
+  answers imports it does not know (the kernel's ABI), instead of a copy
+  each.
+
+- **Objects** (decision 68): `WmPartKind.methods` and `method_count`
+  name a kind's methods (`WmMethod`); a part of such a kind is a
+  `WmObject` whose calls read their arguments from cells and return
+  their answer (`WmMethodCall`, `wm_object_call`). `wm_object_wasm`
+  makes one of a .wasm instance's exports (`WmWasmObject`, up to `WM_OBJECT_METHODS`),
+  attached and called as a native one; a method it does not export is
+  NULL, as in a native object that lacks it. Every kind's initializer is
+  designated (`.name =`, `.attach =`), so a field added at the end
+  needs no change elsewhere.
+
 - **Parts of the host's one system stay on the default engine**
   (decision 67). `WmPartKind.default_engine` marks a kind that sets what
   the host has once for every engine (a kernel, a device's port, a

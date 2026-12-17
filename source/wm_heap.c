@@ -529,7 +529,7 @@ static int heap_attach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_heap = {"heap", heap_attach, NULL, 1, 0};
+const WmPartKind wm_heap = {.name = "heap", .attach = heap_attach, .first = 1};
 
 WmHeap* wm_heap_current(void)
 {

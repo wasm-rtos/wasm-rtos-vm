@@ -68,6 +68,29 @@ int wm_signature(const char* signature, uint8_t params[16], uint32_t* param_coun
     return 0;
 }
 
+int wm_module_import_signature(const WmModule* module, const char* name, char signature[24])
+{
+    static const char letters[] = {'i', 'I', 'f', 'F'};
+    const uint8_t *params = NULL, *results = NULL;
+    uint32_t param_count = 0u, result_count = 0u, length = 0u;
+    if (!module || !wm_module_import_type(module, name, &params, &param_count, &results, &result_count) ||
+        param_count + 4u > 24u || result_count > 1u)
+        return 0;
+    for (uint32_t i = 0; i < param_count + result_count; ++i)
+    {
+        uint8_t type = i < result_count ? results[i] : params[i - result_count];
+        if (type != WM_I32 && type != WM_I64 && type != WM_F32 && type != WM_F64)
+            return 0;
+    }
+    signature[length++] = result_count ? letters[WM_I32 - results[0]] : 'v';
+    signature[length++] = '(';
+    for (uint32_t i = 0; i < param_count; ++i)
+        signature[length++] = letters[WM_I32 - params[i]];
+    signature[length++] = ')';
+    signature[length] = '\0';
+    return 1;
+}
+
 int wm_host_function_shared_in(WmEngine* engine, const char* signature, WmHostFunction function, WmFunc** out)
 {
     WmShared* node;
@@ -225,5 +248,6 @@ static int tables_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_host_imports = {"host imports", tables_attach, tables_detach, 0, 0};
-const WmPartKind wm_host_imports_first = {"host imports, first", tables_attach_first, tables_detach, 0, 0};
+const WmPartKind wm_host_imports = {.name = "host imports", .attach = tables_attach, .detach = tables_detach};
+const WmPartKind wm_host_imports_first = {.name = "host imports, first", .attach = tables_attach_first,
+                                          .detach = tables_detach};

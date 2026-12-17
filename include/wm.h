@@ -95,6 +95,15 @@ const char* wm_reason_text(uint32_t reason);
 typedef const struct WmPartKind* WmPart;
 typedef struct WmEngine WmEngine;
 /*
+ * A method of a kind (decision 68, objects below): its name, and its
+ * signature as for a host import ("i(ii)").
+ */
+typedef struct WmMethod
+{
+    const char* name;
+    const char* signature;
+} WmMethod;
+/*
  * The same in a given engine: a part's callback fails in the engine it is
  * attached to. Without WM_STORE_BYTES every object is the default
  * engine's, and so are the engine's own reasons.
@@ -139,6 +148,14 @@ typedef struct WmPartKind
      * (WM_REASON_PART_DEFAULT_ENGINE_ONLY, in that engine).
      */
     uint8_t default_engine;
+    /*
+     * An interface (decision 68): the methods every part of the kind has,
+     * method_count of them in the order of its calls (WmObject); none for a
+     * kind of no methods. A method is only ever added at the end, so what
+     * was made for fewer still finds the first ones where they were.
+     */
+    uint8_t method_count;
+    const WmMethod* methods;
 } WmPartKind;
 
 typedef struct WmModule WmModule;
@@ -499,6 +516,56 @@ typedef struct WmPartList
 extern const WmPartKind wm_part_list;
 
 /*
+ * Objects (decision 68): a part of a kind with methods. Its calls hold one
+ * function for each method, in the kind's order, NULL for one it has not
+ * (the kind says which it may lack); a structure with data of its own has
+ * the object as its first field. A method reads its arguments from args,
+ * cells in the order of its signature (i32 and f32 one each, i64 and f64
+ * two, low half first), and returns its answer: an i32 sign-extended, an
+ * i64 as it is, an f32's or f64's bits; nothing (0) for none. An error is
+ * a negative answer, where its kind says answers can be errors, and a call
+ * that cannot be made (a trap) answers its negative WM_E code the same
+ * way. method is the index of the method called, so one function may
+ * stand for all of them (an object of a .wasm module's, one on another
+ * chip).
+ */
+typedef struct WmObject WmObject;
+typedef int64_t (*WmMethodCall)(const WmObject* self, uint32_t method, const uint32_t* args);
+struct WmObject
+{
+    WmPart part;
+    const WmMethodCall* calls;
+};
+static inline int64_t wm_object_call(const WmObject* object, uint32_t method, const uint32_t* args)
+{
+    return object->calls[method](object, method, args);
+}
+
+/*
+ * An object of a .wasm module (decision 68): method i of kind is the
+ * export named methods[i].name of instance, of that signature, or NULL
+ * when the module exports no such name; the same kind as a native object,
+ * attached the same way (the kind's attach refuses one without a method it
+ * needs). Its calls run on runtime, which is the object's alone, to their
+ * end: a stop (a frame read in the background, a yield) is resumed at
+ * once, so the runtime must not limit fuel. wm_object_wasm makes it in
+ * object, which then stays where it is: 0; -WM_EUNLINKABLE for an export
+ * of another type; -WM_EINVAL for a kind of no methods or of more than
+ * WM_OBJECT_METHODS, a method's signature that is none, or a runtime with
+ * fuel; object is then all zeros. It allocates nothing: the instance and
+ * the runtime stay the host's, alive while the object is used.
+ */
+#define WM_OBJECT_METHODS 8u
+typedef struct WmWasmObject
+{
+    WmObject object;
+    WmRuntime* runtime;
+    WmMethodCall calls[WM_OBJECT_METHODS];
+    WmFunc* funcs[WM_OBJECT_METHODS];
+} WmWasmObject;
+int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* instance, WmRuntime* runtime);
+
+/*
  * wm_fast, the register loop (decision 29): a module whose first instance
  * comes after it runs predecoded, two to three times faster than in place,
  * for RAM for its records (the code cache below). A host that does not
@@ -594,6 +661,13 @@ int wm_host_function_shared_in(WmEngine* engine, const char* signature, WmHostFu
 /* A signature's types: 0, or -1 when it is not one (more than 16 parameters, a letter that is no type). */
 int wm_signature(const char* signature, uint8_t params[16], uint32_t* param_count, uint8_t* result,
                  uint32_t* result_count);
+/*
+ * The other way: the signature of function import name of module (name as
+ * for wm_module_import_type), for a host function made to its type; 1, or
+ * 0 when it names none or its type has none (a reference, two results,
+ * more than 20 parameters).
+ */
+int wm_module_import_signature(const WmModule* module, const char* name, char signature[24]);
 /*
  * Whether two functions are the same one: the same object, or an import
  * wm_instance_link_function bound and its target (the import is a copy of
