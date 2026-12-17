@@ -37,22 +37,33 @@ static int host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memor
 static uint32_t g_loaded, g_freed, g_told_size;
 static WmModule* g_told;
 
-static void images_loaded(void* context, WmModule* module, const uint8_t* bytes, uint32_t size)
+/* Code images as a native object (decision 68); map says whether each load maps the image. */
+typedef struct Images
 {
-    (void)bytes;
+    WmObject object;
+    int map;
+} Images;
+
+static int64_t images_loaded(const WmObject* self, uint32_t method, const uint32_t* args)
+{
+    WmModule* module = (WmModule*)wm_args_pointer(args);
+    (void)method;
     ++g_loaded;
     g_told = module;
-    g_told_size = size;
-    if (context)
+    g_told_size = args[2u * WM_POINTER_CELLS];
+    if (((const Images*)self)->map)
         wm_code_image_map(module, g_code, g_code_size);
+    return 0;
 }
 
-static void images_freed(void* context, WmModule* module)
+static int64_t images_freed(const WmObject* self, uint32_t method, const uint32_t* args)
 {
-    (void)context;
-    (void)module;
+    (void)self, (void)method, (void)args;
     ++g_freed;
+    return 0;
 }
+
+static const WmMethodCall g_images_calls[] = {images_loaded, images_freed};
 
 static int resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
 {
@@ -277,8 +288,8 @@ int main(int argc, char** argv)
 
     {
         static const uint8_t junk[8] = {0, 'a', 's', 'm', 2, 0, 0, 0};
-        WmCodeImages images = {&wm_code_images, &g_code, images_loaded, images_freed};
-        check(!wm_part_attach(&images.part), "the code image observer attaches");
+        Images images = {{&wm_code_images, g_images_calls}, 1};
+        check(!wm_part_attach(&images.object.part), "the code image observer attaches");
         check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == 1 && g_told == module && g_told_size == size,
               "told of a module loaded, with its bytes");
         check(wm_code_image_map(module, g_code, g_code_size) != 0, "where its image was mapped");
@@ -290,7 +301,7 @@ int main(int argc, char** argv)
         check(g_freed == 1, "told of it freed");
         check(wm_module_load(&plain, NULL, junk, sizeof(junk)) && g_loaded == 1 && g_freed == 1,
               "a failed load sends neither notification");
-        check(!wm_part_detach(&images.part), "the code image observer detaches");
+        check(!wm_part_detach(&images.object.part), "the code image observer detaches");
         check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == 1, "with none set, no one is told");
         wm_module_free(module);
         check(g_freed == 1, "nor of it freed");
@@ -298,10 +309,10 @@ int main(int argc, char** argv)
 #if WM_STORE_BYTES
     {
         WmEngine other = {0};
-        WmCodeImages images = {&wm_code_images, NULL, images_loaded, images_freed};
+        Images images = {{&wm_code_images, g_images_calls}, 0};
         WmStore* store = wm_store_new_in(&other, NULL);
         uint32_t loaded = g_loaded, freed = g_freed;
-        check(!wm_part_attach_in(&other, &images.part), "a second engine attaches its observer");
+        check(!wm_part_attach_in(&other, &images.object.part), "a second engine attaches its observer");
         check(!wm_module_load(&module, NULL, bytes, size) && g_loaded == loaded,
               "the second engine's observer ignores a default-engine load");
         wm_module_free(module);

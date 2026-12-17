@@ -361,18 +361,23 @@ const WmPartKind wm_frame_pool = {.name = "frame pool", .attach = frame_pool_att
 
 static int code_images_attach(WmEngine* engine, const WmPart* part)
 {
-    engine->code_images = (const WmCodeImages*)part;
+    const WmObject* images = (const WmObject*)part;
+    if (!images->calls[WM_CODE_LOADED] || !images->calls[WM_CODE_FREED])
+        return WM_FAIL_IN(engine, OBJECT_METHOD_MISSING);
+    engine->code_images = images;
     return 0;
 }
 
 static int code_images_detach(WmEngine* engine, const WmPart* part)
 {
-    if (engine->code_images == (const WmCodeImages*)part)
+    if (engine->code_images == (const WmObject*)part)
         engine->code_images = NULL;
     return 0;
 }
 
-const WmPartKind wm_code_images = {.name = "code images", .attach = code_images_attach, .detach = code_images_detach};
+static const WmMethod code_images_methods[] = {{"loaded", "v(hb)"}, {"freed", "v(H)"}};
+const WmPartKind wm_code_images = {.name = "code images", .attach = code_images_attach, .detach = code_images_detach,
+                                   .methods = code_images_methods, .method_count = WM_COUNT(code_images_methods)};
 
 static int store_limit_attach(WmEngine* engine, const WmPart* part)
 {

@@ -315,21 +315,25 @@ typedef struct WmObject { WmPart part; const WmMethodCall* calls; } WmObject;   
 static inline int64_t wm_object_call(const WmObject* object, uint32_t method, const uint32_t* args);
 
 /* Bytes of the caller's: b (read) or B (read and written) in a signature, the pointer in WM_POINTER_CELLS
-   cells, then the length. The method has them only while it runs. */
+   cells, then the length. The method has them only while it runs. An object of the host's: h, or H at its
+   last use; its pointer in WM_POINTER_CELLS cells, NULL for none. */
 #define WM_POINTER_CELLS ((sizeof(void*) + 3u) / 4u)
 static inline void* wm_args_pointer(const uint32_t* args);
 static inline void wm_args_set_pointer(uint32_t* args, const void* pointer);
 
 /* A .wasm object: method i is instance's export methods[i].name, of its signature (a buffer as address and
-   length, i32 i32), NULL when not exported. Its calls run to their end on runtime (no fuel). Buffers are
-   copied into an area of the module's memory got through its cabi_realloc (i(iiii)), a B's back after the
-   call; without it, refused. Allocates nothing; it stays where it is made, and the instance and runtime
-   stay the host's. */
+   length, i32 i32; a handle as a number, i32), NULL when not exported. Its calls run to their end on runtime
+   (no fuel). Buffers are copied into an area of the module's memory got through its cabi_realloc (i(iiii)),
+   a B's back after the call; without it, refused. A host's object is a number from 1, the same until its H,
+   kept in a table wm_object_wasm_free frees. It stays where it is made; the instance and runtime stay the
+   host's. */
 #define WM_OBJECT_METHODS 8u   /* methods a .wasm object binds */
 typedef struct WmWasmObject { WmObject object; WmRuntime* runtime; WmMethodCall calls[WM_OBJECT_METHODS];
                               WmFunc* funcs[WM_OBJECT_METHODS]; WmMemory* memory; WmFunc* realloc;
-                              uint32_t area, area_bytes; struct WmWasmObject* self; } WmWasmObject;
+                              uint32_t area, area_bytes; struct WmWasmObject* self; const void** handles; uint32_t handle_count;
+                              uint32_t walked; } WmWasmObject;
 int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* instance, WmRuntime* runtime);
+void wm_object_wasm_free(WmWasmObject* object);
 ```
 
 ### Host functions, globals, tables
@@ -458,14 +462,10 @@ void   wm_code_cache_limit(size_t bytes);               /* RAM for decoded code;
 int      wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context);
 int      wm_code_image_map(WmModule* module, const void* image, uint32_t size);   /* 4-byte aligned */
 extern const char wm_code_image_invalid[];   /* another module or build, or damaged: write a new one */
-/* Whoever keeps images is told of every module loaded (map or note it) and freed (forget it); not listed: none. */
-typedef struct WmCodeImages
-{
-    WmPart part;   /* wm_code_images */
-    void* context;
-    void (*loaded)(void* context, WmModule* module, const uint8_t* bytes, uint32_t size);
-    void (*freed)(void* context, WmModule* module);
-} WmCodeImages;
+/* Whoever keeps images is told of every module loaded (map or note it) and freed (forget it); not listed: none.
+   An object of kind wm_code_images: loaded(module, bytes) v(hb), freed(module) v(H), both needed. The bytes
+   live as long as the module. */
+enum { WM_CODE_LOADED, WM_CODE_FREED };
 ```
 
 ### WASI without files (`wm_wasi.h`)
