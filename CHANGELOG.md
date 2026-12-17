@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Buffers** (decision 69): a method's signature names the caller's
+  bytes with `b` (read) or `B` (read and written), a pointer in
+  `WM_POINTER_CELLS` cells (`wm_args_pointer`, `wm_args_set_pointer`)
+  and a length. A .wasm object copies them into an area of the module's
+  memory got through its `cabi_realloc`, and a `B`'s back; a module
+  without it is refused (`WM_REASON_OBJECT_NO_REALLOC`).
+
 - **An import's signature in one place**: `wm_module_import_signature`
   writes a function import's type as a host function's signature
   (`"i(iI)"`); WASI's absent functions use it, and so does a host that

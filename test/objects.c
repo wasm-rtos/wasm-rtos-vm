@@ -167,6 +167,88 @@ static int empty(const WmWasmObject* o)
     return !memcmp(o, &zero, sizeof(zero));
 }
 
+/* ---- Buffers (decision 69): a kind whose methods take the caller's bytes ---- */
+
+enum
+{
+    BYTES_SUM,
+    BYTES_FILL,
+    BYTES_COPY
+};
+static const WmMethod bytes_methods[] = {{"sum", "i(b)"}, {"fill", "i(Bi)"}, {"copy", "i(bB)"}};
+static int bytes_attach(WmEngine* engine, const WmPart* part)
+{
+    (void)engine, (void)part;
+    return 0;
+}
+static const WmPartKind bytes = {.name = "bytes", .attach = bytes_attach, .methods = bytes_methods,
+                                 .method_count = WM_COUNT(bytes_methods)};
+
+static int64_t native_sum(const WmObject* self, uint32_t method, const uint32_t* args)
+{
+    const uint8_t* data = (const uint8_t*)wm_args_pointer(args);
+    int32_t sum = 0;
+    (void)self, (void)method;
+    for (uint32_t i = 0u; i < args[WM_POINTER_CELLS]; ++i)
+        sum += data[i];
+    return sum;
+}
+
+static int64_t native_fill(const WmObject* self, uint32_t method, const uint32_t* args)
+{
+    (void)self, (void)method;
+    memset(wm_args_pointer(args), (int)args[WM_POINTER_CELLS + 1u], args[WM_POINTER_CELLS]);
+    return args[WM_POINTER_CELLS];
+}
+
+static int64_t native_copy(const WmObject* self, uint32_t method, const uint32_t* args)
+{
+    const uint8_t* from = (const uint8_t*)wm_args_pointer(args);
+    uint32_t n = args[WM_POINTER_CELLS], m = args[2u * WM_POINTER_CELLS + 1u];
+    uint8_t* to = (uint8_t*)wm_args_pointer(args + WM_POINTER_CELLS + 1u);
+    (void)self, (void)method;
+    if (n > m)
+        return -7;
+    for (uint32_t i = 0u; i < n; ++i)
+        to[i] = from[n - 1u - i];
+    return n;
+}
+
+static const WmMethodCall native_bytes_calls[] = {native_sum, native_fill, native_copy};
+static const WmObject native_bytes = {&bytes, native_bytes_calls};
+
+/* One client through an object of the bytes kind: its answers and the bytes it got back, in trace. */
+static uint32_t drive_bytes(const WmObject* object, uint32_t trace[64])
+{
+    static const uint8_t text[] = "objects";
+    uint8_t big[300], out[16], back[8];
+    uint32_t args[2u * WM_POINTER_CELLS + 2u], n = 0u, sum = 0u;
+
+    for (uint32_t i = 0u; i < sizeof(big); ++i)
+        big[i] = (uint8_t)i, sum += (uint8_t)i;
+    wm_args_set_pointer(args, text), args[WM_POINTER_CELLS] = 7u;
+    trace[n++] = (uint32_t)wm_object_call(object, BYTES_SUM, args);
+    /* Bigger than any call before: the area grows. */
+    wm_args_set_pointer(args, big), args[WM_POINTER_CELLS] = sizeof(big);
+    trace[n++] = (uint32_t)wm_object_call(object, BYTES_SUM, args) == sum;
+    wm_args_set_pointer(args, NULL), args[WM_POINTER_CELLS] = 0u;
+    trace[n++] = (uint32_t)wm_object_call(object, BYTES_SUM, args);
+    memset(out, 0, sizeof(out));
+    wm_args_set_pointer(args, out), args[WM_POINTER_CELLS] = 5u, args[WM_POINTER_CELLS + 1u] = 0xA5u;
+    trace[n++] = (uint32_t)wm_object_call(object, BYTES_FILL, args);
+    for (uint32_t i = 0u; i < 6u; ++i)
+        trace[n++] = out[i];
+    wm_args_set_pointer(args, text), args[WM_POINTER_CELLS] = 7u;
+    wm_args_set_pointer(args + WM_POINTER_CELLS + 1u, back), args[2u * WM_POINTER_CELLS + 1u] = sizeof(back);
+    memset(back, 0, sizeof(back));
+    trace[n++] = (uint32_t)wm_object_call(object, BYTES_COPY, args);
+    for (uint32_t i = 0u; i < sizeof(back); ++i)
+        trace[n++] = back[i];
+    args[WM_POINTER_CELLS] = 7u, args[2u * WM_POINTER_CELLS + 1u] = 3u;
+    trace[n++] = (uint32_t)wm_object_call(object, BYTES_COPY, args);
+    return n;
+}
+
 int main(void)
 {
     static const uint32_t expected[] = {5u, 0u, 12u, 0u, (uint32_t)-2, 0xFFFFFFFFu, 12u, 0u, 0xFFFFFFFAu, 0xFFFFFFFDu,
@@ -216,6 +298,31 @@ int main(void)
               wm_last_reason() == WM_REASON_OBJECT_EXPORT_TYPE && empty(&refused),
           "an export of another type: refused, nothing bound");
     stop(&bad);
+
+    {
+        static const uint32_t expected[] = {7u * 0u + 'o' + 'b' + 'j' + 'e' + 'c' + 't' + 's', 1u, 0u, 5u, 0xA5u, 0xA5u,
+                                            0xA5u, 0xA5u, 0xA5u, 0u, 7u, 's', 't', 'c', 'e', 'j', 'b', 'o', 0u,
+                                            (uint32_t)-7};
+        uint32_t from_native_bytes[64], from_wasm_bytes[64], count, area = 0u;
+        WmWasmObject wasm_bytes;
+        count = drive_bytes(&native_bytes, from_native_bytes);
+        check(count == WM_COUNT(expected) && !memcmp(from_native_bytes, expected, sizeof(expected)),
+              "a native object's buffers: bytes read, written, both, none, and the kind's error");
+        check(start(&p, "test/objects_bytes.wasm") && !wm_object_wasm(&wasm_bytes, &bytes, p.instance, p.runtime) &&
+                  wasm_bytes.realloc && wasm_bytes.memory,
+              "a .wasm module's exports with buffers made an object, its cabi_realloc and memory bound");
+        count = drive_bytes(&wasm_bytes.object, from_wasm_bytes);
+        area = wasm_bytes.area_bytes;
+        check(count == WM_COUNT(expected) && !memcmp(from_wasm_bytes, expected, sizeof(expected)),
+              "the same client through the .wasm object: the same answers and bytes, copied in and out");
+        check(area == 304u, "the area grew once to the biggest call (300 bytes, 8-aligned) and was kept");
+        stop(&p);
+        check(start(&bad, "test/objects_bytes_norealloc.wasm") &&
+                  wm_object_wasm(&wasm_bytes, &bytes, bad.instance, bad.runtime) == -WM_EUNLINKABLE &&
+                  wm_last_reason() == WM_REASON_OBJECT_NO_REALLOC && empty(&wasm_bytes),
+              "buffers without cabi_realloc: refused, nothing bound");
+        stop(&bad);
+    }
 
     wm_part_detach(&env.part);
     return summary();

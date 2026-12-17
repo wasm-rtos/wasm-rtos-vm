@@ -142,3 +142,5 @@ WM_REASON(PART_DEFAULT_ENGINE_ONLY, EUNSUPPORTED, "unsupported: a part of the ho
 WM_REASON(OBJECT_METHODS, EINVAL, "invalid: a kind of no methods, or of more than a .wasm object binds (WM_OBJECT_METHODS)")
 WM_REASON(OBJECT_EXPORT_TYPE, EUNLINKABLE, "unlinkable: an export of another type than its method's signature")
 WM_REASON(OBJECT_RUNTIME_FUEL, EINVAL, "invalid: a .wasm object's runtime limits fuel, and its calls run to their end")
+WM_REASON(OBJECT_NO_REALLOC, EUNLINKABLE, "unlinkable: a .wasm object's methods take buffers, and the module has no memory or no cabi_realloc")
+WM_REASON(OBJECT_AREA, ENOMEM, "out of memory: a .wasm object's cabi_realloc gave no room for a call's buffers")

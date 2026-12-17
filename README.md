@@ -314,12 +314,21 @@ typedef int64_t (*WmMethodCall)(const WmObject* self, uint32_t method, const uin
 typedef struct WmObject { WmPart part; const WmMethodCall* calls; } WmObject;   /* one per method, NULL: lacks it */
 static inline int64_t wm_object_call(const WmObject* object, uint32_t method, const uint32_t* args);
 
-/* A .wasm object: method i is instance's export methods[i].name, of its signature, NULL when not exported. Its
-   calls run to their end on runtime (no fuel). Allocates nothing; it stays where it is made, and the instance
-   and runtime stay the host's. */
+/* Bytes of the caller's: b (read) or B (read and written) in a signature, the pointer in WM_POINTER_CELLS
+   cells, then the length. The method has them only while it runs. */
+#define WM_POINTER_CELLS ((sizeof(void*) + 3u) / 4u)
+static inline void* wm_args_pointer(const uint32_t* args);
+static inline void wm_args_set_pointer(uint32_t* args, const void* pointer);
+
+/* A .wasm object: method i is instance's export methods[i].name, of its signature (a buffer as address and
+   length, i32 i32), NULL when not exported. Its calls run to their end on runtime (no fuel). Buffers are
+   copied into an area of the module's memory got through its cabi_realloc (i(iiii)), a B's back after the
+   call; without it, refused. Allocates nothing; it stays where it is made, and the instance and runtime
+   stay the host's. */
 #define WM_OBJECT_METHODS 8u   /* methods a .wasm object binds */
 typedef struct WmWasmObject { WmObject object; WmRuntime* runtime; WmMethodCall calls[WM_OBJECT_METHODS];
-                              WmFunc* funcs[WM_OBJECT_METHODS]; } WmWasmObject;
+                              WmFunc* funcs[WM_OBJECT_METHODS]; WmMemory* memory; WmFunc* realloc;
+                              uint32_t area, area_bytes; } WmWasmObject;
 int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* instance, WmRuntime* runtime);
 ```
 
