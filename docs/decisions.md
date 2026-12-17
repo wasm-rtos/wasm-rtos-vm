@@ -4654,7 +4654,7 @@ in registers, but a type for every method and an adapter for every
 signature); a fixed number of arguments in registers (one type, but a
 second path for a method with more). The arguments are as host functions
 and `wm_call` take them. Arguments that point to memory (buffers) are
-not part of this decision.
+decision 69.
 
 Measured (objects of each target, `-O2`, `-Os` on AVR, against main):
 the devices' gpio, ADC, DAC, PWM and counter ports with their driver
@@ -4684,3 +4684,64 @@ of the same kind (with a yield inside a call), checks a method not
 exported (NULL, and the kind's attach takes or refuses it as a native
 one) and the refusals; a device brick's test does the same through its
 driver.
+
+## 69. Buffers: a method takes the caller's bytes
+
+A method's signature names bytes of the caller's with `b` (the method
+reads them) or `B` (it may write them too). In a native object's cells
+each is the pointer, in `WM_POINTER_CELLS` cells (one on a 32-bit chip,
+two on a 64-bit host; `wm_args_pointer` and `wm_args_set_pointer` read
+and write it), then its length in bytes. The method has them only while
+it runs.
+
+A .wasm object's export sees each buffer as an address in its memory and
+a length (`i32, i32`), as the Component Model's canonical ABI passes a
+list of bytes. The object keeps one area of the module's memory, got and
+grown through the module's `cabi_realloc` (the canonical ABI's export,
+`i(iiii)`: old address, old size, alignment, new size); before a call
+each buffer's bytes are copied there (8-aligned, one after another), and
+after it a `B`'s bytes are copied back. A `B`'s bytes are copied in too,
+so what the method does not write stays as the caller had it, the same
+as with a native method. The copies go through `wm_memory_write` and
+`wm_memory_read`, so a module whose memory is in frames works the same.
+A module whose methods take buffers and that has no memory or no
+`cabi_realloc` is refused when the object is made
+(`WM_REASON_OBJECT_NO_REALLOC`, `-WM_EUNLINKABLE`); a `cabi_realloc`
+that answers 0 fails the call (`WM_REASON_OBJECT_AREA`, `-WM_ENOMEM`).
+The area is grown only when a call needs more than it has, and kept for
+the object's life, so the module's allocator is called once per new size
+and nothing is freed per call.
+
+Why: a serial port's write, a bus's transfer, a file's read take bytes;
+without buffers such kinds could not be objects, and a part that takes
+bytes could not run as a .wasm module. A pointer into the caller's
+memory means nothing to a module, which reaches only its own: the bytes
+must be copied into its memory, and the module itself must say where
+(its allocator owns it), which is what `cabi_realloc` is for in the
+canonical ABI. A native method takes the caller's pointer as it is, with
+no copy.
+
+Considered: a pointer in one cell (no 64-bit host); a fixed region the
+module exports by a name of our own (outside every standard, and its
+size fixed by the module); calling `cabi_realloc` on every call and no
+area kept (an allocation per call, and the module's allocator never
+told the bytes are free); copying a `B` only out (a native method would
+see the caller's bytes and a .wasm one zeros or old ones); growing the
+area at each buffer during the copy, one pass fewer (no smaller: 969
+against 957 bytes on Cortex-M4, 2,599 against 2,437 on AVR; see
+experiments). Strings, lists of other types and nested pointers are not
+kinds' arguments: a bus's operations take flat bytes.
+
+Measured (`-Os`, against decision 68): `wm_object.c` is 408 → 957 bytes
+on Cortex-M4, 500 → 1,129 on Xtensa, 546 → 1,261 on RISC-V, 998 → 2,437
+on AVR, linked only when a .wasm object is made. The devices' uart, its
+port now an object, is 2,726 → 2,713 bytes on Cortex-M4, 3,400 → 3,415
+on Xtensa, 3,846 → 3,870 on RISC-V and 5,693 → 5,972 on AVR (the
+answer in 64 bits and the cells on an 8-bit chip). A native method's
+call is the same as in decision 68.
+
+`test/objects.c` drives one client through a native and a .wasm object
+of a kind with `b` and `B`: bytes read, written, both, none, the area
+grown once and kept, and a module without `cabi_realloc` refused; each
+copy removed on purpose fails it. A device brick's test does the same
+with a serial port through its driver.

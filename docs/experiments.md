@@ -1095,3 +1095,14 @@ the build uses the C heap. Clang syntax checks passed with store accounting
 on and with accounting and predecode off. Runtime and board tests were
 deferred. The patch is saved in the local workspace at
 `patches/vm-allocator-context-experiment.patch`.
+
+## The area of a .wasm object grown during the copy
+
+**Rejected (decision 69).** A .wasm object's buffers walked once less:
+the area grown through `cabi_realloc` at the first buffer that does not
+fit, while copying in, instead of a pass that sums the bytes first (the
+canonical ABI's realloc keeps the bytes already there). The tests
+passed the same. It was not smaller: `wm_object.c` 969 against 957
+bytes on Cortex-M4, 1,105 against 1,129 on Xtensa, 1,271 against 1,261
+on RISC-V, 2,599 against 2,437 on AVR (`-Os`), and a call with several
+new buffers could grow the area more than once.

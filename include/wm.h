@@ -528,7 +528,33 @@ extern const WmPartKind wm_part_list;
  * way. method is the index of the method called, so one function may
  * stand for all of them (an object of a .wasm module's, one on another
  * chip).
+ *
+ * Buffers (decision 69): a method's signature names bytes of the caller's
+ * with b (the method reads them) or B (it may also write them; what it
+ * does not write stays as it was); each takes
+ * WM_POINTER_CELLS cells for the pointer (wm_args_pointer,
+ * wm_args_set_pointer), then one for its length in bytes. A native method
+ * gets the caller's own bytes; a .wasm one gets them copied into its
+ * memory, and B's copied back when it returns. The method uses them only
+ * while it runs.
  */
+#define WM_POINTER_CELLS ((sizeof(void*) + 3u) / 4u)
+/* The pointer through a union: each cell copied, as standard C reads one type's bytes as another's. */
+static inline void* wm_args_pointer(const uint32_t* args)
+{
+    union { void* pointer; uint32_t cells[(sizeof(void*) + 3u) / 4u]; } at = {0};
+    for (uint32_t i = 0u; i < WM_POINTER_CELLS; ++i)
+        at.cells[i] = args[i];
+    return at.pointer;
+}
+static inline void wm_args_set_pointer(uint32_t* args, const void* pointer)
+{
+    union { const void* pointer; uint32_t cells[(sizeof(void*) + 3u) / 4u]; } at = {0};
+    at.pointer = pointer;
+    for (uint32_t i = 0u; i < WM_POINTER_CELLS; ++i)
+        args[i] = at.cells[i];
+}
+
 typedef struct WmObject WmObject;
 typedef int64_t (*WmMethodCall)(const WmObject* self, uint32_t method, const uint32_t* args);
 struct WmObject
@@ -554,6 +580,13 @@ static inline int64_t wm_object_call(const WmObject* object, uint32_t method, co
  * WM_OBJECT_METHODS, a method's signature that is none, or a runtime with
  * fuel; object is then all zeros. It allocates nothing: the instance and
  * the runtime stay the host's, alive while the object is used.
+ *
+ * Buffers (decision 69): a module whose methods take any needs a memory
+ * and the Component Model's export cabi_realloc (i(iiii): old address, old
+ * size, alignment, new size; the new address, 0 for none), or it is
+ * refused (-WM_EUNLINKABLE). The object keeps one area of the module's
+ * memory, grown through cabi_realloc as a call needs, and copies each
+ * call's bytes there.
  */
 #define WM_OBJECT_METHODS 8u
 typedef struct WmWasmObject
@@ -562,6 +595,10 @@ typedef struct WmWasmObject
     WmRuntime* runtime;
     WmMethodCall calls[WM_OBJECT_METHODS];
     WmFunc* funcs[WM_OBJECT_METHODS];
+    WmMemory* memory;     /* the module's, for buffers */
+    WmFunc* realloc;      /* cabi_realloc; NULL when no method takes a buffer */
+    uint32_t area, area_bytes;
+    struct WmWasmObject* self; /* itself, as its calls change it (a call gets the object const) */
 } WmWasmObject;
 int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* instance, WmRuntime* runtime);
 
