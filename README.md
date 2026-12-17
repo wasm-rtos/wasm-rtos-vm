@@ -225,6 +225,8 @@ void     wm_module_free(WmModule* module);
 int      wm_module_import_type(const WmModule* module, const char* name,
                                const uint8_t** params, uint32_t* param_count,
                                const uint8_t** results, uint32_t* result_count);
+/* The same as a host function's signature ("i(iI)"), for a function made to its type: 0 when it has none. */
+int      wm_module_import_signature(const WmModule* module, const char* name, char signature[24]);
 /* The stack (bytes) and frames calls from an export need, for wm_runtime_new: -WM_ELIMIT when unbounded (recursion). */
 int      wm_module_stack_need(const WmModule* module, const char* name, uint32_t length,
                               uint32_t* stack_bytes, uint32_t* frames);
@@ -264,7 +266,10 @@ typedef struct WmPartKind {
     int (*detach)(WmEngine*, const WmPart*);   /* NULL: stays until wm_parts_detach_all */
     uint8_t first;                  /* 1: before the other parts of a call, wherever listed (allocators) */
     uint8_t default_engine;         /* 1: the host's once for every engine (a kernel, a port): another refuses it */
+    uint8_t method_count;           /* an interface: its methods, in the order of an object's calls (below) */
+    const WmMethod* methods;
 } WmPartKind;
+typedef struct WmMethod { const char* name; const char* signature; } WmMethod;   /* signature as a host function's */
 
 int            wm_parts_attach(const WmPart* const* parts, uint32_t count);
 int            wm_part_attach(const WmPart* part);    /* later: seen by modules instantiated after it */
@@ -293,6 +298,29 @@ int      wm_host_imports_resolve(void* program, const char* module, uint32_t mod
 int      wm_host_function_shared(const char* signature, WmHostFunction function, WmFunc** out);
 /* The same in the engine a find callback is handed. */
 int      wm_host_function_shared_in(WmEngine* engine, const char* signature, WmHostFunction function, WmFunc** out);
+```
+
+### Objects
+
+A part whose kind names methods is an object: native functions, or a
+.wasm module's exports, attached the same way and called the same way.
+A device's port is one.
+
+```c
+/* Arguments in cells (i32, f32 one each; i64, f64 two, low half first). Returns the answer: an i32
+   sign-extended, an i64 as it is, a float's bits; a negative one is an error where the kind says so, and a
+   call that cannot be made (a trap) answers its negative WM_E code. */
+typedef int64_t (*WmMethodCall)(const WmObject* self, uint32_t method, const uint32_t* args);
+typedef struct WmObject { WmPart part; const WmMethodCall* calls; } WmObject;   /* one per method, NULL: lacks it */
+static inline int64_t wm_object_call(const WmObject* object, uint32_t method, const uint32_t* args);
+
+/* A .wasm object: method i is instance's export methods[i].name, of its signature, NULL when not exported. Its
+   calls run to their end on runtime (no fuel). Allocates nothing; it stays where it is made, and the instance
+   and runtime stay the host's. */
+#define WM_OBJECT_METHODS 8u   /* methods a .wasm object binds */
+typedef struct WmWasmObject { WmObject object; WmRuntime* runtime; WmMethodCall calls[WM_OBJECT_METHODS];
+                              WmFunc* funcs[WM_OBJECT_METHODS]; } WmWasmObject;
+int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* instance, WmRuntime* runtime);
 ```
 
 ### Host functions, globals, tables

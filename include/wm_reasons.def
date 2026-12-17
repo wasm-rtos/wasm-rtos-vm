@@ -137,3 +137,8 @@ WM_REASON(ENGINE_NEEDS_STORE_BYTES, EUNSUPPORTED, "unsupported: an engine other 
 WM_REASON(DEFAULT_ENGINE_STAYS, EINVAL, "invalid: the default engine is not freed")
 WM_REASON(ENGINE_IN_USE, EBUSY, "busy: a store or a module of the engine lives")
 WM_REASON(PART_DEFAULT_ENGINE_ONLY, EUNSUPPORTED, "unsupported: a part of the host's one system on an engine other than the default")
+
+/* Objects (decision 68). */
+WM_REASON(OBJECT_METHODS, EINVAL, "invalid: a kind of no methods, or of more than a .wasm object binds (WM_OBJECT_METHODS)")
+WM_REASON(OBJECT_EXPORT_TYPE, EUNLINKABLE, "unlinkable: an export of another type than its method's signature")
+WM_REASON(OBJECT_RUNTIME_FUEL, EINVAL, "invalid: a .wasm object's runtime limits fuel, and its calls run to their end")

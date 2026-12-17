@@ -481,28 +481,32 @@ void wm_instance_free(WmInstance* inst)
         wm_module_instance_gone(module);
 }
 
-int wm_instance_export(WmInstance* inst, const char* name, uint32_t length, WmExtern* out)
+const WmExport* wm_instance_find_export(const WmInstance* inst, const char* name, uint32_t length)
 {
     const WmModule* m = inst->module;
     for (uint32_t i = 0; i < m->export_count; ++i)
+        if (wm_bytes_equal(m->exports[i].name, m->exports[i].name_length, (const uint8_t*)name, length))
+            return &m->exports[i];
+    return NULL;
+}
+
+int wm_instance_export(WmInstance* inst, const char* name, uint32_t length, WmExtern* out)
+{
+    const WmExport* e = wm_instance_find_export(inst, name, length);
+    if (!e)
+        return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), UNKNOWN_EXPORT);
+    out->kind = e->kind;
+    switch (e->kind)
     {
-        const WmExport* e = &m->exports[i];
-        if (!wm_bytes_equal(e->name, e->name_length, (const uint8_t*)name, length))
-            continue;
-        out->kind = e->kind;
-        switch (e->kind)
-        {
-            case WM_EXTERN_FUNC:
-                if (!(out->as.func = wm_instance_func(inst, e->index)))
-                    return E_MEMORY_IN(wm_engine_of_store(inst->owned.store));
-                break;
-            case WM_EXTERN_TABLE: out->as.table = inst->tables[e->index]; break;
-            case WM_EXTERN_MEMORY: out->as.memory = inst->memory; break;
-            case WM_EXTERN_GLOBAL: out->as.global = inst->globals[e->index]; break;
-        }
-        return 0;
+        case WM_EXTERN_FUNC:
+            if (!(out->as.func = wm_instance_func(inst, e->index)))
+                return E_MEMORY_IN(wm_engine_of_store(inst->owned.store));
+            break;
+        case WM_EXTERN_TABLE: out->as.table = inst->tables[e->index]; break;
+        case WM_EXTERN_MEMORY: out->as.memory = inst->memory; break;
+        case WM_EXTERN_GLOBAL: out->as.global = inst->globals[e->index]; break;
     }
-    return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), UNKNOWN_EXPORT);
+    return 0;
 }
 
 WmMemory* wm_instance_memory(const WmInstance* inst) { return inst->memory; }

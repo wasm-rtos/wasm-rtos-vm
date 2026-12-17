@@ -67,7 +67,8 @@ static int texts_detach(WmEngine* engine, const WmPart* part)
 }
 
 /* One table a brick for every engine: the host's, on the default engine. */
-const WmPartKind wm_reason_texts = {"reason texts", texts_attach, texts_detach, 0, 1};
+const WmPartKind wm_reason_texts = {.name = "reason texts", .attach = texts_attach, .detach = texts_detach,
+                                    .default_engine = 1};
 
 const char* wm_reason_text(uint32_t reason)
 {

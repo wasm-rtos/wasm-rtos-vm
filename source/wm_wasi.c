@@ -489,30 +489,13 @@ static int absent(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* mem
 int wm_wasi_resolve_absent(const WmModule* program, const char* module, uint32_t module_length,
                                 const char* name, WmFunc** out)
 {
-    static const char letters[] = {'i', 'I', 'f', 'F'};
-    const uint8_t *params = NULL, *results = NULL;
-    uint32_t param_count = 0, result_count = 0, length = 0;
     char signature[24];
     static char key_nosys, key_quiet;
     *out = NULL;
-    if (!program || !is_wasi(module, module_length) ||
-        !wm_module_import_type(program, name, &params, &param_count, &results, &result_count) ||
-        param_count + 4u > sizeof(signature) || result_count > 1)
+    if (!is_wasi(module, module_length) || !wm_module_import_signature(program, name, signature))
         return 0;
-    for (uint32_t i = 0; i < param_count + result_count; ++i)
-    {
-        uint8_t type = i < result_count ? results[i] : params[i - result_count];
-        if (type != WM_I32 && type != WM_I64 && type != WM_F32 && type != WM_F64)
-            return 0;
-    }
-    signature[length++] = result_count ? letters[WM_I32 - results[0]] : 'v';
-    signature[length++] = '(';
-    for (uint32_t i = 0; i < param_count; ++i)
-        signature[length++] = letters[WM_I32 - params[i]];
-    signature[length++] = ')';
-    signature[length] = '\0';
     /* An i32 result says ENOSYS; any other result stays 0. */
-    if (result_count == 1 && results[0] == WM_I32)
+    if (signature[0] == 'i')
         return made(wm_engine_of_module(program), &key_nosys, signature, absent, (void*)&key_nosys, out);
     return made(wm_engine_of_module(program), &key_quiet, signature, absent, NULL, out);
 }

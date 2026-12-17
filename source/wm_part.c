@@ -258,7 +258,7 @@ static int list_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_part_list = {"part list", list_attach, list_detach, 0, 0};
+const WmPartKind wm_part_list = {.name = "part list", .attach = list_attach, .detach = list_detach};
 
 /* ---- The engine's own parts ---------------------------------------------------------------------------------- */
 
@@ -274,8 +274,8 @@ static int paging_attach(WmEngine* engine, const WmPart* part)
     return wm_paging_add_in(engine);
 }
 
-static const WmPartKind fast_kind = {"fast loop", fast_attach, NULL, 0, 0};
-static const WmPartKind paging_kind = {"paging", paging_attach, NULL, 0, 0};
+static const WmPartKind fast_kind = {.name = "fast loop", .attach = fast_attach};
+static const WmPartKind paging_kind = {.name = "paging", .attach = paging_attach};
 const WmPart wm_fast = &fast_kind;
 const WmPart wm_paging = &paging_kind;
 
@@ -303,8 +303,8 @@ static int code_allocator_attach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_allocator = {"allocator", allocator_attach, NULL, 1, 0};
-const WmPartKind wm_code_allocator = {"code allocator", code_allocator_attach, NULL, 1, 0};
+const WmPartKind wm_allocator = {.name = "allocator", .attach = allocator_attach, .first = 1};
+const WmPartKind wm_code_allocator = {.name = "code allocator", .attach = code_allocator_attach, .first = 1};
 
 static int profile_attach(WmEngine* engine, const WmPart* part)
 {
@@ -319,7 +319,7 @@ static int profile_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_profile = {"profile", profile_attach, profile_detach, 0, 0};
+const WmPartKind wm_profile = {.name = "profile", .attach = profile_attach, .detach = profile_detach};
 
 static int pager_attach(WmEngine* engine, const WmPart* part)
 {
@@ -337,7 +337,7 @@ static int pager_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_pager = {"pager", pager_attach, pager_detach, 0, 0};
+const WmPartKind wm_pager = {.name = "pager", .attach = pager_attach, .detach = pager_detach};
 
 static int frame_pool_attach(WmEngine* engine, const WmPart* part)
 {
@@ -357,7 +357,7 @@ static int frame_pool_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_frame_pool = {"frame pool", frame_pool_attach, frame_pool_detach, 0, 0};
+const WmPartKind wm_frame_pool = {.name = "frame pool", .attach = frame_pool_attach, .detach = frame_pool_detach};
 
 static int code_images_attach(WmEngine* engine, const WmPart* part)
 {
@@ -372,7 +372,7 @@ static int code_images_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_code_images = {"code images", code_images_attach, code_images_detach, 0, 0};
+const WmPartKind wm_code_images = {.name = "code images", .attach = code_images_attach, .detach = code_images_detach};
 
 static int store_limit_attach(WmEngine* engine, const WmPart* part)
 {
@@ -388,4 +388,4 @@ static int store_limit_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind wm_store_limit = {"store limit", store_limit_attach, store_limit_detach, 0, 0};
+const WmPartKind wm_store_limit = {.name = "store limit", .attach = store_limit_attach, .detach = store_limit_detach};

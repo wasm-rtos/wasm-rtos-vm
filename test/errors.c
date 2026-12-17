@@ -36,7 +36,7 @@ static int legacy_attach(WmEngine* engine, const WmPart* part)
     return wm_fail(WM_EIO, WM_REASON_HOST_FUNCTION_SIGNATURE);
 }
 
-static const WmPartKind legacy_kind = {"legacy", legacy_attach, NULL, 0, 0};
+static const WmPartKind legacy_kind = {.name = "legacy", .attach = legacy_attach};
 static const TestPart legacy = {&legacy_kind};
 
 static void default_engine(void)
@@ -71,7 +71,7 @@ static int inner_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-static const WmPartKind inner_kind = {"inner", inner_attach, inner_detach, 0, 0};
+static const WmPartKind inner_kind = {.name = "inner", .attach = inner_attach, .detach = inner_detach};
 static const TestPart inner = {&inner_kind};
 
 /* Attaches inner through the public entry, as a callback may; detaching, fails with a reason of its own. */
@@ -95,8 +95,8 @@ static int failing_attach(WmEngine* engine, const WmPart* part)
     return wm_fail_in(engine, WM_EIO, WM_REASON_HOST_FUNCTION_SIGNATURE);
 }
 
-static const WmPartKind outer_kind = {"outer", outer_attach, outer_detach, 0, 0};
-static const WmPartKind failing_kind = {"failing", failing_attach, NULL, 0, 0};
+static const WmPartKind outer_kind = {.name = "outer", .attach = outer_attach, .detach = outer_detach};
+static const WmPartKind failing_kind = {.name = "failing", .attach = failing_attach};
 static const TestPart outer = {&outer_kind};
 static const TestPart failing = {&failing_kind};
 

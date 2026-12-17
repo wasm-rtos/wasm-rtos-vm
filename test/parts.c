@@ -43,9 +43,9 @@ static int note_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-static const WmPartKind note = {"note", note_attach, note_detach, 0, 0};
-static const WmPartKind first_note = {"first note", note_attach, note_detach, 1, 0};
-static const WmPartKind permanent_note = {"permanent note", note_attach, NULL, 0, 0};
+static const WmPartKind note = {.name = "note", .attach = note_attach, .detach = note_detach};
+static const WmPartKind first_note = {.name = "first note", .attach = note_attach, .detach = note_detach, .first = 1};
+static const WmPartKind permanent_note = {.name = "permanent note", .attach = note_attach};
 static const Note permanent = {&permanent_note, 'z'};
 
 static const Note p = {&first_note, 'p'}, q = {&first_note, 'q'};
@@ -62,7 +62,7 @@ static int attach_then_fail(WmEngine* engine, const WmPart* part)
     return -WM_EINVAL;
 }
 
-static const WmPartKind nested_failure_kind = {"nested failure", attach_then_fail, NULL, 0, 0};
+static const WmPartKind nested_failure_kind = {.name = "nested failure", .attach = attach_then_fail};
 static const WmPart nested_failure = &nested_failure_kind;
 
 static int add(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)

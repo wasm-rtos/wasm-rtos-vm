@@ -4594,3 +4594,93 @@ An engine's last table of imports detached while a store or a module of
 it lives no longer frees the shared host functions their instances
 call: they stay, found again by a table attached later, and go when the
 last table goes with nothing alive or the engine is freed.
+
+## 68. Objects: a kind names its methods, native or .wasm
+
+A part whose kind names methods is an object (`WmObject`): its kind,
+then a table of calls, one per method in the kind's order, NULL for a
+method it lacks where its kind allows that. Every call has one form,
+`int64_t call(const WmObject* self, uint32_t method, const uint32_t*
+args)`: arguments in cells as a host function takes them (i32 and f32
+one each, i64 and f64 two, low half first), read only, and the answer
+returned: an i32 sign-extended, an i64 as it is, a float's bits. An
+error is a negative answer where the kind says so (a negative i32; an
+i64 where any 32-bit value is an answer), and a call that cannot be made
+(a trap) answers its negative `WM_E` code the same way, so a caller has
+one value to look at. A structure with data of its own puts the object
+first, as a part does.
+
+`wm_object_wasm` makes an object of a .wasm instance: method i is the
+export named `methods[i].name`, of `methods[i].signature`, or NULL when
+the module exports no such name, so a method a kind may lack is absent
+the same way in a native and a .wasm object, and the kind's attach,
+which checks the methods it needs, refuses both the same way. One
+function stands for every method, told which by its index; the object
+keeps its own table of calls (NULL where nothing is bound), so it stays
+where it is made. Its calls run on a runtime that is the object's alone,
+to their end: a stop (a frame read in the background, a yield) is
+resumed at once, and a runtime with fuel is refused, as its calls could
+not end. An export of another type is refused (`-WM_EUNLINKABLE`); the
+object is then zeros. It allocates nothing. Finding an export by name
+without failing is one function of the engine (`wm_instance_find_export`),
+which `wm_instance_export` uses too.
+
+Why: a device's port of an upper brick was a structure of function
+pointers with a context, written once per kind with its own types; a
+.wasm port needed an adapter of its own per kind (one function per
+method, a binding structure) to turn its exports into those pointers.
+With one form of call, the kind says what its methods are once, the
+adapter is one function in the engine for every kind, and a part that
+does not fit a board's flash runs as a .wasm module of the same kind,
+from any storage, chosen by the host. A kind's methods are only ever
+added at the end, so what was made for fewer still finds the first
+ones where they were.
+
+Considered: keeping typed pointers per kind and generating a .wasm
+adapter per kind (an adapter per kind, the duplication this removes);
+a context pointer beside each call (the object is the context: a
+structure that needs data puts the object first); arguments as
+`WmValue`s (twice the bytes on 32-bit chips, a tag nobody reads); a
+class hierarchy (a kind is the interface; nothing more is inherited);
+a mark of optional methods in `WmMethod` (the kind's attach already
+checks what it needs, for native objects too); one constant table of
+calls for every .wasm object (a method it lacks could then not be NULL);
+several results for an answer and an error (an i64 answer says both,
+and signatures stay those of host functions); the answer written back
+into the slots and 0 or a failure returned (the first form: a store and
+a load more on every call, and two values for the caller to look at);
+typed pointers per method with a .wasm adapter per signature (arguments
+in registers, but a type for every method and an adapter for every
+signature); a fixed number of arguments in registers (one type, but a
+second path for a method with more). The arguments are as host functions
+and `wm_call` take them. Arguments that point to memory (buffers) are
+not part of this decision.
+
+Measured (objects of each target, `-O2`, `-Os` on AVR, against main):
+the devices' gpio, ADC, DAC, PWM and counter ports with their driver
+file are 14,312 → 14,172 bytes on Cortex-M4, 16,948 → 16,832 on Xtensa,
+19,764 → 19,614 on RISC-V (with the answer in slots: 14,292, 16,940,
+19,750); `wm_object.c` is 444 / 556 / 568 / 998 bytes (Cortex-M4,
+Xtensa, RISC-V, AVR), linked only when a .wasm object is made. The
+Uno budget build is 30,130 → 30,080 bytes (the shared export lookup). On
+the ATmega2560 mini OS, whose port is gpio alone, +178 bytes of flash
+(32-bit cells on an 8-bit chip; +192 with the answer in slots) and +20
+bytes of RAM (constants live in RAM there: the method names, three
+bytes in each kind). On an ESP32 (240 MHz), a program's pin write, the
+whole path (a task of the kernel, the devices' call, the driver, a
+native port), 100,000 in a row over three layouts: 2.40–2.42 µs with
+the typed port, 2.44–2.45 µs with an object; with the answer in slots,
+2.54 µs through a helper of the driver's file and 2.45–2.46 µs with it
+inline. What is left is the arguments in memory: the driver's write is
+38 Xtensa instructions against 33, two stores of the cells, the index of
+the method and the table of calls. On a Black Pill (Cortex-M4, 100 MHz)
+the same write is 4.17–4.18 µs with the typed port and 4.28 µs with an
+object; its 25 checks pass on both, CoreMark 10.94 and 10.96. The
+ESP32's 27 checks pass on both trees; CoreMark is the same (18.65), and
+the engine's files the checks run are the same machine code. The cost
+is taken for one form of call, native and .wasm alike.
+`test/objects.c` drives one client through a native and a .wasm object
+of the same kind (with a yield inside a call), checks a method not
+exported (NULL, and the kind's attach takes or refuses it as a native
+one) and the refusals; a device brick's test does the same through its
+driver.
