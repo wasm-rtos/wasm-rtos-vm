@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Handles** (decision 70): an object of the host's is `h` in a method's
+  signature, `H` at its last use, a pointer in `WM_POINTER_CELLS` cells;
+  a .wasm object passes it as a number from 1, the same until its `H`,
+  in a table `wm_object_wasm_free` frees. Code images are an object of
+  kind `wm_code_images` (`WM_CODE_LOADED` `v(hb)`, `WM_CODE_FREED`
+  `v(H)`); `WmCodeImages` is gone.
+
 - **Buffers** (decision 69): a method's signature names the caller's
   bytes with `b` (read) or `B` (read and written), a pointer in
   `WM_POINTER_CELLS` cells (`wm_args_pointer`, `wm_args_set_pointer`)

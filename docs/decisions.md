@@ -4745,3 +4745,69 @@ of a kind with `b` and `B`: bytes read, written, both, none, the area
 grown once and kept, and a module without `cabi_realloc` refused; each
 copy removed on purpose fails it. A device brick's test does the same
 with a serial port through its driver.
+
+## 70. Handles: a method takes an object of the host's
+
+A method's signature names an object of the host's (a module, a store)
+with `h`, or with `H` at its last use (the host is done with it after
+the call). In a native object's cells it is the pointer, in
+`WM_POINTER_CELLS` cells as a buffer's (decision 69), NULL for none.
+
+A .wasm object's export sees an `i32`: the object's number in a table
+the .wasm object keeps, from 1 (0 for NULL). The same object of the
+host's has the same number until its `H`; after that call the number is
+free and goes to the next one, as a file descriptor is. A number is a
+key the module may keep across calls, never an address: it cannot reach
+the host's memory through it. The table is allocated in the runtime's
+engine when the first handle comes and doubled when full;
+`wm_object_wasm_free` frees it and zeros the object. A call whose table
+cannot grow fails (`-WM_ENOMEM`).
+
+The first kind with handles is the code images' (decision 31):
+`WmCodeImages`, a structure of two function pointers and a context, is
+now an object of kind `wm_code_images`, `loaded(module, bytes)`
+`v(hb)` and `freed(module)` `v(H)`, both needed (a native object
+without them is refused, `WM_REASON_OBJECT_METHOD_MISSING`). A .wasm
+module can now be told of modules and keep what it knows of each by
+number. The bytes of `loaded` live as long as the module, so a native
+object may keep them until `freed`; a .wasm one gets a copy.
+
+Why: the host's parts take the host's objects (a loader a store and a
+module, code images a module, a pager a memory). A pointer means nothing
+in a module's memory, and given as a number it would let a module name
+any address. With a table the module holds only what it was given, and a
+number it returns can be looked up and refused when wrong. Turning a
+number back into the object, for a module that calls the host with one,
+comes with the engine's functions as imports, its first user.
+
+Considered: the pointer cut to 32 bits (no 64-bit host, and an address
+in the module's hands); a number for a call only (the module could not
+know a module again at `freed`); a fixed table in the object (a limit
+nobody can choose well; code images see every module loaded); a table
+per kind of object (one table is enough while no number is turned back;
+a type per entry comes with that step); keeping `WmCodeImages` and
+adding handles with no kind that uses them (nothing to test them on).
+
+A method whose arguments are numbers alone (a bit per method, set when
+the object is made) passes the caller's cells to its export as they are,
+with no walk over its signature.
+
+Measured (`-Os`, against decision 69): `wm_object.c` 957 → 1,285 bytes
+on Cortex-M4, 1,129 → 1,524 on Xtensa, 1,261 → 1,695 on RISC-V,
+2,437 → 3,393 on AVR, linked only when a .wasm object is made. A .wasm
+object's call of numbers alone (`add(1)`, a million on the computer,
+`-O2`): 19–20 ns before buffers, 22 ns with decision 69's walks, 24 ns
+with handles walked too, 18–20 ns with the bit. The
+calls of code images, now an object's, are `wm_module.c` +12 bytes
+(Cortex-M4, Xtensa), +10 (RISC-V), +112 (AVR), and the kind's check of
+its methods in `wm_part.c` +56 / +68 / +70 / +68; the kernel's code
+images +20 / +12 / +30. The Uno budget build, which has no code images,
+is 30,082 → 30,162 bytes: the two calls with their arguments in cells.
+One function for both calls was larger on AVR (+80 more).
+
+`test/objects.c` attaches code images made of a .wasm module: modules
+loaded get numbers 1 and 2, the first freed frees 1, the next takes it,
+the module keeps each one's size by number, and all freed leaves none;
+`wm_object_wasm_free` leaves zeros. A native one without its methods is
+refused. `test/image.c` runs the code images' tests through a native
+object.

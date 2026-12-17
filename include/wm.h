@@ -537,6 +537,12 @@ extern const WmPartKind wm_part_list;
  * gets the caller's own bytes; a .wasm one gets them copied into its
  * memory, and B's copied back when it returns. The method uses them only
  * while it runs.
+ *
+ * Handles (decision 70): an object of the host's (a module, a store) is h
+ * in a signature, H at its last use (the host is done with it); its
+ * pointer in WM_POINTER_CELLS cells, NULL for none. A native method gets
+ * the pointer; a .wasm one a number, the same for the same object until
+ * its H, then given to another: a key it may keep, never an address.
  */
 #define WM_POINTER_CELLS ((sizeof(void*) + 3u) / 4u)
 /* The pointer through a union: each cell copied, as standard C reads one type's bytes as another's. */
@@ -578,8 +584,14 @@ static inline int64_t wm_object_call(const WmObject* object, uint32_t method, co
  * object, which then stays where it is: 0; -WM_EUNLINKABLE for an export
  * of another type; -WM_EINVAL for a kind of no methods or of more than
  * WM_OBJECT_METHODS, a method's signature that is none, or a runtime with
- * fuel; object is then all zeros. It allocates nothing: the instance and
- * the runtime stay the host's, alive while the object is used.
+ * fuel; object is then all zeros. The instance and the runtime stay the
+ * host's, alive while the object is used.
+ *
+ * Handles (decision 70): the object numbers the host's objects it passes
+ * from 1 (0 for NULL) in a table of its own, allocated when the first
+ * comes and grown as needed; wm_object_wasm_free frees it, and the object
+ * is then all zeros. A call whose table cannot grow fails
+ * (-WM_ENOMEM).
  *
  * Buffers (decision 69): a module whose methods take any needs a memory
  * and the Component Model's export cabi_realloc (i(iiii): old address, old
@@ -599,8 +611,12 @@ typedef struct WmWasmObject
     WmFunc* realloc;      /* cabi_realloc; NULL when no method takes a buffer */
     uint32_t area, area_bytes;
     struct WmWasmObject* self; /* itself, as its calls change it (a call gets the object const) */
+    const void** handles; /* the host's objects by number - 1; NULL where none */
+    uint32_t handle_count;
+    uint32_t walked;      /* a bit per method whose arguments have buffers or handles */
 } WmWasmObject;
 int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* instance, WmRuntime* runtime);
+void wm_object_wasm_free(WmWasmObject* object);
 
 /*
  * wm_fast, the register loop (decision 29): a module whose first instance
@@ -1081,15 +1097,13 @@ int wm_code_image_map(WmModule* module, const void* image, uint32_t size);
  * is parsed, before any instance: the place to map its image or to note it
  * wants one; freed, before its records go, the place to forget it. Which
  * storage, which image and when to write one stay the host's.
- * Not listed: no one is told.
+ * Not listed: no one is told. An object (decision 68) of these methods,
+ * native or a .wasm module's, both needed:
+ *   loaded(module, bytes)  v(hb)  the module, and the bytes it was loaded from,
+ *                                 which live as long as it does
+ *   freed(module)          v(H)   the module, its last use
  */
-typedef struct WmCodeImages
-{
-    WmPart part;   /* wm_code_images */
-    void* context;
-    void (*loaded)(void* context, WmModule* module, const uint8_t* bytes, uint32_t size);
-    void (*freed)(void* context, WmModule* module);
-} WmCodeImages;
+enum { WM_CODE_LOADED, WM_CODE_FREED };
 extern const WmPartKind wm_code_images;
 
 #ifdef __cplusplus

@@ -324,6 +324,43 @@ int main(void)
         stop(&bad);
     }
 
+    {
+        /* Handles (decision 70): code images as a .wasm object, told of modules by number. */
+        uint32_t size = 0u, arg, answer[1];
+        uint8_t* bytes = load("test/objects.wasm", &size);
+        WmModule *a = NULL, *b = NULL, *c = NULL;
+        WmWasmObject images;
+        WmFunc *kept, *live;
+        check(start(&p, "test/objects_images.wasm") && !wm_object_wasm(&images, &wm_code_images, p.instance, p.runtime) &&
+                  !wm_part_attach(&images.object.part),
+              "code images of a .wasm module's exports attached");
+        kept = export_func(p.instance, "size"), live = export_func(p.instance, "live");
+        check(!wm_module_load(&a, test_store(), bytes, size) && !wm_module_load(&b, test_store(), bytes, size) &&
+                  images.handle_count >= 2u && images.handles[0] == a && images.handles[1] == b,
+              "two modules loaded: numbers 1 and 2");
+        wm_module_free(a);
+        check(!images.handles[0] && images.handles[1] == b, "the first freed (H): its number free again");
+        check(!wm_module_load(&c, test_store(), bytes, size) && images.handles[0] == c, "a third takes number 1");
+        arg = 1u;
+        check(!wm_call(p.runtime, kept, &arg, answer) && answer[0] == size && !wm_call(p.runtime, live, NULL, answer) &&
+                  answer[0] == 2u,
+              "the module kept the bytes' size by number, and two live");
+        wm_module_free(b), wm_module_free(c);
+        check(!wm_call(p.runtime, live, NULL, answer) && answer[0] == 0u && !images.handles[0] && !images.handles[1],
+              "all freed: none kept, every number free");
+        check(!wm_part_detach(&images.object.part), "detached");
+        wm_object_wasm_free(&images);
+        check(empty(&images), "its table freed, the object zeros");
+        stop(&p);
+        free(bytes);
+    }
+    {
+        static const WmMethodCall lacking[] = {NULL, NULL};
+        WmObject images = {&wm_code_images, lacking};
+        check(wm_part_attach(&images.part) == -WM_EINVAL && wm_last_reason() == WM_REASON_OBJECT_METHOD_MISSING,
+              "code images without its methods refused");
+    }
+
     wm_part_detach(&env.part);
     return summary();
 }

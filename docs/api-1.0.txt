@@ -1,6 +1,8 @@
 # The public API at 1.0, by header (tools/check-api.py). Names are only added.
 
 # include/wm.h
+WM_CODE_FREED
+WM_CODE_LOADED
 WM_COUNT
 WM_EABORTED
 WM_EBADH
@@ -52,7 +54,6 @@ WM_STOP_YIELD
 WM_STORE_BYTES
 WmAllocator
 WmAllocatorPart
-WmCodeImages
 WmEngine
 WmExtern
 WmExternType
@@ -174,6 +175,7 @@ wm_module_stack_need
 wm_module_tables
 wm_object_call
 wm_object_wasm
+wm_object_wasm_free
 wm_pager_hand
 wm_pager_resident
 wm_part_attach

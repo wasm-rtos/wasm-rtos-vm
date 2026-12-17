@@ -1803,9 +1803,14 @@ static int load_in(WmModule** out, WmEngine* engine, WmStore* store, const uint8
     if (!result)
     {
         wm_store_link(store, WM_LIST(modules), &(*out)->owned);
-        const WmCodeImages* images = engine->code_images;
-        if (images)
-            images->loaded(images->context, *out, bytes, size);
+        if (engine->code_images)
+        {
+            uint32_t args[2u * WM_POINTER_CELLS + 1u];
+            wm_args_set_pointer(args, *out);
+            wm_args_set_pointer(args + WM_POINTER_CELLS, bytes);
+            args[2u * WM_POINTER_CELLS] = size;
+            (void)wm_object_call(engine->code_images, WM_CODE_LOADED, args);
+        }
     }
     return result;
 }
@@ -1849,9 +1854,12 @@ void wm_module_free(WmModule* m)
     if (!m)
         return;
     WmEngine* engine = wm_engine_of_module(m);
-    const WmCodeImages* images = engine->code_images;
-    if (images)
-        images->freed(images->context, m);
+    if (engine->code_images)
+    {
+        uint32_t args[WM_POINTER_CELLS];
+        wm_args_set_pointer(args, m);
+        (void)wm_object_call(engine->code_images, WM_CODE_FREED, args);
+    }
     wm_store_unlink(&m->owned, WM_LIST(modules));
 #if WM_PREDECODE
     if (WM_RUNS_FAST(m))

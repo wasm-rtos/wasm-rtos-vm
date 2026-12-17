@@ -1106,7 +1106,7 @@ struct WmEngine
     WmPartRegistry parts;
     WmImportRegistry imports;
     WmCallProfile profile;
-    const WmCodeImages* code_images;
+    const WmObject* code_images;
 #if WM_HAS_MMU
     WmTlb tlb;
     const WmPaging* paging;
