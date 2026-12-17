@@ -82,7 +82,7 @@ static int32_t walk(const WmWasmObject* object, const char* at, const uint32_t* 
 
 static int64_t wasm_call(const WmObject* self, uint32_t method, const uint32_t* args)
 {
-    WmWasmObject* object = (WmWasmObject*)self;
+    WmWasmObject* object = ((const WmWasmObject*)self)->self;
     const char* params = object->object.part->methods[method].signature + 2;
     const uint8_t *types, *results;
     uint32_t type_count, result_count, cells[16], out[2] = {0u, 0u};
@@ -169,6 +169,7 @@ int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* ins
     }
     object->object.part = kind;
     object->object.calls = object->calls;
+    object->self = object;
     object->runtime = runtime;
     return 0;
 }

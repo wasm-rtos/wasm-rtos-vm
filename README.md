@@ -328,7 +328,7 @@ static inline void wm_args_set_pointer(uint32_t* args, const void* pointer);
 #define WM_OBJECT_METHODS 8u   /* methods a .wasm object binds */
 typedef struct WmWasmObject { WmObject object; WmRuntime* runtime; WmMethodCall calls[WM_OBJECT_METHODS];
                               WmFunc* funcs[WM_OBJECT_METHODS]; WmMemory* memory; WmFunc* realloc;
-                              uint32_t area, area_bytes; } WmWasmObject;
+                              uint32_t area, area_bytes; struct WmWasmObject* self; } WmWasmObject;
 int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* instance, WmRuntime* runtime);
 ```
 

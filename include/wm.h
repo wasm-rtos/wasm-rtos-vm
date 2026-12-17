@@ -549,8 +549,8 @@ static inline void* wm_args_pointer(const uint32_t* args)
 }
 static inline void wm_args_set_pointer(uint32_t* args, const void* pointer)
 {
-    union { void* pointer; uint32_t cells[(sizeof(void*) + 3u) / 4u]; } at = {0};
-    at.pointer = (void*)pointer;
+    union { const void* pointer; uint32_t cells[(sizeof(void*) + 3u) / 4u]; } at = {0};
+    at.pointer = pointer;
     for (uint32_t i = 0u; i < WM_POINTER_CELLS; ++i)
         args[i] = at.cells[i];
 }
@@ -598,6 +598,7 @@ typedef struct WmWasmObject
     WmMemory* memory;     /* the module's, for buffers */
     WmFunc* realloc;      /* cabi_realloc; NULL when no method takes a buffer */
     uint32_t area, area_bytes;
+    struct WmWasmObject* self; /* itself, as its calls change it (a call gets the object const) */
 } WmWasmObject;
 int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* instance, WmRuntime* runtime);
 
