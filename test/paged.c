@@ -136,8 +136,11 @@ int main(int argc, char** argv)
         WmMemory* memory = wm_instance_memory(inst);
         uint32_t resident = wm_memory_resident(memory);
         uint32_t sum = call1(rt, inst, "sum", 4, 0, 0);
-        /* About half the frames of a page: some are made before the heap runs out. */
-        g_allocations_left = (long)(65536u / wm_frame_size() + 1u) / 2;
+        /*
+         * About half the frames of a page: some are made before the heap runs
+         * out (none with a frame of a page, whose growing needs that one only).
+         */
+        g_allocations_left = (long)(65536u / wm_frame_size()) / 2;
         check(call1(rt, inst, "grow", 1, 0, 0) == 0xFFFFFFFFu, "memory.grow fails when the heap runs out of frames");
         g_allocations_left = -1;
         check(wm_memory_resident(memory) == resident && call1(rt, inst, "sum", 4, 0, 0) == sum,

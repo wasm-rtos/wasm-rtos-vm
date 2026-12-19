@@ -225,7 +225,7 @@ int wm_memory_pin(WmMemory* memory, uint32_t address, uint32_t length, int delta
     if (!in_bounds(memory, address, length))
         return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
     /* A block with a pager counts its pins too: it does not leave RAM while one is held. Marks are paging's. */
-    return memory->marks && length ? wm_engine_of_store(memory->owned.store)->paging->pin(memory, address, length, delta) : 0;
+    return memory->pager && length ? wm_engine_of_store(memory->owned.store)->paging->pin(memory, address, length, delta) : 0;
 #else
     (void)memory, (void)address, (void)length, (void)delta;
     return 0;

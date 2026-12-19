@@ -37,7 +37,6 @@ static void* counted(void* ptr, size_t size)
 }
 
 /* A pager with storage in the host's memory, which can be told to find no room. */
-static uint8_t* g_slots[256];
 static int g_no_room;
 
 static int reserve(void* context, int32_t frames)
@@ -61,34 +60,27 @@ static int room(void* context, int again)
     return 0;
 }
 
-static int store(void* context, uint32_t* slot, const uint8_t* frame)
+static int store(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
 {
-    uint32_t i = 0;
+    TestCopy* copy;
     (void)context;
-    if (*slot == 0xFFFFFFFFu)
-    {
-        while (i < 256u && g_slots[i])
-            ++i;
-        if (i == 256u || !(g_slots[i] = (uint8_t*)malloc(wm_frame_size())))
-            return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
-        *slot = i;
-    }
-    memcpy(g_slots[*slot], frame, wm_frame_size());
+    if (!(copy = test_copy(memory, index, 1)))
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
+    memcpy(copy->bytes, frame, wm_frame_size());
     return 0;
 }
 
-static int load(void* context, uint32_t slot, uint8_t* frame)
+static int load(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     (void)context;
-    memcpy(frame, g_slots[slot], wm_frame_size());
+    memcpy(frame, test_copy(memory, index, 0)->bytes, wm_frame_size());
     return 0;
 }
 
-static void drop(void* context, uint32_t slot)
+static void drop(void* context, WmMemory* memory, uint32_t index)
 {
     (void)context;
-    free(g_slots[slot]);
-    g_slots[slot] = NULL;
+    test_copy_drop(memory, index);
 }
 
 static WmPager g_pager = {&wm_pager, NULL, reserve, room, store, load, drop, NULL, NULL, NULL, NULL};

@@ -426,13 +426,14 @@ typedef struct WmPager
     void* context;
     int (*reserve)(void* context, int32_t frames);       /* room for that many more in storage: nonzero yes */
     int (*room)(void* context, int again);               /* a frame comes into RAM: take one out first */
-    int (*write)(void* context, uint32_t* slot, const uint8_t* frame);
-    int (*read)(void* context, uint32_t slot, uint8_t* frame);
-    void     (*drop)(void* context, uint32_t slot);
+    /* a frame is named by its memory and index; where its copy goes is the pager's */
+    int (*write)(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame);   /* in place of its copy */
+    int (*read)(void* context, WmMemory* memory, uint32_t index, uint8_t* frame);
+    void     (*drop)(void* context, WmMemory* memory, uint32_t index);                    /* its copy is not needed */
     /* optional, for storage that works in the background (DMA): */
-    int (*read_start)(void* context, uint32_t slot, uint8_t* frame, WmMemory* memory, uint32_t index);
-    int (*finish)(void* context, uint32_t slot);
-    int (*write_start)(void* context, uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index);
+    int (*read_start)(void* context, WmMemory* memory, uint32_t index, uint8_t* frame);
+    int (*finish)(void* context, WmMemory* memory, uint32_t index);
+    int (*write_start)(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame);
     /* optional: whether a memory may stay in one block (more frames in RAM at once) */
     int (*block)(void* context, uint32_t frames);
 } WmPager;

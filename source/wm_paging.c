@@ -61,13 +61,143 @@ static void space_renew(WmMemory* memory)
 /* On its way out with that write: its RAM goes when the write ends, unless it is touched first. */
 #define WM_MARK_LEAVING 0x0800u
 #define WM_MARK_PINS 0x07FFu
-/* A frame slot whose frame is in the pager's storage. */
-#define WM_FRAME_OUT ((uint8_t*)(uintptr_t)1u)
-
-
 static inline WmEngine* memory_engine(const WmMemory* memory)
 {
     return wm_engine_of_store(memory->owned.store);
+}
+
+/*
+ * ---- Frames in RAM: each memory's table ----
+ *
+ * A paged memory keeps an entry only for each frame in RAM (decision 71),
+ * so what paging keeps grows with RAM, not with the memory: a memory of
+ * 64 MiB mostly in storage needs no more than the frames it has in RAM.
+ * The table is open addressing by frame index, at most three quarters
+ * full; an entry that goes moves the ones after it back, so a search
+ * stops at the first empty place. An entry's address holds only until
+ * the next entry is added or goes.
+ */
+
+static uint32_t table_place(const WmMemory* memory, uint32_t index)
+{
+    /* Fibonacci hashing: frames next to each other spread over the table. */
+    return (uint32_t)(index * 2654435769u) & (memory->table_size - 1u);
+}
+
+/* The entry of frame index in RAM, or NULL: untouched, or in the pager's storage. */
+static WmFrameEntry* entry_of(const WmMemory* memory, uint32_t index)
+{
+    if (!memory->table_count)
+        return NULL;
+    for (uint32_t at = table_place(memory, index);; at = (at + 1u) & (memory->table_size - 1u))
+    {
+        WmFrameEntry* e = &memory->table[at];
+        if (!e->frame)
+            return NULL;
+        if (e->index == index)
+            return e;
+    }
+}
+
+static uint16_t marks_of(const WmMemory* memory, uint32_t index)
+{
+    const WmFrameEntry* e = entry_of(memory, index);
+    return e ? e->marks : 0u;
+}
+
+/* Room in the table for count entries in all: 0 when the heap has none. */
+static int table_room(WmMemory* memory, uint32_t count)
+{
+    WmFrameEntry* old = memory->table;
+    uint32_t old_size = memory->table_size, size = old_size ? old_size : 8u;
+    WmFrameEntry* table;
+    if ((uint64_t)count * 4u <= (uint64_t)old_size * 3u)
+        return 1;
+    while ((uint64_t)count * 4u > (uint64_t)size * 3u)
+        size *= 2u;
+    /* Records give way while the heap refuses, as for a frame. */
+    while (!(table = (WmFrameEntry*)wm_store_calloc(memory->owned.store, size, sizeof(WmFrameEntry))))
+        if (!wm_code_drop_one_in(memory_engine(memory)))
+            return 0;
+    memory->table = table;
+    memory->table_size = size;
+    for (uint32_t i = 0; i < old_size; ++i)
+        if (old[i].frame)
+        {
+            uint32_t at = table_place(memory, old[i].index);
+            while (table[at].frame)
+                at = (at + 1u) & (size - 1u);
+            table[at] = old[i];
+        }
+    wm_free(old);
+    return 1;
+}
+
+/* Frame index comes into RAM at frame: its entry (not in the ring, no marks), or NULL when the heap has no room. */
+static WmFrameEntry* entry_add(WmMemory* memory, uint32_t index, uint8_t* frame)
+{
+    uint32_t at;
+    if (!table_room(memory, memory->table_count + 1u))
+        return NULL;
+    at = table_place(memory, index);
+    while (memory->table[at].frame)
+        at = (at + 1u) & (memory->table_size - 1u);
+    memory->table[at] = (WmFrameEntry){.frame = frame, .index = index, .ring_place = WM_NONE};
+    ++memory->table_count;
+    return &memory->table[at];
+}
+
+/* A frame leaves RAM: its entry e goes, and those after it that belong nearer move back. */
+static void entry_remove(WmMemory* memory, WmFrameEntry* e)
+{
+    uint32_t mask = memory->table_size - 1u, hole = (uint32_t)(e - memory->table);
+    for (uint32_t at = (hole + 1u) & mask; memory->table[at].frame; at = (at + 1u) & mask)
+    {
+        uint32_t home = table_place(memory, memory->table[at].index);
+        /* It may fill the hole when its home is not between the hole and it (cyclically). */
+        if (((at - home) & mask) >= ((at - hole) & mask))
+        {
+            memory->table[hole] = memory->table[at];
+            hole = at;
+        }
+    }
+    memory->table[hole].frame = NULL;
+    /* Empty: the table goes, as a memory all in storage keeps nothing in RAM. */
+    if (!--memory->table_count)
+    {
+        wm_free(memory->table);
+        memory->table = NULL;
+        memory->table_size = 0;
+    }
+}
+
+/* Words of a bitmap of a memory's frames: a bit each, one word at least. */
+static size_t copies_words(uint32_t frames) { return (size_t)frames / 32u + 1u; }
+
+/* Whether the pager holds a copy of frame index (where it holds it is the pager's). */
+static int has_copy(const WmMemory* memory, uint32_t index)
+{
+    return memory->copies && (memory->copies[index / 32u] >> (index % 32u) & 1u);
+}
+
+static void set_copy(WmMemory* memory, uint32_t index)
+{
+    memory->copies[index / 32u] |= 1u << (index % 32u);
+}
+
+/* Frame index's copy goes, if it has one: the pager may forget it. */
+static void drop_copy(WmMemory* memory, uint32_t index)
+{
+    if (!memory->pager || !has_copy(memory, index))
+        return;
+    memory->pager->drop(memory->pager->context, memory, index);
+    memory->copies[index / 32u] &= ~(1u << (index % 32u));
+}
+
+/* A frame not in RAM that has its copy in the pager's storage. */
+static int frame_stored(const WmMemory* memory, uint32_t index)
+{
+    return has_copy(memory, index) && !entry_of(memory, index);
 }
 
 int wm_set_pager_in(WmEngine* engine, const WmPager* pager)
@@ -93,8 +223,8 @@ uint32_t wm_frame_size(void) { return WM_FRAME; }
 /*
  * The frames in RAM of every memory with a pager, as a ring the pager's
  * CLOCK hand goes round (an OS's core map): taking a frame out looks only
- * at frames that are in RAM, however much is in storage. A memory keeps
- * each frame's place in the ring (ring_place), so a frame leaves it at once.
+ * at frames that are in RAM, however much is in storage. A frame's entry
+ * keeps its place in the ring (ring_place), so a frame leaves it at once.
  */
 
 /* Room in the ring for one more frame: 0 when the heap has none. */
@@ -115,29 +245,30 @@ static int ring_room(WmEngine* engine)
     return 1;
 }
 
-static void ring_add(WmEngine* engine, WmMemory* memory, uint32_t index)
+/* A frame of a memory with a pager, in RAM (its entry e made), joins the ring. */
+static void ring_add(WmEngine* engine, WmMemory* memory, WmFrameEntry* e)
 {
     WmPageRing* ring = &engine->page_ring;
-    if (!memory->ring_place || !ring_room(engine))
+    if (!memory->pager || !ring_room(engine))
         return;
     ring->entries[ring->count].memory = memory;
-    ring->entries[ring->count].index = index;
-    memory->ring_place[index] = ring->count++;
+    ring->entries[ring->count].index = e->index;
+    e->ring_place = ring->count++;
 }
 
-static void ring_remove(WmEngine* engine, WmMemory* memory, uint32_t index)
+static void ring_remove(WmEngine* engine, WmFrameEntry* e)
 {
     WmPageRing* ring = &engine->page_ring;
-    uint32_t place;
-    if (!memory->ring_place || (place = memory->ring_place[index]) == WM_NONE)
+    uint32_t place = e->ring_place;
+    if (place == WM_NONE)
         return;
-    memory->ring_place[index] = WM_NONE;
+    e->ring_place = WM_NONE;
     WM_ASSERT(ring->entries && place < ring->count);
     /* The last frame in the ring takes its place. */
     if (place != --ring->count)
     {
         ring->entries[place] = ring->entries[ring->count];
-        ring->entries[place].memory->ring_place[ring->entries[place].index] = place;
+        entry_of(ring->entries[place].memory, ring->entries[place].index)->ring_place = place;
     }
     if (!ring->count)
     {
@@ -162,9 +293,12 @@ int wm_pager_hand_in(WmEngine* engine, WmMemory** memory, uint32_t* index)
 
 WmMemory* wm_memory_next_in(const WmEngine* engine, WmMemory* after) { return after ? after->next : engine->pager.memories; }
 
-static int frame_out(const uint8_t* frame) { return frame == WM_FRAME_OUT; }
-
-static int frame_here(const uint8_t* frame) { return frame && !frame_out(frame); }
+/* A frame's entry e leaves the ring and the table (its frame is the caller's to free). */
+static void entry_leave(WmEngine* engine, WmMemory* memory, WmFrameEntry* e)
+{
+    ring_remove(engine, e);
+    entry_remove(memory, e);
+}
 
 /* A frame's entry goes from the TLB: it left RAM. */
 static void tlb_forget_frame(const WmMemory* memory, uint32_t index)
@@ -319,6 +453,20 @@ static uint8_t* new_frame(WmEngine* engine, WmMemory* memory, uint32_t index)
     return ring_room(engine) ? frame_with_room(engine, memory->pager, memory->owned.store, memory, index) : NULL;
 }
 
+/*
+ * Room in the table for one more frame in RAM: as for a frame, records give
+ * way first, then a pager makes room (decision 26), so a frame that came
+ * into RAM never fails for want of its entry while the pager can help.
+ */
+static int entry_room(WmMemory* memory)
+{
+    const WmPager* pager = memory->pager;
+    while (!table_room(memory, memory->table_count + 1u))
+        if (!(pager && pager->room && pager->room(pager->context, 1)))
+            return 0;
+    return 1;
+}
+
 /* The owner of the host's frames in the pool: never moved, as a block's are not (its data is set). */
 static WmMemory g_host_frames = {.data = (uint8_t*)&g_host_frames};
 
@@ -341,74 +489,76 @@ void wm_frame_put(uint8_t* frame)
     frame_free(&wm_engine.page_pool, frame);
 }
 
+/* A frame of a memory with a pager leaves RAM: it is in storage (the pager's copy). */
+static void frame_leaves(WmEngine* engine, WmMemory* memory, uint32_t index)
+{
+    WmFrameEntry* e = entry_of(memory, index);
+    uint8_t* frame = e->frame;
+    entry_leave(engine, memory, e);
+    frame_free(&engine->page_pool, frame);
+    --engine->pager.resident;
+}
+
 /*
  * A frame still being read in the background is needed now: wait for the
  * read to end. 0 when it failed, and then the frame is back in storage.
  */
 static int finish_loading(WmEngine* engine, WmMemory* memory, uint32_t index)
 {
-    /* Only a memory with a pager has marks and slots. */
-    if (!memory->pager || !(memory->marks[index] & WM_MARK_LOADING))
+    WmFrameEntry* e;
+    /* Only a memory with a pager reads in the background. */
+    if (!memory->pager || !(e = entry_of(memory, index)) || !(e->marks & WM_MARK_LOADING))
         return 1;
-    memory->marks[index] &= (uint16_t)~WM_MARK_LOADING;
-    if (!(engine->pager.frame_error = memory->pager->finish(memory->pager->context, memory->slots[index])))
+    e->marks &= (uint16_t)~WM_MARK_LOADING;
+    if (!(engine->pager.frame_error = memory->pager->finish(memory->pager->context, memory, index)))
         return 1;
-    ring_remove(engine, memory, index);
-    frame_free(&engine->page_pool, memory->frames[index]);
-    memory->frames[index] = WM_FRAME_OUT;
-    --engine->pager.resident;
+    /* The read failed: the frame is in storage again. */
+    frame_leaves(engine, memory, index);
     return 0;
 }
 
-/* A frame of a memory leaves it: freed, or its slot let go. */
+/* A frame of a memory leaves it: freed, and its copy let go. */
 static void free_frame(WmEngine* engine, WmMemory* memory, uint32_t index)
 {
-    uint8_t* frame;
+    WmFrameEntry* e;
     if (frame_in_block(memory, index))
         return;
     /* No read or write may go on with a frame that is freed. */
     (void)finish_loading(engine, memory, index);
-    if (memory->pager && (memory->marks[index] & WM_MARK_WRITING))
+    if (memory->pager && (e = entry_of(memory, index)) && (e->marks & WM_MARK_WRITING))
     {
-        memory->marks[index] &= (uint16_t)~(WM_MARK_WRITING | WM_MARK_LEAVING);
-        (void)memory->pager->finish(memory->pager->context, memory->slots[index]);
+        e->marks &= (uint16_t)~(WM_MARK_WRITING | WM_MARK_LEAVING);
+        (void)memory->pager->finish(memory->pager->context, memory, index);
     }
-    frame = memory->frames[index];
-    if (memory->pager && memory->slots[index] != WM_NONE)
+    drop_copy(memory, index);
+    if ((e = entry_of(memory, index)))
     {
-        memory->pager->drop(memory->pager->context, memory->slots[index]);
-        memory->slots[index] = WM_NONE;
-    }
-    if (frame_here(frame))
-    {
-        ring_remove(engine, memory, index);
+        uint8_t* frame = e->frame;
+        entry_leave(engine, memory, e);
         frame_free(&engine->page_pool, frame);
         if (memory->pager)
             --engine->pager.resident;
     }
-    memory->frames[index] = NULL;
 }
 
 /*
- * A frame of a memory, made (zeroed) if it was untouched or brought back
- * from the pager's storage, and marked dirty when it is for writing; NULL
- * without memory, past the end, or when it cannot come into RAM.
+ * The entry of a frame of a paged memory, made (zeroed) if it was untouched
+ * or brought back from the pager's storage, and marked dirty when it is for
+ * writing; NULL past the end, or when it cannot come into RAM.
  */
-static uint8_t* wm_memory_frame(WmMemory* memory, uint32_t index, int write)
+static WmFrameEntry* frame_in(WmMemory* memory, uint32_t index, int write)
 {
     WmEngine* engine = memory_engine(memory);
-    uint8_t* frame;
-    if (memory->data)
-        return memory->data + ((wm_size)index << WM_FRAME_LOG2);
+    WmFrameEntry* e;
     if (index >= memory->frame_count)
         return NULL;
     if (!finish_loading(engine, memory, index))
         return NULL;
+    e = entry_of(memory, index);
     /* On its way out but touched: it stays, and counts as dirty, its copy may not hold. */
-    if (memory->marks && (memory->marks[index] & WM_MARK_LEAVING))
-        memory->marks[index] = (uint16_t)((memory->marks[index] & ~WM_MARK_LEAVING) | WM_MARK_DIRTY);
-    frame = memory->frames[index];
-    if (!frame_here(frame))
+    if (e && (e->marks & WM_MARK_LEAVING))
+        e->marks = (uint16_t)((e->marks & ~WM_MARK_LEAVING) | WM_MARK_DIRTY);
+    if (!e)
     {
         /* Untouched, or in the pager's storage: into RAM now. */
         uint8_t* made = new_frame(engine, memory, index);
@@ -417,20 +567,36 @@ static uint8_t* wm_memory_frame(WmMemory* memory, uint32_t index, int write)
             engine->pager.frame_error = E_MEMORY_IN(wm_engine_of_store(memory->owned.store));
             return NULL;
         }
-        /* Back from storage, its slot keeps a copy: clean until written. */
-        if (frame_out(memory->frames[index]) &&
-            (engine->pager.frame_error = memory->pager->read(memory->pager->context, memory->slots[index], made)))
+        /* Back from storage (not in RAM here), the pager keeps its copy: clean until written. */
+        if (has_copy(memory, index) &&
+            (engine->pager.frame_error = memory->pager->read(memory->pager->context, memory, index, made)))
         {
             frame_free(&engine->page_pool, made);
             --engine->pager.resident;
             return NULL;
         }
-        memory->frames[index] = frame = made;
-        ring_add(engine, memory, index);
+        if (!entry_room(memory) || !(e = entry_add(memory, index, made)))
+        {
+            frame_free(&engine->page_pool, made);
+            if (memory->pager)
+                --engine->pager.resident;
+            engine->pager.frame_error = E_MEMORY_IN(wm_engine_of_store(memory->owned.store));
+            return NULL;
+        }
+        ring_add(engine, memory, e);
     }
-    if (memory->marks)
-        memory->marks[index] |= (uint16_t)(WM_MARK_TOUCHED | (write ? WM_MARK_DIRTY : 0u));
-    return frame;
+    if (memory->pager)
+        e->marks |= (uint16_t)(WM_MARK_TOUCHED | (write ? WM_MARK_DIRTY : 0u));
+    return e;
+}
+
+/* A frame of a memory: in its block, or as frame_in makes it; NULL when it cannot come into RAM. */
+static uint8_t* wm_memory_frame(WmMemory* memory, uint32_t index, int write)
+{
+    WmFrameEntry* e;
+    if (memory->data)
+        return memory->data + ((wm_size)index << WM_FRAME_LOG2);
+    return (e = frame_in(memory, index, write)) ? e->frame : NULL;
 }
 
 /*
@@ -442,7 +608,7 @@ static const uint8_t* frame_to_read(WmMemory* memory, uint32_t index, int* untou
     *untouched = 0;
     if (memory->data)
         return memory->data + ((wm_size)index << WM_FRAME_LOG2);
-    if (!memory->frames[index])
+    if (!entry_of(memory, index) && !has_copy(memory, index))
     {
         *untouched = 1;
         return NULL;
@@ -462,22 +628,20 @@ static int make_paged(WmMemory* memory, uint32_t frame_count)
 {
     wm_size size = WM_MEMORY_SIZE(memory);
     uint32_t whole = (uint32_t)(size >> WM_FRAME_LOG2);
-    uint8_t** frames = (uint8_t**)frames_calloc(memory->owned.store, frame_count + 1u, sizeof(uint8_t*));
-    if (!frames)
+    uint8_t* partial = NULL;
+    if (!table_room(memory, frame_count))
         return 0;
-    for (uint32_t i = 0; i < whole; ++i)
-        frames[i] = memory->data + ((wm_size)i << WM_FRAME_LOG2);
     if (size & (WM_FRAME - 1u))
     {
-        frames[whole] = (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1);
-        if (!frames[whole])
-        {
-            wm_free(frames);
+        if (!(partial = (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1)))
             return 0;
-        }
-        memcpy(frames[whole], memory->data + ((wm_size)whole << WM_FRAME_LOG2), (size_t)(size & (WM_FRAME - 1u)));
+        memcpy(partial, memory->data + ((wm_size)whole << WM_FRAME_LOG2), (size_t)(size & (WM_FRAME - 1u)));
     }
-    memory->frames = frames;
+    /* The table has room for them all: no entry fails. */
+    for (uint32_t i = 0; i < whole; ++i)
+        (void)entry_add(memory, i, memory->data + ((wm_size)i << WM_FRAME_LOG2));
+    if (partial)
+        (void)entry_add(memory, whole, partial);
     memory->frame_count = frame_count;
     memory->block = memory->data;
     memory->block_frames = whole;
@@ -494,30 +658,22 @@ static int take_pager(WmMemory* memory)
     uint32_t reserved = memory->frame_count - memory->block_frames;
     if (!pager)
         return 1;
-    memory->marks = (uint16_t*)frames_calloc(memory->owned.store, memory->frame_count + 1u, sizeof(uint16_t));
-    memory->slots = (uint32_t*)frames_calloc(memory->owned.store, (size_t)memory->frame_count + 1u, sizeof(uint32_t));
-    memory->ring_place = (uint32_t*)frames_calloc(memory->owned.store, (size_t)memory->frame_count + 1u, sizeof(uint32_t));
-    if (!memory->marks || !memory->slots || !memory->ring_place || !pager->reserve(pager->context, (int32_t)reserved))
+    memory->copies = (uint32_t*)frames_calloc(memory->owned.store, copies_words(memory->frame_count), sizeof(uint32_t));
+    if (!memory->copies || !pager->reserve(pager->context, (int32_t)reserved))
     {
-        wm_free(memory->marks);
-        wm_free(memory->slots);
-        wm_free(memory->ring_place);
-        memory->marks = NULL;
-        memory->slots = NULL;
-        memory->ring_place = NULL;
+        wm_free(memory->copies);
+        memory->copies = NULL;
         return 0;
     }
-    memset(memory->slots, 0xFF, ((size_t)memory->frame_count + 1u) * sizeof(uint32_t));
-    memcpy(memory->ring_place, memory->slots, ((size_t)memory->frame_count + 1u) * sizeof(uint32_t));
+    memory->pager = pager;
     /* Frames it has already (a copied partial frame) have no copy in storage. */
-    for (uint32_t i = memory->block_frames; i < memory->frame_count; ++i)
-        if (frame_here(memory->frames[i]))
+    for (uint32_t i = 0; i < memory->table_size; ++i)
+        if (memory->table[i].frame && !frame_in_block(memory, memory->table[i].index))
         {
             ++engine->pager.resident;
-            memory->marks[i] = WM_MARK_DIRTY;
-            ring_add(engine, memory, i);
+            memory->table[i].marks = WM_MARK_DIRTY;
+            ring_add(engine, memory, &memory->table[i]);
         }
-    memory->pager = pager;
     memory->next = engine->pager.memories;
     engine->pager.memories = memory;
     return 1;
@@ -549,57 +705,41 @@ static void leave_pager(WmEngine* engine, WmMemory* memory)
  */
 static int make_frames(WmMemory* memory, uint32_t first, uint32_t count)
 {
+    if (!table_room(memory, memory->table_count + (count - first)))
+        return 0;
     for (uint32_t i = first; i < count; ++i)
     {
-        memory->frames[i] = (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1);
-        if (!memory->frames[i])
+        uint8_t* frame = (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1);
+        if (!frame)
         {
             while (i-- > first)
             {
-                wm_free(memory->frames[i]);
-                memory->frames[i] = NULL;
+                WmFrameEntry* e = entry_of(memory, i);
+                frame = e->frame;
+                entry_remove(memory, e);
+                wm_free(frame);
             }
             return 0;
         }
+        /* The table has room for them all: no entry fails. */
+        (void)entry_add(memory, i, frame);
     }
     return 1;
 }
 
-/* More frame slots for a paged memory that grows. */
+/* More frames for a paged memory that grows: their bits of copies, with a pager; nothing else until they are in RAM. */
 static int grow_frames(WmMemory* memory, uint32_t frame_count)
 {
-    uint8_t** frames;
-    WmStore* store = memory->owned.store;
     if (frame_count <= memory->frame_count)
         return 1;
-    frames = (uint8_t**)frames_realloc(store, memory->frames, ((size_t)frame_count + 1u) * sizeof(uint8_t*));
-    if (!frames)
-        return 0;
-    memset(frames + memory->frame_count, 0, (size_t)(frame_count - memory->frame_count) * sizeof(uint8_t*));
-    memory->frames = frames;
-    if (memory->marks)
+    if (memory->copies)
     {
-        uint16_t* marks = (uint16_t*)frames_realloc(store, memory->marks, ((size_t)frame_count + 1u) * sizeof(uint16_t));
-        if (!marks)
+        size_t had = copies_words(memory->frame_count), words = copies_words(frame_count);
+        uint32_t* copies = (uint32_t*)frames_realloc(memory->owned.store, memory->copies, words * sizeof(uint32_t));
+        if (!copies)
             return 0;
-        memset(marks + memory->frame_count, 0, (size_t)(frame_count - memory->frame_count) * sizeof(uint16_t));
-        memory->marks = marks;
-    }
-    if (memory->slots)
-    {
-        uint32_t* slots = (uint32_t*)frames_realloc(store, memory->slots, ((size_t)frame_count + 1u) * sizeof(uint32_t));
-        if (!slots)
-            return 0;
-        memset(slots + memory->frame_count, 0xFF, (size_t)(frame_count - memory->frame_count) * sizeof(uint32_t));
-        memory->slots = slots;
-    }
-    if (memory->ring_place)
-    {
-        uint32_t* places = (uint32_t*)frames_realloc(store, memory->ring_place, ((size_t)frame_count + 1u) * sizeof(uint32_t));
-        if (!places)
-            return 0;
-        memset(places + memory->frame_count, 0xFF, (size_t)(frame_count - memory->frame_count) * sizeof(uint32_t));
-        memory->ring_place = places;
+        memset(copies + had, 0, (words - had) * sizeof(uint32_t));
+        memory->copies = copies;
     }
     memory->frame_count = frame_count;
     return 1;
@@ -627,60 +767,64 @@ static int start_loading(WmMemory* memory, uint32_t index)
 {
     WmEngine* engine = memory_engine(memory);
     uint8_t* made;
+    WmFrameEntry* e;
     int result;
-    if (memory->marks[index] & WM_MARK_LOADING)
+    if (marks_of(memory, index) & WM_MARK_LOADING)
         return WM_STOP_PAGE;
-    if (!frame_out(memory->frames[index]) || !memory->pager->read_start)
+    if (!frame_stored(memory, index) || !memory->pager->read_start)
         return 0;
     if (!(made = new_frame(engine, memory, index)))
         return E_MEMORY_IN(wm_engine_of_store(memory->owned.store));
-    result = memory->pager->read_start(memory->pager->context, memory->slots[index], made, memory, index);
+    /* Its entry first: a read that has started is never left without one. */
+    if (!entry_room(memory) || !entry_add(memory, index, made))
+    {
+        frame_free(&engine->page_pool, made);
+        --engine->pager.resident;
+        return E_MEMORY_IN(wm_engine_of_store(memory->owned.store));
+    }
+    result = memory->pager->read_start(memory->pager->context, memory, index, made);
+    /* Found again: the pager may have moved other frames meanwhile. */
+    e = entry_of(memory, index);
     if (result && result != WM_STOP_PAGE)
     {
+        entry_remove(memory, e);
         frame_free(&engine->page_pool, made);
         --engine->pager.resident;
         return result;
     }
-    memory->frames[index] = made;
-    ring_add(engine, memory, index);
+    ring_add(engine, memory, e);
     if (result)
-        memory->marks[index] |= WM_MARK_LOADING;
+        e->marks |= WM_MARK_LOADING;
     return result;
 }
 
 void wm_memory_frame_stored(WmMemory* memory, uint32_t index, int result)
 {
     WmEngine* engine = memory_engine(memory);
+    WmFrameEntry* e;
     uint16_t marks;
-    if (!memory->marks || index >= memory->frame_count || !(memory->marks[index] & WM_MARK_WRITING))
+    if (!memory->pager || index >= memory->frame_count || !(e = entry_of(memory, index)) || !(e->marks & WM_MARK_WRITING))
         return;
-    marks = memory->marks[index];
-    memory->marks[index] &= (uint16_t)~(WM_MARK_WRITING | WM_MARK_LEAVING);
+    marks = e->marks;
+    e->marks &= (uint16_t)~(WM_MARK_WRITING | WM_MARK_LEAVING);
     /* Not stored: it stays in RAM, still dirty. Touched meanwhile: it stayed, dirty already. */
     if (result || !(marks & WM_MARK_LEAVING))
     {
-        memory->marks[index] |= WM_MARK_DIRTY;
+        e->marks |= WM_MARK_DIRTY;
         return;
     }
-    ring_remove(engine, memory, index);
-    frame_free(&engine->page_pool, memory->frames[index]);
-    memory->frames[index] = WM_FRAME_OUT;
-    --engine->pager.resident;
+    frame_leaves(engine, memory, index);
 }
 
 void wm_memory_frame_loaded(WmMemory* memory, uint32_t index, int result)
 {
     WmEngine* engine = memory_engine(memory);
-    if (!memory->marks || index >= memory->frame_count || !(memory->marks[index] & WM_MARK_LOADING))
+    WmFrameEntry* e;
+    if (!memory->pager || index >= memory->frame_count || !(e = entry_of(memory, index)) || !(e->marks & WM_MARK_LOADING))
         return;
-    memory->marks[index] &= (uint16_t)~WM_MARK_LOADING;
+    e->marks &= (uint16_t)~WM_MARK_LOADING;
     if (result)
-    {
-        ring_remove(engine, memory, index);
-        frame_free(&engine->page_pool, memory->frames[index]);
-        memory->frames[index] = WM_FRAME_OUT;
-        --engine->pager.resident;
-    }
+        frame_leaves(engine, memory, index);
 }
 
 
@@ -689,13 +833,13 @@ static int page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t o
     WmEngine* engine = memory_engine(memory);
     uint64_t end = (uint64_t)address + offset + size;
     uint32_t ea = address + offset;
-    uint8_t* frame;
+    WmFrameEntry* frame;
     WmTlbEntry* e;
     if (end > WM_MEMORY_SIZE(memory))
         return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
     /* A TLB entry holds aligned accesses within one frame of a memory with a number. */
     /* Frames of the access in storage come back in the background, also for one made through the memory functions. */
-    if (memory->marks)
+    if (memory->pager)
     {
         int first = start_loading(memory, ea >> WM_FRAME_LOG2);
         int last = (uint32_t)(end - 1u) >> WM_FRAME_LOG2 != ea >> WM_FRAME_LOG2
@@ -705,16 +849,17 @@ static int page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t o
         if (first || last)
             return last && last != WM_STOP_PAGE ? last : WM_STOP_PAGE;
     }
-    if (memory->space == WM_SPACE_UNCACHED || (ea & (size - 1u)) || (ea & (WM_FRAME - 1u)) + size > WM_FRAME)
+    /* A memory in one block is reached through the memory functions, as is what the TLB cannot hold. */
+    if (memory->data || memory->space == WM_SPACE_UNCACHED || (ea & (size - 1u)) || (ea & (WM_FRAME - 1u)) + size > WM_FRAME)
         return WM_STOP_EMULATE;
-    frame = wm_memory_frame(memory, ea >> WM_FRAME_LOG2, write);
+    frame = frame_in(memory, ea >> WM_FRAME_LOG2, write);
     if (!frame)
         return engine->pager.frame_error ? engine->pager.frame_error : E_MEMORY_IN(wm_engine_of_store(memory->owned.store));
     e = &tlb->entries[(ea >> WM_FRAME_LOG2) & (WM_TLB_ENTRIES - 1u)];
     e->tag = (ea & WM_FRAME_MASK) | ((uint32_t)memory->space << 3);
     /* Stores go through once the frame is dirty (or nothing stores it). */
-    e->wtag = !memory->marks || (memory->marks[ea >> WM_FRAME_LOG2] & WM_MARK_DIRTY) ? e->tag : WM_TLB_EMPTY;
-    e->addend = (uintptr_t)frame - (uintptr_t)(ea & WM_FRAME_MASK);
+    e->wtag = !memory->pager || (frame->marks & WM_MARK_DIRTY) ? e->tag : WM_TLB_EMPTY;
+    e->addend = (uintptr_t)frame->frame - (uintptr_t)(ea & WM_FRAME_MASK);
     return 0;
 }
 
@@ -728,8 +873,8 @@ static int page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t of
     uint64_t end = (uint64_t)address + offset + size;
     if (end > WM_MEMORY_SIZE(memory))
         return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
-    for (uint32_t i = (address + offset) >> WM_FRAME_LOG2; memory->marks && i <= (uint32_t)(end - 1u) >> WM_FRAME_LOG2; ++i)
-        if (frame_out(memory->frames[i]) || (memory->marks[i] & WM_MARK_LOADING))
+    for (uint32_t i = (address + offset) >> WM_FRAME_LOG2; memory->pager && i <= (uint32_t)(end - 1u) >> WM_FRAME_LOG2; ++i)
+        if (frame_stored(memory, i) || (marks_of(memory, i) & WM_MARK_LOADING))
             return WM_STOP_EMULATE;
     return page_fault(tlb, memory, address, offset, size, write);
 }
@@ -738,31 +883,23 @@ static int page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t of
 
 uint32_t wm_memory_frames(const WmMemory* memory) { return memory->data ? 0 : memory->frame_count; }
 
-uint32_t wm_memory_frame_slot(const WmMemory* memory, uint32_t index)
-{
-    if (memory->data || !memory->slots || index >= memory->frame_count)
-        return WM_NONE;
-    return memory->slots[index];
-}
-
 int wm_memory_frame_unstore(WmMemory* memory, uint32_t index)
 {
     WmEngine* engine = memory_engine(memory);
-    if (!memory->pager || memory->data || !memory->slots || index >= memory->frame_count)
+    if (!memory->pager || memory->data || index >= memory->frame_count)
         return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), FRAME_HAS_NO_SLOT);
-    if (memory->slots[index] == WM_NONE)
+    if (!has_copy(memory, index))
         return 0;
-    /* A write on its way to the slot ends first; the frame stays in RAM. */
-    if (memory->marks[index] & WM_MARK_WRITING)
+    /* A write on its way to storage ends first; the frame stays in RAM. */
+    if (marks_of(memory, index) & WM_MARK_WRITING)
     {
-        (void)memory->pager->finish(memory->pager->context, memory->slots[index]);
-        memory->marks[index] &= (uint16_t)~(WM_MARK_WRITING | WM_MARK_LEAVING);
+        (void)memory->pager->finish(memory->pager->context, memory, index);
+        entry_of(memory, index)->marks &= (uint16_t)~(WM_MARK_WRITING | WM_MARK_LEAVING);
     }
-    /* In RAM, and dirty: it is written to a new slot when it leaves again. */
+    /* In RAM, and dirty: it is written anew when it leaves again. */
     if (!wm_memory_frame(memory, index, 1))
         return engine->pager.frame_error ? engine->pager.frame_error : E_MEMORY_IN(wm_engine_of_store(memory->owned.store));
-    memory->pager->drop(memory->pager->context, memory->slots[index]);
-    memory->slots[index] = WM_NONE;
+    drop_copy(memory, index);
     return 0;
 }
 
@@ -770,7 +907,7 @@ uint32_t wm_memory_stored(const WmMemory* memory)
 {
     uint32_t bytes = 0;
     for (uint32_t i = 0; !memory->data && i < memory->frame_count; ++i)
-        if (frame_out(memory->frames[i]))
+        if (frame_stored(memory, i))
             bytes += WM_FRAME;
     return bytes;
 }
@@ -784,65 +921,70 @@ static int frame_is_zero(const uint8_t* frame)
     return 1;
 }
 
+/* Frame index's entry when it may leave RAM, its touch mark cleared into *touched; NULL when it may not. */
+static WmFrameEntry* entry_to_look(WmMemory* memory, uint32_t index, int* touched)
+{
+    WmFrameEntry* e;
+    if (!memory->pager || index >= memory->frame_count || !(e = entry_of(memory, index)) ||
+        frame_in_block(memory, index) || (e->marks & (WM_MARK_PINS | WM_MARK_LOADING | WM_MARK_WRITING)))
+        return NULL;
+    *touched = (e->marks & WM_MARK_TOUCHED) != 0;
+    /* The next touch must miss the TLB to mark the frame again. */
+    e->marks &= (uint16_t)~WM_MARK_TOUCHED;
+    tlb_forget_frame(memory, index);
+    return e;
+}
+
 int wm_memory_frame_look(WmMemory* memory, uint32_t index)
 {
-    int touched;
-    if (!memory->pager || index >= memory->frame_count || !frame_here(memory->frames[index]) ||
-        frame_in_block(memory, index) || (memory->marks[index] & (WM_MARK_PINS | WM_MARK_LOADING | WM_MARK_WRITING)))
-        return -1;
-    touched = (memory->marks[index] & WM_MARK_TOUCHED) != 0;
-    /* The next touch must miss the TLB to mark the frame again. */
-    memory->marks[index] &= (uint16_t)~WM_MARK_TOUCHED;
-    tlb_forget_frame(memory, index);
-    return touched;
+    int touched = 0;
+    return entry_to_look(memory, index, &touched) ? touched : -1;
 }
 
 int wm_memory_frame_take(WmMemory* memory, uint32_t index)
 {
     WmEngine* engine = memory_engine(memory);
-    uint32_t slot = 0;
     int result;
     uint8_t* frame;
-    if (wm_memory_frame_look(memory, index) < 0)
+    int touched = 0;
+    WmFrameEntry* e = entry_to_look(memory, index, &touched);
+    if (!e)
         return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), FRAME_STAYS_IN_RAM);
-    frame = memory->frames[index];
-    slot = memory->slots[index];
+    frame = e->frame;
     /*
-     * A dirty frame of zeros is untouched again: no write, and its slot, if
+     * A dirty frame of zeros is untouched again: no write, and its copy, if
      * it had one, goes (as Linux keeps no copy of a page filled with zeros).
      */
-    if ((memory->marks[index] & WM_MARK_DIRTY) && frame_is_zero(frame))
+    if ((e->marks & WM_MARK_DIRTY) && frame_is_zero(frame))
     {
-        if (slot != WM_NONE)
-            memory->pager->drop(memory->pager->context, slot);
-        slot = WM_NONE;
-        memory->slots[index] = WM_NONE;
-        memory->marks[index] &= (uint16_t)~WM_MARK_DIRTY;
+        drop_copy(memory, index);
+        e->marks &= (uint16_t)~WM_MARK_DIRTY;
     }
     /* Only a dirty frame is written; a clean one has its copy, or was never written (zeros). */
-    if (memory->marks[index] & WM_MARK_DIRTY)
+    if (e->marks & WM_MARK_DIRTY)
     {
         /* In the background, it stays in RAM, out of the TLB, until the write ends. */
         if (memory->pager->write_start)
         {
-            result = memory->pager->write_start(memory->pager->context, &slot, frame, memory, index);
+            result = memory->pager->write_start(memory->pager->context, memory, index, frame);
             if (result == WM_STOP_PAGE)
             {
                 tlb_forget_frame(memory, index);
-                memory->slots[index] = slot;
-                memory->marks[index] = (uint16_t)((memory->marks[index] & ~WM_MARK_DIRTY) | WM_MARK_WRITING | WM_MARK_LEAVING);
+                set_copy(memory, index);
+                e = entry_of(memory, index);
+                e->marks = (uint16_t)((e->marks & ~WM_MARK_DIRTY) | WM_MARK_WRITING | WM_MARK_LEAVING);
                 return WM_STOP_PAGE;
             }
         }
         else
-            result = memory->pager->write(memory->pager->context, &slot, frame);
+            result = memory->pager->write(memory->pager->context, memory, index, frame);
         if (result)
             return result;
-        memory->slots[index] = slot;
-        memory->marks[index] &= (uint16_t)~WM_MARK_DIRTY;
+        set_copy(memory, index);
+        entry_of(memory, index)->marks &= (uint16_t)~WM_MARK_DIRTY;
     }
-    ring_remove(engine, memory, index);
-    memory->frames[index] = slot != WM_NONE ? WM_FRAME_OUT : NULL;
+    /* Out of RAM: in storage when it has a copy, untouched (zeros) when not. */
+    entry_leave(engine, memory, entry_of(memory, index));
     frame_free(&engine->page_pool, frame);
     --engine->pager.resident;
     return 0;
@@ -861,22 +1003,21 @@ static int heap_block_in(WmMemory* memory)
     for (uint32_t i = 0; i < memory->frame_count; ++i)
     {
         uint8_t* to = data + ((size_t)i << WM_FRAME_LOG2);
+        const WmFrameEntry* e = entry_of(memory, i);
         int result = 0;
-        if (frame_here(memory->frames[i]))
-            memcpy(to, memory->frames[i], WM_FRAME);
-        else if (frame_out(memory->frames[i]))
-            result = memory->pager->read(memory->pager->context, memory->slots[i], to);
+        if (e)
+            memcpy(to, e->frame, WM_FRAME);
+        else if (frame_stored(memory, i))
+            result = memory->pager->read(memory->pager->context, memory, i, to);
         if (result)
         {
             wm_free(data);
             return result;
         }
     }
+    /* Each frame's entry and copy go with it. */
     for (uint32_t i = 0; i < memory->frame_count; ++i)
-    {
         free_frame(engine, memory, i);
-        memory->marks[i] = 0;
-    }
     /* No frame of it in the TLB any more, and no address space number needed. */
     space_release(memory, engine);
     memory->data = data;
@@ -918,9 +1059,11 @@ static int memory_in_use(const WmMemory* memory)
 static void pool_point(WmPagePool* pool, uint32_t slot)
 {
     WmPoolOwner* o = &pool->owners[slot];
-    if (o->memory && !o->memory->data)
+    WmFrameEntry* e;
+    /* A place taken for a frame still to come has no entry yet: nothing points to it. */
+    if (o->memory && !o->memory->data && (e = entry_of(o->memory, o->index)) && in_pool(pool, e->frame))
     {
-        o->memory->frames[o->index] = pool_frame(pool, slot);
+        e->frame = pool_frame(pool, slot);
         tlb_forget_frame(o->memory, o->index);
     }
 }
@@ -979,7 +1122,7 @@ static int pool_block_in(WmMemory* memory)
         WmMemory* m = pool->owners[s].memory;
         free_count += !m;
         own += m == memory;
-        fixed[s] = m && m != memory && (m->data || (m->marks[pool->owners[s].index] & WM_MARK_BUSY) || memory_in_use(m));
+        fixed[s] = m && m != memory && (m->data || (marks_of(m, pool->owners[s].index) & WM_MARK_BUSY) || memory_in_use(m));
     }
     /* Room for the frames it has not in RAM yet. */
     if (free_count < n - own)
@@ -1003,8 +1146,9 @@ static int pool_block_in(WmMemory* memory)
     for (uint32_t j = 0; j < n; ++j)
     {
         uint32_t t = best + j;
-        uint8_t* frame = memory->frames[j];
-        if (frame_here(frame) && in_pool(pool, frame))
+        const WmFrameEntry* e = entry_of(memory, j);
+        uint8_t* frame = e ? e->frame : NULL;
+        if (frame && in_pool(pool, frame))
         {
             if (pool_slot(pool, frame) != t)
                 pool_swap(pool, t, pool_slot(pool, frame));
@@ -1017,7 +1161,7 @@ static int pool_block_in(WmMemory* memory)
                 return E_MEMORY_IN(wm_engine_of_store(memory->owned.store));
             pool_swap(pool, t, to);
         }
-        /* Taken for frame j, to be read or zeroed below; frames[j] still says where it is. */
+        /* Taken for frame j, to be read or zeroed below; its entry still says where it is. */
         pool->owners[t].memory = memory;
         pool->owners[t].index = j;
     }
@@ -1025,48 +1169,43 @@ static int pool_block_in(WmMemory* memory)
     for (uint32_t j = 0; j < n; ++j)
     {
         uint8_t* to = pool_frame(pool, best + j);
-        uint8_t* frame = memory->frames[j];
+        const WmFrameEntry* e = entry_of(memory, j);
         int result = 0;
-        if (frame_here(frame) && in_pool(pool, frame))
+        if (e && in_pool(pool, e->frame))
         {
             ++here;
             continue;
         }
-        if (frame_here(frame))
-            memcpy(to, frame, WM_FRAME);
-        else if (frame_out(frame))
-            result = memory->pager->read(memory->pager->context, memory->slots[j], to);
+        if (e)
+            memcpy(to, e->frame, WM_FRAME);
+        else if (frame_stored(memory, j))
+            result = memory->pager->read(memory->pager->context, memory, j, to);
         else
             memset(to, 0, WM_FRAME);
         if (result)
         {
             /* The places taken for frames still to come are free again; the memory stays paged, its frames moved. */
             for (uint32_t k = 0; k < n; ++k)
-                if (!(frame_here(memory->frames[k]) && in_pool(pool, memory->frames[k])))
+                if (!((e = entry_of(memory, k)) && in_pool(pool, e->frame)))
                     pool->owners[best + k].memory = NULL;
             return result;
         }
     }
-    /* The memory is its block now: frames, ring places, storage slots and marks go. */
+    /* The memory is its block now: entries, ring places and copies in storage go. */
     for (uint32_t j = 0; j < n; ++j)
     {
-        uint8_t* frame = memory->frames[j];
-        if (frame_here(frame))
+        WmFrameEntry* e = entry_of(memory, j);
+        if (e)
         {
-            ring_remove(engine, memory, j);
+            uint8_t* frame = e->frame;
+            entry_leave(engine, memory, e);
             if (!in_pool(pool, frame))
             {
                 wm_free(frame);
                 --engine->pager.resident;
             }
         }
-        if (memory->slots[j] != WM_NONE)
-        {
-            memory->pager->drop(memory->pager->context, memory->slots[j]);
-            memory->slots[j] = WM_NONE;
-        }
-        memory->frames[j] = NULL;
-        memory->marks[j] = 0;
+        drop_copy(memory, j);
     }
     space_release(memory, engine);
     memory->data = pool_frame(pool, best);
@@ -1080,8 +1219,8 @@ int wm_memory_block_in(WmMemory* memory)
         return 0;
     if (!memory->pager || memory->block_frames)
         return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), BLOCK_NEEDS_PAGER);
-    for (uint32_t i = 0; i < memory->frame_count; ++i)
-        if (memory->marks[i] & WM_MARK_BUSY)
+    for (uint32_t i = 0; i < memory->table_size; ++i)
+        if (memory->table[i].frame && (memory->table[i].marks & WM_MARK_BUSY))
             return WM_STOP_PAGE;
     /* A new block: nothing of it is copied ahead yet. */
     memory->copied = 0;
@@ -1095,15 +1234,18 @@ static uint32_t block_copied(const WmMemory* memory)
     return memory->copied_at == memory->changes ? memory->copied : 0u;
 }
 
-/* Frame index of a memory in one block to storage now, or to nothing (its slot let go) when it is all zero. */
-static int block_frame_out(WmMemory* memory, uint32_t index)
+/* Frame index to storage now, or to nothing (its copy let go) when it is all zero. */
+static int frame_out(WmMemory* memory, uint32_t index, const uint8_t* frame)
 {
-    const uint8_t* frame = memory->data + ((size_t)index << WM_FRAME_LOG2);
-    if (!frame_is_zero(frame))
-        return memory->pager->write(memory->pager->context, &memory->slots[index], frame);
-    if (memory->slots[index] != WM_NONE)
-        memory->pager->drop(memory->pager->context, memory->slots[index]);
-    memory->slots[index] = WM_NONE;
+    int result;
+    if (frame_is_zero(frame))
+    {
+        drop_copy(memory, index);
+        return 0;
+    }
+    if ((result = memory->pager->write(memory->pager->context, memory, index, frame)))
+        return result;
+    set_copy(memory, index);
     return 0;
 }
 
@@ -1111,7 +1253,7 @@ int wm_memory_clean(WmMemory* memory, uint32_t* out_written)
 {
     int result;
     *out_written = 0;
-    if (!memory->pager || !memory->marks)
+    if (!memory->pager)
         return 0;
     if (is_pager_block(memory))
     {
@@ -1123,7 +1265,7 @@ int wm_memory_clean(WmMemory* memory, uint32_t* out_written)
         }
         if (memory->copied >= memory->frame_count)
             return 0;
-        if ((result = block_frame_out(memory, memory->copied)))
+        if ((result = frame_out(memory, memory->copied, memory->data + ((size_t)memory->copied << WM_FRAME_LOG2))))
             return result;
         ++memory->copied;
         *out_written = 1;
@@ -1135,22 +1277,13 @@ int wm_memory_clean(WmMemory* memory, uint32_t* out_written)
     for (uint32_t n = 0; n < memory->frame_count; ++n)
     {
         uint32_t index = (memory->copied + n) % memory->frame_count;
-        uint8_t* frame = memory->frames[index];
-        uint32_t slot = memory->slots[index];
-        if (!(memory->marks[index] & WM_MARK_DIRTY) || !frame_here(frame) || frame_in_block(memory, index) ||
-            (memory->marks[index] & WM_MARK_BUSY))
+        const WmFrameEntry* e = entry_of(memory, index);
+        if (!e || !(e->marks & WM_MARK_DIRTY) || frame_in_block(memory, index) || (e->marks & WM_MARK_BUSY))
             continue;
-        if (frame_is_zero(frame))
-        {
-            if (slot != WM_NONE)
-                memory->pager->drop(memory->pager->context, slot);
-            slot = WM_NONE;
-        }
-        else if ((result = memory->pager->write(memory->pager->context, &slot, frame)))
+        if ((result = frame_out(memory, index, e->frame)))
             return result;
-        memory->slots[index] = slot;
         /* Clean now, and out of the TLB: the next store marks it dirty again. */
-        memory->marks[index] &= (uint16_t)~WM_MARK_DIRTY;
+        entry_of(memory, index)->marks &= (uint16_t)~WM_MARK_DIRTY;
         tlb_forget_frame(memory, index);
         memory->copied = index + 1u;
         *out_written = 1;
@@ -1166,31 +1299,25 @@ int wm_memory_block_out(WmMemory* memory)
     uint8_t* data = memory->data;
     int result = 0;
     uint32_t copied;
+    uint32_t done = 0;
     if (!is_pager_block(memory))
         return 0;
-    for (uint32_t i = 0; i < memory->frame_count; ++i)
-        if (memory->marks[i] & WM_MARK_PINS)
-            return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), MEMORY_HELD_BY_HOST);
+    if (memory->block_pins)
+        return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), MEMORY_HELD_BY_HOST);
     /*
      * Each frame is written from the block as it is, but those copied ahead
-     * since it last changed; until all are, the block stays the memory.
+     * since it last changed; until all are, the block stays the memory. Out
+     * of RAM then, a frame with a copy is in storage, one without is zeros.
      */
     copied = block_copied(memory);
-    for (uint32_t i = 0; i < memory->frame_count && !result; ++i)
-        if ((i < copied || !(result = block_frame_out(memory, i))) && memory->slots[i] != WM_NONE)
-            memory->frames[i] = WM_FRAME_OUT;
+    for (; done < memory->frame_count && !result; ++done)
+        if (done >= copied && (result = frame_out(memory, done, data + ((size_t)done << WM_FRAME_LOG2))))
+            break;
     if (result)
     {
-        /* The frames stored so far let their slots go: nothing of the block stays in storage. */
-        for (uint32_t i = 0; i < memory->frame_count; ++i)
-        {
-            if (frame_out(memory->frames[i]))
-            {
-                memory->pager->drop(memory->pager->context, memory->slots[i]);
-                memory->slots[i] = WM_NONE;
-            }
-            memory->frames[i] = NULL;
-        }
+        /* The frames stored so far let their copies go: nothing of the block stays in storage. */
+        for (uint32_t i = 0; i < done; ++i)
+            drop_copy(memory, i);
         return result;
     }
     memory->data = NULL;
@@ -1199,8 +1326,6 @@ int wm_memory_block_out(WmMemory* memory)
     else
         wm_free(data);
     engine->pager.resident -= memory->frame_count;
-    for (uint32_t i = 0; i < memory->frame_count; ++i)
-        memory->marks[i] = 0;
     memory->copied = 0;
     space_renew(memory);
     return 0;
@@ -1209,23 +1334,39 @@ int wm_memory_block_out(WmMemory* memory)
 static int paged_pin(WmMemory* memory, uint32_t address, uint32_t length, int delta)
 {
     WmEngine* engine = memory_engine(memory);
-    for (uint32_t i = address >> WM_FRAME_LOG2; i <= (address + length - 1u) >> WM_FRAME_LOG2; ++i)
+    uint32_t first = address >> WM_FRAME_LOG2, last = (address + length - 1u) >> WM_FRAME_LOG2;
+    /* A block counts its pinned frames: it does not leave RAM while any are. */
+    if (memory->data)
+    {
+        uint32_t n = last - first + 1u;
+        if (delta > 0)
+            memory->block_pins += n;
+        else
+            memory->block_pins -= n < memory->block_pins ? n : memory->block_pins;
+        return 0;
+    }
+    for (uint32_t i = first; i <= last; ++i)
     {
         if (delta > 0)
         {
             /* A host with a pointer may write: the frame counts as dirty. */
-            int full = (memory->marks[i] & WM_MARK_PINS) == WM_MARK_PINS;
-            if (full || (!memory->data && !wm_memory_frame(memory, i, 1)))
+            WmFrameEntry* e = entry_of(memory, i);
+            int full = e && (e->marks & WM_MARK_PINS) == WM_MARK_PINS;
+            if (full || !(e = frame_in(memory, i, 1)))
             {
                 /* Unpin what this call pinned. */
-                while (i-- > address >> WM_FRAME_LOG2)
-                    --memory->marks[i];
+                while (i-- > first)
+                    --entry_of(memory, i)->marks;
                 return full || !engine->pager.frame_error ? E_MEMORY_IN(wm_engine_of_store(memory->owned.store)) : engine->pager.frame_error;
             }
-            ++memory->marks[i];
+            ++e->marks;
         }
-        else if (memory->marks[i] & WM_MARK_PINS)
-            --memory->marks[i];
+        else
+        {
+            WmFrameEntry* e = entry_of(memory, i);
+            if (e && (e->marks & WM_MARK_PINS))
+                --e->marks;
+        }
     }
     return 0;
 }
@@ -1240,11 +1381,12 @@ static int paged_make(WmMemory* mem, WmStore* store, wm_size size)
     {
         /* No block that large: paged, the frames made now, or reserved and made when touched. */
         uint32_t count = frames_for(size);
-        mem->frames = (uint8_t**)frames_calloc(store, count + 1u, sizeof(uint8_t*));
         mem->frame_count = count;
-        if (!mem->frames || !(pager ? take_pager(mem) : make_frames(mem, 0, count)))
+        if (!(pager ? take_pager(mem) : make_frames(mem, 0, count)))
         {
-            wm_free(mem->frames);
+            wm_free(mem->table);
+            mem->table = NULL;
+            mem->table_size = mem->table_count = 0;
             return 0;
         }
         space_renew(mem);
@@ -1262,13 +1404,15 @@ static void paged_release(WmMemory* mem, WmEngine* engine)
     space_release(mem, engine);
     if (is_pager_block(mem))
         engine->pager.resident -= mem->frame_count;
-    for (uint32_t i = 0; mem->frames && i < mem->frame_count; ++i)
+    for (uint32_t i = 0; !mem->data && i < mem->frame_count; ++i)
         free_frame(engine, mem, i);
+    /* With a pager, a block's frames may have copies still (copied ahead). */
+    for (uint32_t i = 0; mem->data && mem->pager && i < mem->frame_count; ++i)
+        drop_copy(mem, i);
     leave_pager(engine, mem);
-    wm_free(mem->frames);
-    wm_free(mem->marks);
-    wm_free(mem->slots);
-    wm_free(mem->ring_place);
+    /* What is left in the table is the former block's frames, freed with it. */
+    wm_free(mem->table);
+    wm_free(mem->copies);
     wm_free(mem->block);
     if (mem->data && in_pool(pool, mem->data))
     {
@@ -1280,8 +1424,8 @@ static void paged_release(WmMemory* mem, WmEngine* engine)
 static uint32_t paged_resident(const WmMemory* mem)
 {
     uint32_t bytes = mem->block ? mem->block_frames << WM_FRAME_LOG2 : 0u;
-    for (uint32_t i = 0; i < mem->frame_count; ++i)
-        if (frame_here(mem->frames[i]) && !frame_in_block(mem, i))
+    for (uint32_t i = 0; i < mem->table_size; ++i)
+        if (mem->table[i].frame && !frame_in_block(mem, mem->table[i].index))
             bytes += WM_FRAME;
     return bytes;
 }
@@ -1423,7 +1567,7 @@ static int paged_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_
         uint32_t n = WM_FRAME - at < length ? WM_FRAME - at : length;
         uint32_t index = address >> WM_FRAME_LOG2;
         /* Zeros on an untouched frame need no frame. */
-        if (value || memory->frames[index])
+        if (value || entry_of(memory, index) || frame_stored(memory, index))
         {
             uint8_t* frame = wm_memory_frame(memory, index, 1);
             if (!frame)
@@ -1483,7 +1627,6 @@ void wm_memory_frame_stored(WmMemory* memory, uint32_t index, int result) { (voi
 WmMemory* wm_memory_next_in(const WmEngine* engine, WmMemory* after) { (void)engine; (void)after; return NULL; }
 uint32_t wm_memory_frames(const WmMemory* memory) { (void)memory; return 0; }
 uint32_t wm_memory_stored(const WmMemory* memory) { (void)memory; return 0; }
-uint32_t wm_memory_frame_slot(const WmMemory* memory, uint32_t index) { (void)memory, (void)index; return 0xFFFFFFFFu; }
 int wm_memory_frame_unstore(WmMemory* memory, uint32_t index)
 {
     (void)memory, (void)index;

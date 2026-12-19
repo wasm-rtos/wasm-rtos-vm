@@ -4811,3 +4811,95 @@ the module keeps each one's size by number, and all freed leaves none;
 `wm_object_wasm_free` leaves zeros. A native one without its methods is
 refused. `test/image.c` runs the code images' tests through a native
 object.
+
+## 71. Paging keeps only what is in RAM; the pager places frames
+
+A paged memory's bookkeeping grows with what it holds in RAM, not with
+its size.
+
+- **Frames in RAM in a table of their own.** The per-frame arrays
+  `frames`, `marks` and `ring_place` are one open-addressing table of the
+  frames in RAM (`WmFrameEntry`: frame, index, ring place, marks;
+  Fibonacci hash, linear probing, entries moved back on delete, at most
+  3/4 full, freed when empty). A block's pins are counted in
+  `block_pins`, placed after `copied`, so the 32-bit layout of
+  `WmMemory` up to `changes` and the interpreter's code are as before.
+- **The pager names a frame by memory and index.** `write`, `read`,
+  `drop`, `read_start`, `finish` and `write_start` take
+  `(memory, index)`; where a frame's copy goes is the pager's. `write`
+  replaces the copy a frame had; when it fails, that copy stays.
+  `wm_memory_frame_slot` is gone; `wm_memory_frame_unstore` stays.
+- **The engine keeps a bit per frame**, `copies`: whether the pager
+  holds a copy, so an untouched frame reads as zeros without asking it,
+  and a memory that goes drops exactly the copies there are.
+
+The kernel keeps its slots in a table of runs of 64 frames stored
+(wasm-rtos decision 28).
+
+Why: a memory's 4 KiB frames cost 14 bytes each on a 32-bit chip
+(pointer, marks, slot, ring place) whether touched or not, about 229 KB
+for 64 MiB, so a large memory needed RAM for what it was not using. A
+backing that computes where a frame goes (a file or a card region per
+memory) needs no table at all, which is what a chip of 2 KiB needs; a
+log-structured store keeps its own map, sized by what it stores.
+
+Considered: the slot kept by the engine, in the table of frames in RAM
+and for frames stored (the pager's API unchanged; but every backing pays
+an entry per stored frame, and one that computes places could not do
+without it); a slot per frame kept as before (the size grows with the
+memory); in the kernel, one hash entry per stored frame (measured below:
+32 bytes a frame on the computer, 6 times the arrays when all is
+stored).
+
+Measured (on the computer, 64-bit, 4 KiB frames, through the kernel's
+page store: every byte in use on the heap, engine and kernel, frames in
+RAM subtracted; `measure3.c` in the experiment), before / after:
+
+| pages | frames | untouched | 64 frames in RAM | all stored |
+|---:|---:|---:|---:|---:|
+| 1 | 16 | 496 / 1,024 | 752 / 2,048 | 496 / 1,024 |
+| 16 | 256 | 5,888 / 1,184 | 6,912 / 5,280 | 5,888 / 1,184 |
+| 256 | 4,096 | 100,480 / 19,824 | 101,504 / 23,920 | 100,480 / 19,824 |
+| 1,024 | 16,384 | 360,576 / 80,112 | 361,600 / 84,208 | 360,576 / 80,112 |
+
+Of that, the engine keeps the bit per frame (2 KiB for 64 MiB) and the
+frames in RAM; the rest is the kernel's slots, made when frames are
+reserved (wasm-rtos decision 28), so a frame leaves RAM with no heap. A
+pager that computes where a frame goes pays only the engine's part
+(2,672 bytes for 64 MiB untouched). A small memory costs more (1,024
+against 496 bytes: runs of 64 slots and a table of 16 entries).
+
+Machine code: `wm_exec`, `wm_runtime`, `wm_instance`, `wm_snapshot`,
+`wm_store` the same as before on Cortex-M4, Xtensa and RISC-V (GCC,
+`-Os`); `wm_paging` 7,090 → 7,426 bytes on Cortex-M4, 7,337 → 7,759 on
+Xtensa, 9,358 → 9,910 on RISC-V, 15,800 → 18,760 (`-O2`, clang).
+The Uno budget build is 30,162 of 30,720 bytes, unchanged (no paging).
+CoreMark on the computer, three runs each, base / after: plain 4783,
+4791, 4840 / 4770, 4794, 4845; paged 4159, 4187, 4195 / 4196, 4236,
+4195. The full check (spec suite, fuzz finds, kernel tests plain, paged
+and with sanitizers) is the same as before. Black Pill, the kernel's
+board checks: 25 of 25 as before; CoreMark 11.00 in 28,248 ms before,
+28,251 after; fib(24), queues, sleeps and slices the same; a task
+swapped out needs 13,912 bytes of heap to come back, 14,440 before.
+ESP32: 27 of 27 as before; CoreMark 18.65 in 22,028 ms before, 18.64
+in 22,033 after; slices 804 a second before, 797 after (within the
+ESP32's layout noise); a task swapped out needs 14,640 bytes to come
+back, 15,224 before; free heap at start 24 bytes less.
+
+Paging speed (a memory whose every touch takes a frame out and brings
+one back; a store that copies a fixed frame and keeps nothing): Black
+Pill, 20,000 touches over 64 frames with 8 in RAM, 9.27 s before, 9.38 s
+after (+1.2%); computer, 400,000 touches over 1,024 frames with 32 in
+RAM and a store in RAM, 72 ms before, 91 ms after. The difference is the
+table's lookups (about 8 a fault, one before each step that had the
+frame's array entry); the computer's figure is the engine and kernel
+alone with nothing else in a fault, a real store's write and read come
+on top. That cost was accepted, for every board, the Uno included: the
+RAM paging keeps for a large memory falls by a factor of 4 to 130, and
+a real store's write and read take far longer than the lookups.
+
+Tests: `test/unstore.c` checks the copy through the pager's own table;
+the test pagers keep copies by memory and index (`test/test.h`). Setting
+the copy bit was turned off once (swap, unstore and clean fail), and the
+kernel's lookup pointed at the wrong run once (five kernel paging tests
+fail).

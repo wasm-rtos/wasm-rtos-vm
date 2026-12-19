@@ -473,8 +473,13 @@ static void command(char* line)
  * -DWM_SPEC_PAGER=n: every memory swapped, with only n frames in RAM, so
  * frames go to storage (here, the heap) and come back all the time.
  */
-static uint8_t** g_slots;
-static uint32_t g_slot_count;
+static struct SpecCopy
+{
+    WmMemory* memory;
+    uint32_t index;
+    uint8_t* bytes; /* NULL: a free entry */
+}* g_copies;
+static uint32_t g_copy_count;
 /* Frames taken out and brought back: stderr shows them at the end. */
 static unsigned long g_taken, g_back;
 static void show_paging(void) { fprintf(stderr, "paging: %lu frames taken out, %lu brought back\n", g_taken, g_back); }
@@ -507,46 +512,58 @@ static int test_room(void* context, int again)
     return 1;
 }
 
-static int test_write(void* context, uint32_t* slot, const uint8_t* frame)
+/* The copy of frame index of memory (the pager places frames as it likes: here, a list searched in order). */
+static struct SpecCopy* spec_copy(WmMemory* memory, uint32_t index)
 {
+    for (uint32_t i = 0; i < g_copy_count; ++i)
+        if (g_copies[i].bytes && g_copies[i].memory == memory && g_copies[i].index == index)
+            return &g_copies[i];
+    return NULL;
+}
+
+static int test_write(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
+{
+    struct SpecCopy* copy = spec_copy(memory, index);
     uint32_t i = 0;
     (void)context;
-    if (*slot != 0xFFFFFFFFu)
+    if (copy)
     {
-        memcpy(g_slots[*slot], frame, wm_frame_size());
+        memcpy(copy->bytes, frame, wm_frame_size());
         return 0;
     }
-    while (i < g_slot_count && g_slots[i])
+    while (i < g_copy_count && g_copies[i].bytes)
         ++i;
-    if (i == g_slot_count)
+    if (i == g_copy_count)
     {
-        uint8_t** slots = (uint8_t**)realloc(g_slots, (g_slot_count * 2u + 8u) * sizeof(uint8_t*));
-        if (!slots)
+        struct SpecCopy* copies = (struct SpecCopy*)realloc(g_copies, (g_copy_count * 2u + 8u) * sizeof(*copies));
+        if (!copies)
             return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* no storage */;
-        memset(slots + g_slot_count, 0, (g_slot_count + 8u) * sizeof(uint8_t*));
-        g_slots = slots;
-        g_slot_count = g_slot_count * 2u + 8u;
+        memset(copies + g_copy_count, 0, (g_copy_count + 8u) * sizeof(*copies));
+        g_copies = copies;
+        g_copy_count = g_copy_count * 2u + 8u;
     }
-    if (!(g_slots[i] = (uint8_t*)malloc(wm_frame_size())))
+    if (!(g_copies[i].bytes = (uint8_t*)malloc(wm_frame_size())))
         return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* no storage */;
-    memcpy(g_slots[i], frame, wm_frame_size());
-    *slot = i;
+    g_copies[i].memory = memory;
+    g_copies[i].index = index;
+    memcpy(g_copies[i].bytes, frame, wm_frame_size());
     return 0;
 }
 
-static int test_read(void* context, uint32_t slot, uint8_t* frame)
+static int test_read(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     (void)context;
-    memcpy(frame, g_slots[slot], wm_frame_size());
+    memcpy(frame, spec_copy(memory, index)->bytes, wm_frame_size());
     ++g_back;
     return 0;
 }
 
-static void test_drop(void* context, uint32_t slot)
+static void test_drop(void* context, WmMemory* memory, uint32_t index)
 {
+    struct SpecCopy* copy = spec_copy(memory, index);
     (void)context;
-    free(g_slots[slot]);
-    g_slots[slot] = NULL;
+    free(copy->bytes);
+    copy->bytes = NULL;
 }
 
 static const WmPager g_test_pager = {&wm_pager, NULL, test_reserve, test_room, test_write, test_read, test_drop};

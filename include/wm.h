@@ -784,10 +784,12 @@ uint32_t wm_memory_resident(const WmMemory* memory);
  * or growing a memory first reserves its frames with the host, which says
  * yes only for as many as its storage holds.
  *
- * A frame keeps its slot from when it is first stored until its memory
- * goes, so a frame that came back and was not written since (clean, as a
- * store to it was never let through) leaves RAM without being written
- * again, and one that was never written leaves as zeros.
+ * The pager names a frame by its memory and index and places it in its
+ * storage as it likes; the engine keeps only a bit per frame (whether the
+ * pager has a copy). A frame keeps its copy from when it is first stored
+ * until its memory goes, so a frame that came back and was not written
+ * since (clean, as a store to it was never let through) leaves RAM without
+ * being written again, and one that was never written leaves as zeros.
  */
 typedef struct WmPager
 {
@@ -802,14 +804,14 @@ typedef struct WmPager
      */
     int (*room)(void* context, int again);
     /*
-     * Store a frame's bytes. *slot is the frame's slot from before
-     * (0xFFFFFFFF: none); the pager may write over it or choose another,
-     * which it puts in *slot, and the old one is then its to reuse.
+     * Store the bytes of frame index of memory, in place of the copy it
+     * had, if any. When it fails, the copy it had stays.
      */
-    int (*write)(void* context, uint32_t* slot, const uint8_t* frame);
-    int (*read)(void* context, uint32_t slot, uint8_t* frame);
-    /* The frame with this slot went (its memory was freed): the slot is free. */
-    void (*drop)(void* context, uint32_t slot);
+    int (*write)(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame);
+    /* Read the copy of frame index of memory. */
+    int (*read)(void* context, WmMemory* memory, uint32_t index, uint8_t* frame);
+    /* The copy of frame index of memory is not needed any more (its memory went, or the frame is zeros again). */
+    void (*drop)(void* context, WmMemory* memory, uint32_t index);
     /*
      * Optional, for storage that reads in the background: start reading a
      * frame a program touched (frame index of memory). NULL: read already;
@@ -819,16 +821,16 @@ typedef struct WmPager
      * flight to end, for anyone else who needs the frame; its result is the
      * read's, and no wm_memory_frame_loaded follows.
      */
-    int (*read_start)(void* context, uint32_t slot, uint8_t* frame, WmMemory* memory, uint32_t index);
-    int (*finish)(void* context, uint32_t slot);
+    int (*read_start)(void* context, WmMemory* memory, uint32_t index, uint8_t* frame);
+    int (*finish)(void* context, WmMemory* memory, uint32_t index);
     /*
      * Optional, for storage that writes in the background: start writing a
-     * dirty frame that leaves RAM (choosing *slot as write does). NULL:
+     * dirty frame that leaves RAM (in place of its copy, as write). NULL:
      * written already; WM_STOP_PAGE: started, and the frame stays in RAM,
      * out of the TLB, until the host says wm_memory_frame_stored; a touch
      * meanwhile keeps it in RAM. finish waits for such a write too.
      */
-    int (*write_start)(void* context, uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index);
+    int (*write_start)(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame);
     /*
      * Optional: may a memory of this many frames more stay in RAM in one
      * block? Nonzero: yes. A memory in one block is reached as one without a
@@ -903,13 +905,11 @@ void wm_memory_frame_loaded(WmMemory* memory, uint32_t index, int result);
 void wm_memory_frame_stored(WmMemory* memory, uint32_t index, int result);
 /* The bytes of a memory that are only in the pager's storage, not in RAM. */
 uint32_t wm_memory_stored(const WmMemory* memory);
-/* Frame index's slot in the pager's storage, or 0xFFFFFFFF: none (never stored, or in a block). */
-uint32_t wm_memory_frame_slot(const WmMemory* memory, uint32_t index);
 /*
- * Forget frame index's slot: the frame comes into RAM (if it was out), the
- * pager drops the slot, and the frame counts as dirty, so it is written to
- * a new slot when it leaves again. For a host that empties one of its
- * stores. 0 when done or when the frame had no slot.
+ * Forget frame index's copy: the frame comes into RAM (if it was out), the
+ * pager drops the copy, and the frame counts as dirty, so it is written
+ * anew when it leaves again. For a host that empties one of its stores.
+ * 0 when done or when the frame had no copy.
  */
 int wm_memory_frame_unstore(WmMemory* memory, uint32_t index);
 /*
@@ -917,7 +917,7 @@ int wm_memory_frame_unstore(WmMemory* memory, uint32_t index);
  * keeping it in RAM, so that it leaves RAM later with no write: the next
  * frame of a memory in one block not copied since its bytes last could
  * change (a run of its code, a host write), or a dirty frame of a paged
- * memory, which is clean then. A frame all zero is not written, its slot
+ * memory, which is clean then. A frame all zero is not written, its copy
  * let go. *out_written is 1 when a frame was written, 0 when all have their
  * copy. For the host between runs, one frame at a time, for memories of
  * programs that will not run soon (as Linux writes back dirty pages ahead).
@@ -939,7 +939,7 @@ int wm_memory_block_out(WmMemory* memory);
 /*
  * A paged memory with a pager goes back into one block, reached at full
  * speed again: its frames in RAM are copied in, those in storage read back
- * (an untouched one is zero), and their RAM and storage slots go; its
+ * (an untouched one is zero), and their RAM and copies in storage go; its
  * frames stay reserved. The host calls it when RAM has room for the block
  * (all its frames then count in RAM). 0 when done or it was a block
  * already; WM_STOP_PAGE when a frame is on its way in or out in the

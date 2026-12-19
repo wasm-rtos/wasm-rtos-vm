@@ -136,26 +136,25 @@ static int pager_reserve(void* context, int32_t frames)
     return 1;
 }
 
-static int pager_write(void* context, uint32_t* slot, const uint8_t* frame)
+static int pager_write(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
 {
     TestPager* pager = context;
+    (void)memory, (void)index;
     memcpy(pager->saved, frame, WM_FRAME);
-    *slot = 0;
     return 0;
 }
 
-static int pager_read(void* context, uint32_t slot, uint8_t* frame)
+static int pager_read(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     TestPager* pager = context;
-    (void)slot;
+    (void)memory, (void)index;
     memcpy(frame, pager->saved, WM_FRAME);
     return 0;
 }
 
-static void pager_drop(void* context, uint32_t slot)
+static void pager_drop(void* context, WmMemory* memory, uint32_t index)
 {
-    (void)context;
-    (void)slot;
+    (void)context, (void)memory, (void)index;
 }
 
 static void pager_owners(void)

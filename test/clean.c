@@ -12,8 +12,6 @@
 #include <string.h>
 #include "test.h"
 
-static uint8_t* g_slots[4096];
-static uint32_t g_next_slot;
 static unsigned long g_written;
 static uint32_t g_ram = 1000;
 
@@ -37,26 +35,25 @@ static int room(void* context, int again)
     return 1;
 }
 
-static int write_frame(void* context, uint32_t* slot, const uint8_t* frame)
+static int write_frame(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
 {
+    TestCopy* copy;
     (void)context;
-    if (*slot == 0xFFFFFFFFu)
-        *slot = g_next_slot++;
-    if (!g_slots[*slot])
-        g_slots[*slot] = (uint8_t*)malloc(wm_frame_size());
-    memcpy(g_slots[*slot], frame, wm_frame_size());
+    if (!(copy = test_copy(memory, index, 1)))
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
+    memcpy(copy->bytes, frame, wm_frame_size());
     ++g_written;
     return 0;
 }
 
-static int read_frame(void* context, uint32_t slot, uint8_t* frame)
+static int read_frame(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     (void)context;
-    memcpy(frame, g_slots[slot], wm_frame_size());
+    memcpy(frame, test_copy(memory, index, 0)->bytes, wm_frame_size());
     return 0;
 }
 
-static void drop(void* context, uint32_t slot) { (void)context, (void)slot; }
+static void drop(void* context, WmMemory* memory, uint32_t index) { (void)context, test_copy_drop(memory, index); }
 
 static int g_blocks = 1;
 static int block(void* context, uint32_t frames)
@@ -295,7 +292,5 @@ int main(void)
     wm_module_free(other_module);
     wm_module_free(module);
     wm_runtime_free(rt);
-    for (uint32_t i = 0; i < g_next_slot; ++i)
-        free(g_slots[i]);
     return summary();
 }

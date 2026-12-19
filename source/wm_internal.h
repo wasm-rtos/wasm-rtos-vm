@@ -541,24 +541,27 @@ struct WmMemory
 #if WM_HAS_MMU
     /* Its address space number in TLB keys, 1..WM_SPACES-2; WM_SPACE_UNCACHED when none was free (never cached). */
     uint16_t space;
-    /* Paged: a 4 KiB frame per slot (a NULL slot is made when touched). */
-    uint8_t** frames;
+    /* Paged: its frames of WM_FRAME bytes, those in RAM in table (decision 71). */
     uint32_t frame_count;
+    /*
+     * The frames in RAM, and only those: a table that grows with what is in
+     * RAM, not with the memory (wm_paging.c). A frame with no entry is
+     * untouched (zeros) or, with a pager, in its storage.
+     */
+    struct WmFrameEntry* table;
+    uint32_t table_size;
+    uint32_t table_count;
     /* A former one-block memory: its first block_frames frames are in it. */
     uint8_t* block;
     uint32_t block_frames;
     /*
-     * Swapped by a pager: frames are made when touched, and a frame the host
-     * took out is WM_FRAME_OUT. slots has the pager's slot of each frame
-     * (WM_NONE: none), which keeps a copy of a clean frame in RAM too. marks
-     * has 16 bits per frame: touched, dirty, read or written in the
-     * background, and a pin count. next links the memories with a pager.
+     * Swapped by a pager: frames are made when touched. copies has a bit
+     * per frame: the pager holds a copy of it (where is the pager's), which
+     * a clean frame in RAM keeps too; a frame not in RAM with a copy is in
+     * storage. next links the memories with a pager.
      */
     const struct WmPager* pager;
-    uint16_t* marks;
-    uint32_t* slots;
-    /* Each frame's place in the pager's ring of frames in RAM (WM_NONE: not in it). */
-    uint32_t* ring_place;
+    uint32_t* copies;
     struct WmMemory* next;
     /*
      * Counts what may have changed its bytes (a run of its instance's code,
@@ -569,6 +572,8 @@ struct WmMemory
     uint32_t changes;
     uint32_t copied_at;
     uint32_t copied;
+    /* Frames of a block with a pager the host has pinned (wm_memory_pin): it does not leave RAM while any are. */
+    uint32_t block_pins;
 #endif
 };
 
@@ -1072,6 +1077,19 @@ typedef struct WmPagerState
     /* Frames in RAM, including host frames held across configuration calls. */
     uint32_t resident;
 } WmPagerState;
+
+/*
+ * A frame of a paged memory in RAM (its entry in the memory's table): where
+ * it is, its index, its place in the pager's ring (WM_NONE: not in it), and
+ * its marks: touched, dirty, read or written in the background, a pin count.
+ */
+typedef struct WmFrameEntry
+{
+    uint8_t* frame;
+    uint32_t index;
+    uint32_t ring_place;
+    uint16_t marks;
+} WmFrameEntry;
 
 typedef struct WmRingEntry
 {
