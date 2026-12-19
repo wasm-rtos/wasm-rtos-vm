@@ -15,8 +15,6 @@
 
 #define POOL 24u
 
-static uint8_t* g_slots[1024];
-static uint32_t g_next_slot;
 static int g_allow_blocks;
 static WmMemory* g_other;
 static WmMemory* g_program_memory;
@@ -25,23 +23,22 @@ static int g_pointer_kept;
 
 static int reserve(void* context, int32_t frames) { (void)context, (void)frames; return 1; }
 static int room(void* context, int again) { (void)context; return !again; }
-static void drop(void* context, uint32_t slot) { (void)context, (void)slot; }
+static void drop(void* context, WmMemory* memory, uint32_t index) { (void)context, test_copy_drop(memory, index); }
 
-static int write_frame(void* context, uint32_t* slot, const uint8_t* frame)
+static int write_frame(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
 {
+    TestCopy* copy;
     (void)context;
-    if (*slot == 0xFFFFFFFFu)
-        *slot = g_next_slot++;
-    if (!g_slots[*slot])
-        g_slots[*slot] = (uint8_t*)malloc(wm_frame_size());
-    memcpy(g_slots[*slot], frame, wm_frame_size());
+    if (!(copy = test_copy(memory, index, 1)))
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
+    memcpy(copy->bytes, frame, wm_frame_size());
     return 0;
 }
 
-static int read_frame(void* context, uint32_t slot, uint8_t* frame)
+static int read_frame(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     (void)context;
-    memcpy(frame, g_slots[slot], wm_frame_size());
+    memcpy(frame, test_copy(memory, index, 0)->bytes, wm_frame_size());
     return 0;
 }
 
@@ -231,8 +228,6 @@ int main(int argc, char** argv)
 
     wm_runtime_free(rt);
     wm_host_function_free(g_between);
-    for (uint32_t i = 0; i < g_next_slot; ++i)
-        free(g_slots[i]);
     free(pool);
     return summary();
 }

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Paging keeps only what is in RAM; the pager places frames**
+  (decision 71): a paged memory's frames in RAM are in a table of their
+  own, not arrays as long as the memory. `WmPager`'s `write`, `read`,
+  `drop`, `read_start`, `finish` and `write_start` take the frame's
+  `(memory, index)` instead of a slot; where its copy goes is the
+  pager's. The engine keeps a bit per frame (the pager has a copy).
+  `wm_memory_frame_slot` is gone. A memory of 64 MiB keeps 2,672
+  bytes in the engine instead of 360,576; with the kernel's slots,
+  80,112 (computer).
+
 - **Handles** (decision 70): an object of the host's is `h` in a method's
   signature, `H` at its last use, a pointer in `WM_POINTER_CELLS` cells;
   a .wasm object passes it as a number from 1, the same until its `H`,

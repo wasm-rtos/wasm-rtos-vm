@@ -142,7 +142,6 @@ wm_memory_clean
 wm_memory_data
 wm_memory_frame_loaded
 wm_memory_frame_look
-wm_memory_frame_slot
 wm_memory_frame_stored
 wm_memory_frame_take
 wm_memory_frame_unstore

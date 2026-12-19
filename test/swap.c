@@ -18,13 +18,12 @@
 
 /* Frames promised to memories, and how many the pager will promise. */
 static int32_t g_reserved, g_reserve_limit = 1 << 30;
-static uint8_t* g_slots[4096];
 static unsigned long g_taken, g_back, g_written;
 /* Dirty frames being written in the background: at most MAX_WRITES, ended by end_write. */
 #define MAX_WRITES 4u
 static struct
 {
-    uint32_t slot;
+    uint8_t* to;
     const uint8_t* frame;
     WmMemory* memory;
     uint32_t index;
@@ -84,38 +83,29 @@ static int room(void* context, int again)
     return 1;
 }
 
-static int store(void* context, uint32_t* slot, const uint8_t* frame)
+static int store(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
 {
-    uint32_t i = 0;
+    TestCopy* copy;
     (void)context;
     ++g_written;
-    if (*slot != 0xFFFFFFFFu)
-    {
-        memcpy(g_slots[*slot], frame, wm_frame_size());
-        return 0;
-    }
-    while (i < 4096u && g_slots[i])
-        ++i;
-    if (i == 4096u || !(g_slots[i] = (uint8_t*)malloc(wm_frame_size())))
+    if (!(copy = test_copy(memory, index, 1)))
         return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
-    memcpy(g_slots[i], frame, wm_frame_size());
-    *slot = i;
+    memcpy(copy->bytes, frame, wm_frame_size());
     return 0;
 }
 
-static int load(void* context, uint32_t slot, uint8_t* frame)
+static int load(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     (void)context;
-    memcpy(frame, g_slots[slot], wm_frame_size());
+    memcpy(frame, test_copy(memory, index, 0)->bytes, wm_frame_size());
     ++g_back;
     return 0;
 }
 
-static void drop(void* context, uint32_t slot)
+static void drop(void* context, WmMemory* memory, uint32_t index)
 {
     (void)context;
-    free(g_slots[slot]);
-    g_slots[slot] = NULL;
+    test_copy_drop(memory, index);
 }
 
 /*
@@ -125,21 +115,19 @@ static void drop(void* context, uint32_t slot)
 static struct
 {
     int on;
-    uint32_t slot;
     uint8_t* frame;
     WmMemory* memory;
     uint32_t index;
 } g_loading;
 static unsigned long g_waits;
 
-static int read_start(void* context, uint32_t slot, uint8_t* frame, WmMemory* memory, uint32_t index)
+static int read_start(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     (void)context;
     /* One read at a time in the background; another is made at once. */
     if (g_loading.on)
-        return load(context, slot, frame);
+        return load(context, memory, index, frame);
     g_loading.on = 1;
-    g_loading.slot = slot;
     g_loading.frame = frame;
     g_loading.memory = memory;
     g_loading.index = index;
@@ -149,43 +137,37 @@ static int read_start(void* context, uint32_t slot, uint8_t* frame, WmMemory* me
 /* The read in flight ends: its bytes arrive. */
 static void end_read(void)
 {
-    memcpy(g_loading.frame, g_slots[g_loading.slot], wm_frame_size());
+    memcpy(g_loading.frame, test_copy(g_loading.memory, g_loading.index, 0)->bytes, wm_frame_size());
     ++g_back;
     g_loading.on = 0;
 }
 
-static int finish(void* context, uint32_t slot)
+static int finish(void* context, WmMemory* memory, uint32_t index)
 {
     (void)context;
     /* A write in flight: it ends now; the memory frees or keeps the frame itself. */
     for (uint32_t i = 0; i < g_writing; ++i)
-        if (g_writes[i].slot == slot)
+        if (g_writes[i].memory == memory && g_writes[i].index == index)
         {
             end_write(i, 0);
             return 0;
         }
-    if (!g_loading.on || g_loading.slot != slot)
+    if (!g_loading.on || g_loading.memory != memory || g_loading.index != index)
         return wm_fail(WM_ETRAPPED, WM_REASON_NONE) /* no such read */;
     end_read();
     return 0;
 }
 
-/* A write in the background: the slot is chosen now, the bytes go when it ends. */
-static int write_start(void* context, uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index)
+/* A write in the background: its place is taken now, the bytes go when it ends. */
+static int write_start(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
 {
-    uint32_t i = 0;
+    TestCopy* copy;
     (void)context;
     if (g_writing == MAX_WRITES)
-        return store(context, slot, frame);
-    if (*slot == 0xFFFFFFFFu)
-    {
-        while (i < 4096u && g_slots[i])
-            ++i;
-        if (i == 4096u || !(g_slots[i] = (uint8_t*)malloc(wm_frame_size())))
-            return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
-        *slot = i;
-    }
-    g_writes[g_writing].slot = *slot;
+        return store(context, memory, index, frame);
+    if (!(copy = test_copy(memory, index, 1)))
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE) /* storage full */;
+    g_writes[g_writing].to = copy->bytes;
     g_writes[g_writing].frame = frame;
     g_writes[g_writing].memory = memory;
     g_writes[g_writing].index = index;
@@ -194,12 +176,12 @@ static int write_start(void* context, uint32_t* slot, const uint8_t* frame, WmMe
     return WM_STOP_PAGE;
 }
 
-/* Write i ends: its bytes reach the slot, and the memory hears of it if tell. */
+/* Write i ends: its bytes reach storage, and the memory hears of it if tell. */
 static void end_write(uint32_t i, int tell)
 {
     WmMemory* memory = g_writes[i].memory;
     uint32_t index = g_writes[i].index;
-    memcpy(g_slots[g_writes[i].slot], g_writes[i].frame, wm_frame_size());
+    memcpy(g_writes[i].to, g_writes[i].frame, wm_frame_size());
     ++g_written;
     for (--g_writing; i < g_writing; ++i)
         g_writes[i] = g_writes[i + 1];
@@ -231,14 +213,6 @@ static uint32_t call_waiting(WmRuntime* rt, WmInstance* inst, const char* name, 
     if (r)
         printf("  %s: %s\n", name, why(r));
     return result;
-}
-
-static uint32_t slots_used(void)
-{
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < 4096u; ++i)
-        n += g_slots[i] != NULL;
-    return n;
 }
 
 static uint32_t call1(WmRuntime* rt, WmInstance* inst, const char* name, uint32_t a, uint32_t b, uint32_t c)
@@ -299,16 +273,16 @@ int main(int argc, char** argv)
     }
 
     {
-        /* Frames the host fills with zeros leave without a write, give their slots back, and read as zeros. */
+        /* Frames the host fills with zeros leave without a write, give their copies back, and read as zeros. */
         static const uint8_t zeros[4096];
         unsigned long written;
-        uint32_t used = slots_used();
+        uint32_t used = test_copy_count();
         written = g_written;
         for (uint32_t at = 65536; at < 2u * 65536u; at += sizeof(zeros))
             wm_memory_write(memory, at, zeros, sizeof(zeros));
         call1(rt, inst, "sum", 4, 0, 0);
         check(g_written - written <= BUDGET, "frames of zeros leave RAM without a write");
-        check(slots_used() < used, "and give their slots back");
+        check(test_copy_count() < used, "and give their copies back");
         check(call1(rt, inst, "peek", 65536 + 8, 0, 0) == 0 && call1(rt, inst, "peek", 2 * 65536 - 4, 0, 0) == 0,
               "they read back as zeros");
         sum = call1(rt, inst, "sum", 4, 0, 0);
@@ -439,11 +413,11 @@ int main(int argc, char** argv)
         free(many);
     }
 
-    /* Freeing a memory lets its RAM, slots and reservation go. */
+    /* Freeing a memory lets its RAM, copies and reservation go. */
     test_instance_free(other);
     test_instance_free(inst);
-    check(g_reserved == 0 && wm_pager_resident() == 0 && slots_used() == 0 && !wm_memory_next(NULL),
-          "freed memories leave no frames, slots or reservations");
+    check(g_reserved == 0 && wm_pager_resident() == 0 && test_copy_count() == 0 && !wm_memory_next(NULL),
+          "freed memories leave no frames, copies or reservations");
     printf("  %lu frames taken out, %lu written, %lu brought back\n", g_taken, g_written, g_back);
     wm_module_free(module);
     wm_runtime_free(rt);
