@@ -1106,3 +1106,46 @@ passed the same. It was not smaller: `wm_object.c` 969 against 957
 bytes on Cortex-M4, 1,105 against 1,129 on Xtensa, 1,271 against 1,261
 on RISC-V, 2,599 against 2,437 on AVR (`-Os`), and a call with several
 new buffers could grow the area more than once.
+
+## A .wasm object as the canonical ABI, a kind as a WIT interface
+
+**Rejected (decision 69 kept).** A .wasm object made exactly as the
+Component Model's canonical ABI lowers an export, so that a binding
+generator for WIT makes a part in any language: a kind with methods named
+by its WIT interface (`wasm-rtos:vm/code-images`), each method the export
+`<interface>#<method>`; a `b` a `list<u8>` the module owns, put in its
+memory by its `cabi_realloc` on every call; a `B` the room's size, the
+export returning a tuple of the answer and a `list<u8>` through an
+address, copied into the room and freed by the module's
+`cabi_post_<export>`. The kinds of hw and the kernel's page store were
+moved too, with a WIT file per brick and a check of the C kinds against
+it. All tests passed (vm `check.sh`, the full test suite on the new
+stack), and the same guest made a component gave the same answers in a
+standard runtime.
+
+It lost on memory and speed everywhere (`wm_object.c`, `-Os`, against
+the area of decision 69):
+
+| | Area (69) | Canonical ABI |
+|---|---:|---:|
+| Flash, Cortex-M4 | 1,289 | 1,618 |
+| Flash, Xtensa | 1,589 | 1,934 |
+| Flash, RISC-V | 1,699 | 2,055 |
+| Flash, AVR | 3,403 | 4,111 |
+| `WmWasmObject`, Cortex-M4 / AVR | 108 / 62 | 132 / 70 |
+| Stack of `wm_object_wasm`, Cortex-M4 / AVR | 80 / 70 | 168 / 149 |
+| Call `sum(7 bytes)`, Mac | 118 ns | 143 ns |
+
+Native calls and calls with numbers alone were unchanged. The cost is the
+standard's: an allocation in the module on every call with bytes, a
+post-return call to free a returned list, a table of post-returns per
+object, and export names built at attach. A guest from the binding
+generator with its C library's allocator took 594 ns for the same call.
+
+Two ways to win part of it back were tried and dropped: matching the
+export names in pieces against the module's bytes, with no buffer for the
+name (attach stack back to 88 / 70 bytes, but Cortex-M4 flash 1,687: a
+second lookup beside `wm_instance_find_export`); and no table of
+post-returns, each found when a list returns (16 / 32 bytes less per
+object, but the call's stack 160 → 280 bytes on Cortex-M4, 142 → 217 on
+AVR, and a search of the exports on every such call).
