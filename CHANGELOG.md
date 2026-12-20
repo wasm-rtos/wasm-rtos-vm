@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The i64 comparisons as one**: `op_i64` makes the eight ordered
+  comparisons with one unsigned `<` (sign bits flipped for a signed one,
+  operands swapped for gt and le) and rotr as rotl by 64 - n. Engine
+  (`-Os`): AVR with i64 33,366 to 32,824 bytes, the full set 38,510 to
+  37,968; RISC-V -182, Cortex-M4 -88, Xtensa +10.
+
 - **Paging keeps only what is in RAM; the pager places frames**
   (decision 71): a paged memory's frames in RAM are in a table of their
   own, not arrays as long as the memory. `WmPager`'s `write`, `read`,

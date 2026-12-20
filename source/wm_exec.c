@@ -424,17 +424,43 @@ WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, int* trap)
     n = (uint8_t)(b & 63u);
     switch (op)
     {
-        case WM_OP_I64_EQZ: r = a == 0; break;
+        /*
+         * The comparisons as one == and one unsigned <: a signed one with
+         * both sign bits flipped, gt and le with the operands swapped, le and
+         * ge the opposite of gt and lt. On a chip of 8 bits each 64-bit
+         * comparison is long code of its own; one serves them all.
+         */
+        case WM_OP_I64_EQZ:
         case WM_OP_I64_EQ: r = a == b; break;
         case WM_OP_I64_NE: r = a != b; break;
-        case WM_OP_I64_LT_S: r = (int64_t)a < (int64_t)b; break;
-        case WM_OP_I64_LT_U: r = a < b; break;
-        case WM_OP_I64_GT_S: r = (int64_t)a > (int64_t)b; break;
-        case WM_OP_I64_GT_U: r = a > b; break;
-        case WM_OP_I64_LE_S: r = (int64_t)a <= (int64_t)b; break;
-        case WM_OP_I64_LE_U: r = a <= b; break;
-        case WM_OP_I64_GE_S: r = (int64_t)a >= (int64_t)b; break;
-        case WM_OP_I64_GE_U: r = a >= b; break;
+        case WM_OP_I64_LT_S:
+        case WM_OP_I64_LT_U:
+        case WM_OP_I64_GT_S:
+        case WM_OP_I64_GT_U:
+        case WM_OP_I64_LE_S:
+        case WM_OP_I64_LE_U:
+        case WM_OP_I64_GE_S:
+        case WM_OP_I64_GE_U:
+        {
+            /* Wasm's order: lt, gt, le, ge, each signed then unsigned. */
+            _Static_assert(WM_OP_I64_GE_U - WM_OP_I64_LT_S == 7 && WM_OP_I64_LE_S - WM_OP_I64_LT_S == 4, "i64 comparisons in order");
+            uint8_t k = (uint8_t)(op - WM_OP_I64_LT_S);
+            uint64_t t;
+            if (!(k & 1u))
+            {
+                a ^= (uint64_t)1 << 63;
+                b ^= (uint64_t)1 << 63;
+            }
+            k >>= 1; /* 0 lt, 1 gt, 2 le, 3 ge */
+            if (k == 1u || k == 2u)
+            {
+                t = a;
+                a = b;
+                b = t;
+            }
+            r = (a < b) ^ (k >= 2u);
+            break;
+        }
         case WM_OP_I64_CLZ: r = clz64(a); break;
         case WM_OP_I64_CTZ: r = ctz64(a); break;
         case WM_OP_I64_POPCNT: r = popcnt64(a); break;
@@ -470,8 +496,11 @@ WM_OP uint32_t* op_i64(uint8_t op, uint8_t d, uint32_t* sp, int* trap)
         case WM_OP_I64_SHL: r = a << n; break;
         case WM_OP_I64_SHR_S: r = (uint64_t)((int64_t)a >> n); break;
         case WM_OP_I64_SHR_U: r = a >> n; break;
+        case WM_OP_I64_ROTR:
+            /* Rotating right by n is rotating left by 64 - n. */
+            n = (uint8_t)((64u - n) & 63u);
+            WM_FALLTHROUGH;
         case WM_OP_I64_ROTL: r = (a << n) | (n ? a >> (64u - n) : 0); break;
-        case WM_OP_I64_ROTR: r = (a >> n) | (n ? a << (64u - n) : 0); break;
         case WM_OP_I64_EXTEND8_S: r = (uint64_t)(int64_t)(int8_t)a; break;
         case WM_OP_I64_EXTEND16_S: r = (uint64_t)(int64_t)(int16_t)a; break;
         case WM_OP_I64_EXTEND32_S: r = (uint64_t)(int64_t)(int32_t)a; break;
