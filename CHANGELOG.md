@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A slice ends at a segment's start** (draft): the register loop stops
+  at the SEG of the first segment its fuel does not cover and leaves the
+  rest of the fuel, instead of going on in the loop in place to the exact
+  instruction and reading the records' map at the stop and again at the
+  resume. Black Pill (96 MHz): the fixed part of `wm_resume` 3,712 ->
+  555 cycles, a switch between tasks of the kernel ~4,830 -> ~1,750, a
+  program in slices of 10,000 +4.1%. `wm-snapshot` counts the fuel a
+  slice used (given minus left). Still to do: the loop in place stopping
+  at the same segment starts (`test/inplace.c`), and the kernel's
+  `task_fuel` check of a slice that spends all its fuel.
+
 - **Paging keeps only what is in RAM; the pager places frames**
   (decision 71): a paged memory's frames in RAM are in a table of their
   own, not arrays as long as the memory. `WmPager`'s `write`, `read`,

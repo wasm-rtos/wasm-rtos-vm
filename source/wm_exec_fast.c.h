@@ -713,6 +713,15 @@ call_enter:
     ENTER(code->records);
 
 suspend:
+    /*
+     * A slice ends at the start of the first segment its fuel does not
+     * cover, the rest of its fuel left: it goes on here, in this loop, with
+     * nothing to look up. Only when it ran nothing since it last took its
+     * fuel (rt->fuel) does the loop in place count the segment down to the
+     * exact instruction, so a slice smaller than a segment still moves on.
+     */
+    if (stop == WM_STOP_FUEL_SHORT && (fuel != rt->fuel || fuel == 0u))
+        stop = WM_STOP_FUEL;
     rt->saved.entry_depth = entry_depth;
     rt->saved.code = code;
     rt->saved.inst = inst;
