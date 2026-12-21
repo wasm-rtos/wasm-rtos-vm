@@ -22,7 +22,8 @@ check() # program function argument fuel
     loaded="$("${other[@]}" load "$1" "$2" build/snapshot.bin)"
     expected="$(sed -n 's/.*going on here: result \([0-9]*\), \([0-9]*\) instructions.*/\1 \2/p' <<<"$saved")"
     after="$(sed -n 's/.*went on: result \([0-9]*\), \([0-9]*\) instructions.*/\1 \2/p' <<<"$loaded")"
-    total="${after%% *} $(( ${after##* } + $4 ))"
+    before="$(sed -n 's/^stopped after \([0-9]*\) instructions.*/\1/p' <<<"$saved")"
+    total="${after%% *} $(( ${after##* } + before ))"
     if [ -n "$after" ] && [ "$total" = "$expected" ]; then
         echo "ok   $1 $2($3) stopped at $4: result and fuel ($expected) match"
     else

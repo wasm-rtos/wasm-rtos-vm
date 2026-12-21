@@ -75,11 +75,10 @@ static int finish(WmRuntime* rt, int r, uint32_t* result, unsigned long long* us
 {
     while (r == WM_STOP_FUEL)
     {
-        *used += 1000000u;
         wm_set_fuel(rt, 1000000u);
         r = wm_resume(rt, result);
+        *used += 1000000u - wm_get_fuel(rt);
     }
-    *used += 1000000u - wm_get_fuel(rt);
     return r;
 }
 
@@ -128,7 +127,7 @@ int main(int argc, char** argv)
             printf("the call ended before its fuel ran out: %s\n", r ? wm_reason_text(wm_last_reason()) : "finished");
             return 1;
         }
-        printf("stopped after %u instructions, %u calls deep\n", fuel, wm_call_depth(rt));
+        printf("stopped after %u instructions, %u calls deep\n", fuel - wm_get_fuel(rt), wm_call_depth(rt));
         {
             int written = wm_snapshot_write(rt, in, file_write, out);
             if (written)
@@ -139,7 +138,7 @@ int main(int argc, char** argv)
         }
         printf("saved %ld bytes\n", ftell(out));
         fclose(out);
-        used = fuel;
+        used = fuel - wm_get_fuel(rt);
         wm_set_fuel(rt, 0);
         r = finish(rt, r, &result, &used);
         printf("going on here: result %u, %llu instructions in all%s%s\n", result, used, r ? ", " : "", r ? wm_reason_text(wm_last_reason()) : "");
