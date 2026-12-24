@@ -1230,6 +1230,14 @@ programs written down, wiped and gone on from at 2.2 million stops, 2,668 of
 them asked for by a timer: the same results. With the rule broken on purpose
 857 of 1,000 programs differed.
 
+**Rejected: the tape made as it runs.** Nothing kept but marks to begin
+with again and where blocks end; a line of 16 words made by the same
+translator when the loop asks for it. The lines were the stored tape's bit
+for bit (172,773 of 13,000 programs). CoreMark, estimated: 524 M cycles with
+10.9 KB of RAM, 347 with 16 KB, against 123 for the whole tape in 15.4 KB. A
+line takes about 0.5 ms to make, and a stop may wait for it. On an Uno it
+adds 4.4 KB of flash and saves little: a guest of 876 bytes has a tape of 738.
+
 **Not solved.** An Uno: 36,978 bytes of flash, 35,244 without imports by
 ports, of the 32,256 there are. The loop in place with the sections a
 program does not need left out took 30,990 there, but then with no imports,
