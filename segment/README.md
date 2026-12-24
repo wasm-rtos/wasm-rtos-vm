@@ -31,11 +31,11 @@ another thread.
 
 - **An Uno**: 36,978 bytes of flash with imports, 32,256 there are. Until it
   fits, the loop in place cannot go.
-- **Boards**: the speeds are an emulator's estimate; boards were 1.09 to 1.20
-  times slower than it for other loops.
-- `memory.grow`, tables in bulk, zeroing a call's locals and installation are
-  not bounded in time; the length of a segment in time is not known either,
-  only in instructions.
+- **Time**: a segment is limited in instructions, not in time. On a Black Pill
+  a stop waits up to 11.5 us in CoreMark, 185 us in a segment full of software
+  `f64.sqrt` and `f64.div`. `memory.grow`, tables in bulk, zeroing a call's
+  locals and installation are not bounded at all.
+- **Boards**: measured on a Black Pill alone, with the tape in RAM.
 - `cv_save` across instances is written but not tested; a call of a host's
   function through a table has no place until it returns.
 - A function of over 256 KB is refused.

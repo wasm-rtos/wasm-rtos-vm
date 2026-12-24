@@ -33,7 +33,7 @@ the build before the experiment; ±0 is within noise.
 | [Shorter records for branches, constants and other accesses](#shorter-records-for-branches-constants-and-other-accesses) | kept | +2.5% | ±0 | |
 | [Records of their own for 64-bit instructions](#records-of-their-own-for-64-bit-instructions) | rejected by the profile | | | |
 | [A function in place by itself](#a-function-in-place-by-itself) | kept, as decision 21 | −0.7% bare | ±0 | CoreMark still short |
-| [A tape of segments](#a-tape-of-segments) | open, in `segment/` | | | 146.9 M cycles, estimated |
+| [A tape of segments](#a-tape-of-segments) | open, in `segment/` | | | CoreMark −8%, slices ×1.4 to ×6.8 |
 | **Stack and registers** | | | | |
 | [The top of the stack in a register](#the-top-of-the-stack-in-a-register) | kept | −0.5% | +7.6% | |
 | [`misc` taking the stack pointer's address](#misc-taking-the-stack-pointers-address) | fixed | +6.6% | ±0 | |
@@ -1205,6 +1205,23 @@ board is slower than the estimate by 9 to 20%:
 
 So the rule itself costs nothing measurable, naming the place 1 to 2%.
 
+On the Black Pill (computed goto, the tape in RAM), millions of cycles: whole
+141.0, slices of 1,000 147.6, slices of 37 293.9. Installation 55 ms.
+
+How long a stop asked for by an interrupt waits there:
+
+| Program | Average | Longest |
+|---|---:|---:|
+| CoreMark | 2.6 us | 11.5 us |
+| 64-bit divisions, a segment full | 10 us | 21 us |
+| `memory.fill` of 12,000 bytes | 12 us | 23 us |
+| `memory.copy` of 11,000 bytes, over itself | 12 us | 26 us |
+| `f64.sqrt` and `f64.div`, a segment full, in software | 80 us | 185 us |
+
+So a limit in instructions is not a limit in time: a segment has to be cut by
+what its instructions take. A stopped program is written down in 7 us and made
+again in up to 79 us.
+
 **Checked.** The spec suite: 27,724 of 27,724, also one instruction at a
 time, with the tape in a store that makes it wait and memory in pages.
 13,000 random programs against the loop in place: 299,356 segments' starts
@@ -1216,5 +1233,5 @@ them asked for by a timer: the same results. With the rule broken on purpose
 **Not solved.** An Uno: 36,978 bytes of flash, 35,244 without imports by
 ports, of the 32,256 there are. The loop in place with the sections a
 program does not need left out took 30,990 there, but then with no imports,
-so no pins. The boards themselves and the time of the longest segment are not
+so no pins. An ESP32, and a tape in flash or read by lines on a board, are not
 measured. Until an Uno has it, this would be a third loop, not one.
