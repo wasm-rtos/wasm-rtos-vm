@@ -33,6 +33,7 @@ the build before the experiment; ±0 is within noise.
 | [Shorter records for branches, constants and other accesses](#shorter-records-for-branches-constants-and-other-accesses) | kept | +2.5% | ±0 | |
 | [Records of their own for 64-bit instructions](#records-of-their-own-for-64-bit-instructions) | rejected by the profile | | | |
 | [A function in place by itself](#a-function-in-place-by-itself) | kept, as decision 21 | −0.7% bare | ±0 | CoreMark still short |
+| [A tape of segments](#a-tape-of-segments) | open, in `segment/` | | | 146.9 M cycles, estimated |
 | **Stack and registers** | | | | |
 | [The top of the stack in a register](#the-top-of-the-stack-in-a-register) | kept | −0.5% | +7.6% | |
 | [`misc` taking the stack pointer's address](#misc-taking-the-stack-pointers-address) | fixed | +6.6% | ±0 | |
@@ -1149,3 +1150,71 @@ second lookup beside `wm_instance_find_export`); and no table of
 post-returns, each found when a list returns (16 / 32 bytes less per
 object, but the call's stack 160 → 280 bytes on Cortex-M4, 142 → 217 on
 AVR, and a search of the exports on every such call).
+
+## A tape of segments
+
+**Open** (`segment/`, not used by the engine) · 2026-12-24
+
+**Wanted.** One loop on every board in place of two: the register loop is
+fast but translates while a program runs and leaves its state in records;
+the loop in place stops anywhere and is slow. For a real-time system the
+stop matters more than the speed.
+
+**Where the two loops stood.** CoreMark, one iteration, Black Pill (96 MHz),
+millions of cycles measured on the board:
+
+| Loop | Whole | Slices of 1,000 | Slices of 37 |
+|---|---:|---:|---:|
+| Register loop | 129.4 | 206.0 | 2,012 |
+| In place | 476.4 | 482.1 | 611.9 |
+
+A slice of 1,000 instructions took the register loop up to 21.5 ms when its
+records were not made yet (10 slices over 1 ms), 0.28 ms when they were. A
+stop and going on: 59 us against 4.2 us in place.
+
+**Tried before it.** The same board and program:
+
+| Tried | Whole | 1,000 | 37 | Result |
+|---|---:|---:|---:|---|
+| In place, 4 KB of what was decoded kept | 471.4 | 476.9 | 644.4 | rejected: 1% |
+| A tape made in pieces while running, 32 KB | 229 | | | rejected: 411 with 8 KB, stalls on a miss |
+| The whole tape at installation, values folded across segments | 127.1 | 133.7 | 276.0 | the base of this one |
+
+The last had the speed, but its state was not WebAssembly's: finding where a
+stop was translated the function again (7 us for 64 instructions, 432 us for
+4,096, on a computer), and some stops could not be told at all.
+
+**The change.** Between two segments every value is in its slot, a segment is
+at most 32 instructions, and its first word names the instruction it begins
+with. A stop for a timer is asked at each segment. Memory in bulk and calls
+of imports begin segments of their own. The translator run again as a map
+(321 lines) is gone.
+
+**Measured.** Cortex-M4 emulator, `-O2`, millions of estimated cycles; a
+board is slower than the estimate by 9 to 20%:
+
+| Tape | Whole | Slices of 37 |
+|---|---:|---:|
+| Values folded across segments, 32 at most | 144.8 | 280.7 |
+| Every value in its slot between them | 144.8 | 280.7 |
+| and the place in the segment's word | 148.0 | 284.0 |
+| and state from the tape, bulk in pieces | 146.9 | 284.2 |
+| the last with computed goto | 122.3 | 287.4 |
+| the last, read by lines from a store, 16 in RAM | 236.7 | 536.9 |
+| the last, `-Os`, one handler for all forms | 394.9 | 527.4 |
+
+So the rule itself costs nothing measurable, naming the place 1 to 2%.
+
+**Checked.** The spec suite: 27,724 of 27,724, also one instruction at a
+time, with the tape in a store that makes it wait and memory in pages.
+13,000 random programs against the loop in place: 299,356 segments' starts
+with the same place, callers, slots, memory, globals and fuel. The same
+programs written down, wiped and gone on from at 2.2 million stops, 2,668 of
+them asked for by a timer: the same results. With the rule broken on purpose
+857 of 1,000 programs differed.
+
+**Not solved.** An Uno: 36,978 bytes of flash, 35,244 without imports by
+ports, of the 32,256 there are. The loop in place with the sections a
+program does not need left out took 30,990 there, but then with no imports,
+so no pins. The boards themselves and the time of the longest segment are not
+measured. Until an Uno has it, this would be a third loop, not one.
