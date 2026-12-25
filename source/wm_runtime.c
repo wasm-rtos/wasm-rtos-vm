@@ -159,7 +159,9 @@ static int run(WmRuntime* rt, WmFiber* f)
             f->bank = f->bank > WM_NONE - rt->kept ? WM_NONE : f->bank + rt->kept;
             rt->kept = 0;
         }
-        r = wm_run(f);
+        do
+            r = f->in->module->loop->run(f);
+        while (r == WM_OTHER);
         if (r == WM_STOP_FUEL && !(first && rt->fuel_on))
             continue;
         if (r == WM_TRAP_OF(CALL_STACK_EXHAUSTED) && first)
@@ -342,7 +344,7 @@ static uint32_t functions(const WmRuntime* rt, const WmFiber* f, WmTraceFrame* o
         if (count < max)
         {
             out[count].module = w.in->module;
-            out[count].index = wm_func_at(w.in->module, w.pos);
+            out[count].index = w.in->module->loop->func_at(w.in->module, w.pos);
         }
         ++count;
     } while (wm_walk_out(&w));

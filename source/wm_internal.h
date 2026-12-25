@@ -10,7 +10,6 @@
 
 #include "../include/wm.h"
 #include "wm_config.h"
-#include "wm_tape.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -153,7 +152,7 @@ enum
 #define WM_FIRST_ACCESS ((uint32_t)WM_OP_I32_LOAD)
 #define WM_FIRST_NUMERIC ((uint32_t)WM_OP_I32_EQZ)
 
-/* ---- A module: types, its functions' tape (wm_module.c, wm_translate.c) -------------------------- */
+/* ---- A module: types, places in its functions (wm_module.c) ------------------------------------------------------ */
 
 /* Counts of parameters, results and their slots: 16 bits with WM_SMALL_PROGRAMS (programs below 64 KiB). */
 #if WM_SMALL_PROGRAMS
@@ -161,6 +160,16 @@ typedef uint16_t wm_count_t;
 #else
 typedef uint32_t wm_count_t;
 #endif
+
+/* A place in what a loop runs, as entries, return addresses and fibers have it: 16 bits with WM_SMALL_PROGRAMS. */
+#if WM_SMALL_PROGRAMS
+typedef uint16_t wm_place_t;
+#define WM_PLACE_MOST 0xFFFFul
+#else
+typedef uint32_t wm_place_t;
+#define WM_PLACE_MOST (1ul << 20) /* a return address: 20 bits */
+#endif
+
 #define WM_PROGRAM_MAX ((wm_count_t)~(wm_count_t)0)
 
 typedef struct WmType
@@ -310,20 +319,15 @@ struct WmModule
     uint32_t* func_types;
     uint32_t func_count;
     uint32_t func_imports;
-    WmTape tape;
-    uint8_t* code;       /* what runs (wm_code.h) */
-    uint32_t code_size;
-    uint8_t code_over;   /* the code lies over the module's own bytes, in code_room of them */
-    uint8_t code_gone;   /* the functions' own bytes are gone: source has them, if any */
-    uint32_t code_room;
+    /* The loop that runs its functions, what that made of them, and where each of its own begins there. */
+    const struct WmLoop* loop;
+    void* made;
+    uint32_t* entries;
+    /* The functions' own bytes are written over: source has them, if any; the hash of what they were. */
+    uint8_t code_gone;
     WmModuleRead* source;
     void* source_context;
-    uint32_t* entries;   /* each of its own functions' place there */
-    uint8_t* places;     /* where its segments are in the .wasm (WmCodeWalk) */
-    uint32_t places_size;
-    struct WmAgain { uint32_t at, func; }* again; /* functions made once more, after the others (wm_code_again) */
-    uint32_t again_count;
-    uint32_t hash;       /* of its bytes, when the code lies over them */
+    uint32_t hash;
 
     WmTableType* tables;
     uint32_t table_count;
@@ -552,6 +556,40 @@ int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length
 /* A memory's size in bytes. */
 #define WM_MEMORY_SIZE(mem) ((wm_size)(mem)->pages << (mem)->page_log2)
 
+/* ---- Coroutines ------------------------------------------------------------------------------------------------- */
+
+/*
+ * One coroutine: frames grow up from v, return addresses down from its end.
+ * A return address is place << 12 | slots between the frames, and then what
+ * its loop has beside it (WmLoop.beside). Into another
+ * instance there are two: the first leads to its WM_BACK, and after the
+ * second comes the caller's instance, in WM_REF_SLOTS words. A call that a
+ * host function makes has a fiber above its caller's; the caller's place and
+ * instance lie under it, after WM_HOSTED.
+ */
+typedef struct WmFiber
+{
+    struct WmInstance* in;
+    struct WmRuntime* rt;
+    uint32_t* v;
+    uint16_t cap, fp, rp;
+    wm_place_t pos;  /* next operation */
+    uint8_t at_seg;  /* set by whoever comes back into it from another instance; more by its loop: the tape's, that pos is a segment's cost, not paid */
+    uint16_t sp;     /* the loop in place: the slots in use, from v, and what it has beside pos */
+    uint32_t beside;
+    uint32_t bank; /* fuel not used */
+    int status;    /* WM_STOP_..., WM_RAN, WM_TRAPS + a reason, or a failure's code */
+    uint32_t more;   /* the tape's: fuel over what it counts in, and its code */
+    const uint8_t* code;
+    WM_SHARED(const void*) table; WM_SHARED(const void*) stops; /* the loop's operations, and what is put there to stop it */
+    WM_SHARED(uint8_t) requested; /* stop at the next segment: set by a timer, cleared outside of the loop */
+} WmFiber;
+/* WM_OTHER: it goes on in a module of another loop. */
+enum { WM_OTHER = 14, WM_RAN = 15, WM_TRAPS = 16, WM_HOSTED = 0xFFF };
+#define WM_ENDED(status) ((status) < 0 || (status) >= WM_RAN)
+#define WM_TRAP_OF(name) (WM_TRAPS + (int)WM_REASON_##name)
+#define WM_CROSSED (2u + WM_REF_SLOTS) /* return words of a call into another instance, or from the host: room above any frame */
+
 /* ---- Instances and runtimes, and running them (wm_instance.c, wm_runtime.c, wm_exec.c) --------------------------- */
 
 struct WmInstance
@@ -614,13 +652,17 @@ struct WmRuntime
     WmFiber trapped;
 };
 
-/* Runs f until it ends or stops: its status. */
-int wm_run(WmFiber* f);
-/* What the loop leaves to others (wm_exec.c, wm_num.c). */
+/* What the loops leave to others (wm_exec.c, wm_num.c). */
 int wm_access(WmFiber* f, uint32_t addr, uint32_t off, unsigned size, int write, uint32_t* v);
 int wm_cold(WmFiber* f, unsigned op, uint32_t* a, uint32_t imm);
 int wm_call_out(WmFiber* f, const WmFunc* fn, uint32_t base);
 void wm_cross_back(WmFiber* f);
+/* What an integer operation computes, in every loop: 32 or 64 bits (wm_num.c). */
+enum {
+    K_ADD, K_SUB, K_MUL, K_AND, K_OR, K_XOR, K_SHL, K_SHRS, K_SHRU, K_ROTL, K_ROTR, K_CLZ, K_CTZ, K_POPCNT, K_EXT8, K_EXT16,
+    K_EQ, K_NE, K_LTS, K_GES, K_LTU, K_GEU, K_GTS, K_LES, K_GTU, K_LEU, /* k ^ 1: the opposite */
+    K_Y, K_EXT32, K_DIVS, K_DIVU, K_REMS, K_REMU
+};
 uint64_t wm_alu64(unsigned k, uint64_t x, uint64_t y);
 /* The bits of the one NaN that operations give. */
 #define WM_NAN32 0x7FC00000u
@@ -641,25 +683,15 @@ int wm_stack_room(WmRuntime* rt, uint32_t slots);
 WmWalk wm_walk(const WmRuntime* rt, const WmFiber* from);
 int wm_walk_out(WmWalk* w);
 
-/* ---- The tape (wm_tape.h, wm_translate.c) ------------------------------------------------------------------------ */
+/* ---- Loops: what checks a module's functions, makes ready what runs and runs it ----------------------------------- */
 
-/* The way back to another instance is after the directory of the module's functions. */
+/* The place that is no function's, where a call into another instance comes back to: the way there. */
 #define WM_BACK(m) 1u
-/* Function index of the module, its own: its place on the tape. */
+/* Function index of the module, its own: where it begins in what its loop runs. */
 #define WM_ENTRY(m, index) ((m)->entries[(index) - (m)->func_imports])
-/* The function a place on the tape is in. */
-uint32_t wm_func_at(const WmModule* m, uint32_t at);
 /* The hash of its bytes, by which a snapshot knows it. */
 uint32_t wm_module_hash(const WmModule* m);
-/* Room for cap words, or no more than that: 0 when there is no memory. */
-int wm_tape_room(WmTape* t, WmStore* store, WmModule* m, uint32_t cap);
 
-/*
- * Where a segment of func begins, at place in its bytes: slot, of the frame, holds a
- * function reference. First WM_NONE for the slot: what was told of the
- * segment before is void, as a function may be made twice.
- */
-typedef void WmLook(void* context, const WmModule* m, uint32_t func, uint32_t place, uint32_t slot);
 /* What the sections before the code say that it needs. */
 typedef struct WmDeclared
 {
@@ -667,12 +699,6 @@ typedef struct WmDeclared
     const uint8_t* bits;
     uint8_t has_data_count;
     uint32_t data_count;
-    /* One function alone, its number among the own plus one, with a segment beginning at cut (wm_code_again); 0: all. */
-    uint32_t only;
-    uint32_t cut;
-    /* Who looks what is on the stack at each segment, NULL for nobody (a snapshot). */
-    WmLook* look;
-    void* context;
 } WmDeclared;
 typedef struct WmReader
 {
@@ -687,8 +713,50 @@ typedef struct WmReader
 uint8_t wm_read_u8(WmReader* r);
 uint32_t wm_read_leb(WmReader* r, uint8_t bits, uint8_t is_signed);
 uint8_t wm_read_value_type(WmReader* r);
+/* R at the body of func, its size first; where the code lies over the module's bytes, read from its source to READ, which the caller frees. */
 int wm_body_open(const WmModule* m, uint32_t func, WmReader* r, uint8_t** read);
-int wm_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said);
+
+/* A call in a function: where its caller goes on, the slots between the frames, the function called (WM_NONE: any of type, through a table). */
+typedef struct WmCalling
+{
+    uint32_t after;
+    uint32_t base;
+    uint32_t func;
+    uint32_t type;
+} WmCalling;
+/* Told of each call; not 0 ends it. */
+typedef int WmCallNote(void* context, const WmCalling* call);
+/* Told of a slot of the frame where a function reference begins. */
+typedef void WmRefNote(void* context, uint32_t slot);
+
+/*
+ * A loop: a host lists the part of the one its programs run in (wm_loop_tape,
+ * wm_loop_place), and a module keeps the one it was loaded with. Everything else, the stack, fuel, calls
+ * out of an instance, traps, memory, snapshots, is the same for all. A place
+ * (pos) is the loop's own: it begins at m->entries for a function that has
+ * not begun. What snapshots say instead is an offset in the function's bytes,
+ * which every loop knows: the instruction it goes on with.
+ */
+typedef struct WmLoop
+{
+    /* The code section from its first body on: every function checked, and m->entries and m->made filled. */
+    int (*prepare)(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said);
+    void (*release)(WmModule* m);
+    uint32_t (*bytes)(const WmModule* m);
+    /* Runs f until it ends, stops, or is in a module of another loop: its status. */
+    int (*run)(WmFiber* f);
+    /* The function pos is in. The slots of its frame, and how many of them, after the parameters, are the loop's own. */
+    uint32_t (*func_at)(const WmModule* m, uint32_t pos);
+    uint32_t (*frame)(const WmModule* m, uint32_t pos, uint32_t* own);
+    /* The calls of the function pos is in, until note says so: what it said, or a failure. */
+    int (*calls)(const WmModule* m, uint32_t pos, WmCallNote* note, void* context);
+    /* The function references in a frame that stands at offset place of func. */
+    int (*refs)(const WmModule* m, uint32_t func, uint32_t place, WmRefNote* note, void* context);
+    /* pos as an offset in its function's bytes: 0 when the program does not stand there as WebAssembly has it. */
+    int (*tell)(const WmModule* m, uint32_t pos, uint32_t* place);
+    /* And back: where func goes on from place; inner: it is the innermost, which another loop may have stopped anywhere. */
+    int (*find)(WmModule* m, uint32_t func, uint32_t place, int inner, uint32_t* pos);
+} WmLoop;
 
 /* The object of function index of inst (decision 33), made the first time it is a value; NULL short of memory. */
 WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
@@ -823,7 +891,9 @@ typedef struct WmPagePool
 
 struct WmEngine
 {
-    uint8_t load_over; /* prototype: the load at hand may write its bytes */
+    /* What modules are loaded for: the loop attached last. */
+    const WmLoop* loop;
+    uint8_t load_over; /* the load at hand may write its bytes */
     WmAllocatorState allocator;
     WmPartRegistry parts;
     WmImportRegistry imports;

@@ -8,7 +8,6 @@
  * after every read. Indices are still checked before they are used.
  */
 #include "wm_internal.h"
-#include "wm_code.h"
 
 #include <stdlib.h>
 
@@ -727,11 +726,11 @@ static void read_elems(Loader* l, WmReader* r)
 
 static void read_codes(Loader* l, WmReader* r)
 {
-    WmDeclared said = {l->declared, l->has_data_count, l->data_count, 0, 0, NULL, NULL};
+    WmDeclared said = {l->declared, l->has_data_count, l->data_count};
     if (read_u32(r) != l->defined_funcs)
         fail(r, WM_REASON_FUNCTION_AND_CODE_LENGTHS);
     if (!r->error)
-        wm_translate(l->m, l->store, r, &said);
+        l->m->loop->prepare(l->m, l->store, r, &said);
 }
 
 static void read_datas(Loader* l, WmReader* r)
@@ -855,6 +854,8 @@ static int load_module(WmModule** out, WmEngine* engine, WmStore* store, const u
     *out = NULL;
     if (size >= WM_PROGRAM_MAX)
         return WM_FAIL_IN(engine, PROGRAM_TOO_BIG);
+    if (!engine->loop)
+        return WM_FAIL_IN(engine, NO_LOOP);
     Loader l = {.store = store};
 #if WM_STORE_BYTES
     l.m = (WmModule*)(store ? wm_store_calloc(store, 1, sizeof(WmModule)) : wm_engine_calloc(engine, 1, sizeof(WmModule)));
@@ -869,9 +870,10 @@ static int load_module(WmModule** out, WmEngine* engine, WmStore* store, const u
     if (!l.m)
         return E_MEMORY_IN(engine);
     l.m->bytes = bytes;
-    l.m->code_over = l.m->code_gone = engine->load_over;
+    l.m->loop = engine->loop;
+    l.m->code_gone = engine->load_over;
     l.m->size = size;
-    if (l.m->code_over)
+    if (l.m->code_gone)
         l.m->hash = wm_module_hash(l.m);
     l.m->start = WM_NONE;
     result = load(&l);
@@ -966,12 +968,10 @@ static void free_module(WmModule* m)
     wm_free(m->types);
     wm_free(m->imports);
     wm_free(m->func_types);
-    if (!m->code_over) wm_free(m->code);
+    if (m->made)
+        m->loop->release(m);
+    wm_free(m->made);
     wm_free(m->entries);
-    wm_free(m->places);
-    wm_free(m->again);
-    wm_free(m->tape.words);
-    wm_free(m->tape.costs);
     wm_free(m->tables);
     wm_free(m->globals);
     wm_free(m->exports);
@@ -982,7 +982,7 @@ static void free_module(WmModule* m)
 
 uint32_t wm_module_code_bytes(const WmModule* m)
 {
-    return m ? m->tape.cap * (uint32_t)sizeof(uint32_t) + m->tape.cap / 2u : 0;
+    return m && m->made ? m->loop->bytes(m) : 0;
 }
 
 /* What an import or export of this kind and index is (decision 23). */
@@ -1171,6 +1171,41 @@ const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
     return NULL;
 }
 
+/* wm_module_stack_need at work: for every function what it needs and how deep it calls, as far as is known. */
+typedef struct Need
+{
+    const WmModule* m;
+    uint32_t* need;
+    uint32_t* depth;
+    const uint8_t* in_table;
+    uint8_t* open;
+    uint8_t any_in_table;
+    uint32_t caller;
+    int changed;
+} Need;
+
+/* A call puts the callee's frame where its arguments are: the caller needs that much more. */
+static int need_of_call(void* context, const WmCalling* call)
+{
+    Need* n = (Need*)context;
+    const WmModule* m = n->m;
+    uint32_t f = n->caller;
+    if (call->func == WM_NONE && n->any_in_table && !n->open[f])
+        n->open[f] = 1, n->changed = 1;
+    for (uint32_t g = 0; g < m->func_count; ++g)
+    {
+        if (call->func != WM_NONE ? g != call->func : !n->in_table[g] || WM_TYPE(m, m->func_types[g]) != &m->types[call->type])
+            continue;
+        if (call->base + n->need[g] > n->need[f])
+            n->need[f] = call->base + n->need[g], n->changed = 1;
+        if (g >= m->func_imports && n->depth[g] + 1u > n->depth[f])
+            n->depth[f] = n->depth[g] + 1u, n->changed = 1;
+        if (n->open[g] && !n->open[f])
+            n->open[f] = 1, n->changed = 1;
+    }
+    return 0;
+}
+
 /*
  * How deep the calls from export name can go: the stack's bytes and the
  * frames a runtime needs for them (wm_runtime_new), over every path of
@@ -1184,7 +1219,8 @@ const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
 int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, uint32_t* stack_bytes,
                          uint32_t* frames)
 {
-    uint32_t root = WM_NONE;
+    uint32_t root = WM_NONE, own;
+    Need n = {.m = m};
     uint32_t* need;
     uint32_t* depth;
     uint8_t* in_table;
@@ -1247,8 +1283,9 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
     }
 
     for (uint32_t f = m->func_imports; f < m->func_count; ++f)
-        need[f] = wm_frame_slots(m, WM_ENTRY(m, f));
+        need[f] = m->loop->frame(m, WM_ENTRY(m, f), &own);
 
+    n.need = need, n.depth = depth, n.in_table = in_table, n.open = open, n.any_in_table = any_in_table;
     /*
      * Raised along the calls until nothing changes: a call puts the callee's
      * frame where its arguments are, the height there less them. Every call
@@ -1257,40 +1294,12 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
      */
     for (uint32_t round = 0; !result && round < 2u * m->func_count + 1u; ++round)
     {
-        int changed = 0;
+        n.changed = 0;
         if (round == m->func_count)
             before = depth[root];
-        for (uint32_t f = m->func_imports; f < m->func_count; ++f)
-        {
-            for (WmCodeWalk w = wm_code_walk(m, WM_ENTRY(m, f)); wm_code_next(&w);)
-            {
-                const uint8_t* p = m->code + w.at;
-                uint32_t base, called, type = 0;
-                switch (*p)
-                {
-                    case OP_CALL8: base = p[1], called = m->func_imports + p[2]; break;
-                    case OP_CALL: base = p[1], called = m->func_imports + rd16(p + 2); break;
-                    case OP_CALL_FAR: base = rd16(p + 1), called = m->func_imports + rd16(p + 3); break;
-                    case OP_PORT: base = rd16(p + 1), called = rd16(p + 3); break;
-                    case OP_CALLI: base = rd32(p + 4) & 0xFFFu, called = WM_NONE, type = rd16(p + 2); break;
-                    default: continue;
-                }
-                if (called == WM_NONE && any_in_table && !open[f])
-                    open[f] = 1, changed = 1;
-                for (uint32_t g = 0; g < m->func_count; ++g)
-                {
-                    if (called != WM_NONE ? g != called : !in_table[g] || WM_TYPE(m, m->func_types[g]) != &m->types[type])
-                        continue;
-                    if (base + need[g] > need[f])
-                        need[f] = base + need[g], changed = 1;
-                    if (g >= m->func_imports && depth[g] + 1u > depth[f])
-                        depth[f] = depth[g] + 1u, changed = 1;
-                    if (open[g] && !open[f])
-                        open[f] = 1, changed = 1;
-                }
-            }
-        }
-        if (!changed)
+        for (n.caller = m->func_imports; !result && n.caller < m->func_count; ++n.caller)
+            result = m->loop->calls(m, WM_ENTRY(m, n.caller), need_of_call, &n);
+        if (!n.changed)
         {
             converged = 1;
             break;
@@ -1305,4 +1314,76 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
     }
     wm_free(need);
     return result;
+}
+
+/*
+ * R at FUNC's body, its size first: in the module's own bytes; where the code lies over them, read from its source to READ, which the
+ * caller frees.
+ */
+int wm_body_open(const WmModule* m, uint32_t func, WmReader* r, uint8_t** read)
+{
+    WmEngine* engine = wm_engine_of_module(m);
+    uint32_t left = func - m->func_imports, at, end;
+    *read = NULL;
+    memset(r, 0, sizeof(*r));
+    r->p = m->bytes + 8;
+    r->end = m->bytes + m->size;
+#if WM_STORE_BYTES
+    r->engine = m->engine;
+#endif
+    for (;;)
+    {
+        uint8_t id = wm_read_u8(r);
+        uint32_t size = wm_read_leb(r, 32u, 0);
+        if (r->error)
+            return r->error;
+        if (id == 10u)
+        {
+            r->end = r->p + size;
+            (void)wm_read_leb(r, 32u, 0);
+            break;
+        }
+        r->p += size;
+    }
+    if (!m->code_gone)
+    {
+        for (; left; --left)
+        {
+            uint32_t size = wm_read_leb(r, 32u, 0);
+            r->p += size;
+        }
+        return r->error;
+    }
+    if (!m->source)
+        return wm_fail_with_in(engine, WM_REASON_SNAPSHOT_NEEDS_SOURCE);
+    at = (uint32_t)(r->p - m->bytes);
+    end = (uint32_t)(r->end - m->bytes);
+    for (;; --left)
+    {
+        uint8_t head[5] = {0};
+        uint32_t size = 0, n = 0;
+        int result = at < end ? m->source(m->source_context, at, head, end - at < 5u ? end - at : 5u) : wm_fail_with_in(engine, WM_REASON_SNAPSHOT_MISMATCH);
+        if (result)
+            return result;
+        do
+            size |= (uint32_t)(head[n] & 127u) << 7u * n;
+        while (head[n++] & 128u && n < 5u);
+        if (size > end - at || n > end - at - size)
+            return wm_fail_with_in(engine, WM_REASON_SNAPSHOT_MISMATCH);
+        if (!left)
+        {
+            if (!(*read = (uint8_t*)wm_engine_malloc(engine, n + size)))
+                return E_MEMORY_IN(engine);
+            if ((result = m->source(m->source_context, at, *read, n + size)))
+            {
+                wm_free(*read);
+                *read = NULL;
+                return result;
+            }
+            r->p = *read;
+            r->end = *read + n + size;
+            return 0;
+        }
+        at += n + size;
+    }
 }

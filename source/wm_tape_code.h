@@ -46,6 +46,8 @@ uint32_t wm_frame_slots(const WmModule* m, uint32_t entry);
 int wm_frame_wide(const WmModule* m, uint32_t entry);
 /* FUNC made again with a segment that begins at PLACE, where a program of another loop stands: for that one frame, the others keep theirs. */
 int wm_code_again(WmModule* m, uint32_t func, uint32_t place);
+/* The function a place in the code is in. */
+uint32_t wm_func_at(const WmModule* m, uint32_t at);
 typedef struct WmSink { WmEngine* engine; uint8_t *to, *held; uint32_t n, put, cap, held_cap; uint8_t over; uint8_t* map; uint32_t map_n, map_cap; } WmSink;
 int wm_sink_begin(WmSink* k);
 int wm_sink_put(WmSink* k, const uint8_t* read);

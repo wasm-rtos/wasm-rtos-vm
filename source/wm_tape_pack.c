@@ -1,6 +1,6 @@
-/* A module's words (wm_tape.h) as the bytes it runs (wm_code.h). */
+/* A module's words (wm_tape.h) as the bytes it runs (wm_tape_code.h). */
 #include "wm_internal.h"
-#include "wm_code.h"
+#include "wm_tape_code.h"
 typedef struct { uint8_t* out; uint32_t n; } Out;
 static void b1(Out* o, uint32_t v) { if (o->out) o->out[o->n] = (uint8_t)v; ++o->n; }
 static void b2(Out* o, uint32_t v) { b1(o, v), b1(o, v >> 8); }

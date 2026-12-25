@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include "test.h"
+#include "loop.h"
 
 /* A reason no step below gives, set in the default engine to see that nothing touches it. */
 #define UNTOUCHED WM_REASON_PART_STAYS
@@ -160,6 +161,7 @@ static int side_make(Side* side, const uint8_t* bytes, uint32_t size)
 {
     static const uint8_t i32[1] = {WM_I32};
     memset(side, 0, sizeof(*side));
+    test_give_loop(&side->engine);
     return (side->store = wm_store_new_in(&side->engine, NULL)) &&
            (side->hook = wm_host_function_new_in(&side->engine, NULL, 0, i32, 1, hook, side)) &&
            (side->rt = wm_runtime_new(side->store, 4096, 64)) &&

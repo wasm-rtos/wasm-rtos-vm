@@ -606,6 +606,22 @@ void wm_object_wasm_free(WmWasmObject* object);
 extern const WmPart wm_paging;
 
 /*
+ * The loop programs run in: a host lists one, or no module loads
+ * (WM_REASON_NO_LOOP). The programs, their fuel, snapshots and results are the
+ * same in every loop, and a program stopped in one goes on in another.
+ *
+ *   wm_loop_tape   functions are translated as the module loads, into code
+ *                  for a register machine: the fastest, more flash, and RAM
+ *                  for the code (or over the module's bytes, wm_module_load_over).
+ *   wm_loop_place  the module's bytes run as they are, from flash or where they
+ *                  lie: the smallest.
+ *
+ * With both listed a module runs in the one attached last before it loaded.
+ */
+extern const WmPart wm_loop_tape;
+extern const WmPart wm_loop_place;
+
+/*
  * Texts of reasons (wm_reason_text), a part: a brick's table of texts from
  * reason first on, count of them. The engine's is wm_error_texts; a build
  * that lists none has no text of any reason.

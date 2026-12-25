@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "test.h"
+#include "loop.h"
 
 /* The host's heap, counted: what the engine holds now. */
 static size_t g_live;
@@ -85,6 +86,8 @@ static int deny_reservation(void* context, int32_t frames)
 static void paging_owners(void)
 {
     WmEngine paged = {0}, plain = {0};
+    test_give_loop(&paged);
+    test_give_loop(&plain);
     const WmContextAllocator allocator = {frame_heap, NULL};
     unsigned reservations = 0;
     const WmPager pager = {.part = &wm_pager, .context = &reservations, .reserve = deny_reservation};
@@ -160,6 +163,8 @@ static void pager_drop(void* context, WmMemory* memory, uint32_t index)
 static void pager_owners(void)
 {
     WmEngine first = {0}, second = {0};
+    test_give_loop(&first);
+    test_give_loop(&second);
     TestPager first_storage = {0}, second_storage = {0};
     uint8_t first_frames[2u * WM_FRAME], second_frames[2u * WM_FRAME];
     const WmFramePool first_pool = {&wm_frame_pool, first_frames, 2};
@@ -222,6 +227,7 @@ static void pager_owners(void)
 static void address_space_owners(void)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     WmStore* store = wm_store_new_in(&other, NULL);
     WmMemory* first = wm_memory_new(NULL, 1, 1, 16);
     WmMemory* second = store ? wm_memory_new(store, 1, 1, 16) : NULL;
@@ -269,6 +275,7 @@ static void shared_owners(const uint8_t* bytes, uint32_t size)
     static const WmHostImport hi[] = {{"hi", "i()", shared_hi}};
     static const WmHostImports table = {&wm_host_imports, "env", hi, 1, NULL};
     WmEngine other = {0};
+    test_give_loop(&other);
     WmModule* shared = NULL;
     WmModule* bad = NULL;
     WmInstance *a = NULL, *b = NULL, *foreign = NULL;
@@ -339,6 +346,7 @@ done:
 static void uncharged_owner(void)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     unsigned calls = 0;
     const WmContextAllocator port = {other_resize, &calls};
     size_t live = g_live;
@@ -362,6 +370,7 @@ static int allow_owned_growth(void* host, WmStore* store, uint8_t kind, size_t b
 static void growth_owners(void)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     size_t limit = 7;
     const WmStoreLimit part = {&wm_store_limit, allow_owned_growth};
     WmStore* store = wm_store_new_in(&other, &limit);
@@ -381,6 +390,7 @@ static void growth_owners(void)
 static void runtime_owners(WmModule* program)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     unsigned calls = 0;
     const WmContextAllocator port = {other_resize, &calls};
     check(!wm_allocator_bind(&other, NULL, &port), "the second runtime's engine selects its allocator");
@@ -713,6 +723,7 @@ int main(void)
     /* A generic resize/free still consults the original store after it has been released. */
     {
         WmEngine other_engine = {0};
+        test_give_loop(&other_engine);
         unsigned other_calls = 0;
         const WmContextAllocator port = {other_resize, &other_calls};
         check(wm_allocator_bind(&other_engine, NULL, &port) == 0, "an engine accepts an allocator with context");

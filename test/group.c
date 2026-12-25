@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "test.h"
+#include "loop.h"
 
 #define N 300u
 /* What run(N) gives: the sum of 2i for i below N, nine, and the last i tick stored. */
@@ -118,6 +119,7 @@ static uint8_t* load(const char* path, uint32_t* size)
 static void execution_owners(const uint8_t* lib_bytes, uint32_t lib_size, const uint8_t* prog_bytes, uint32_t prog_size)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     WmStore* first_store = wm_store_new(NULL);
     WmStore* second_store = wm_store_new_in(&other, NULL);
     WmModule *first_lib = NULL, *first_prog = NULL, *second_lib = NULL, *second_prog = NULL;

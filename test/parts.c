@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "test.h"
+#include "loop.h"
 
 static char g_log[64];
 
@@ -218,6 +219,7 @@ int main(void)
         static const WmHostImports other_env = {&wm_host_imports, "env", other_functions, WM_COUNT(other_functions), NULL};
         static const WmPart* const other_parts[] = {&other_env.part, &extra.part};
         WmEngine other = {0};
+        test_give_loop(&other);
         WmStore* store = wm_store_new_in(&other, NULL);
         WmModule* other_module = NULL;
         WmFunc *original = NULL, *replacement = NULL, *found = NULL, *from_find = NULL;

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "test.h"
+#include "loop.h"
 
 static WmGlobal* g_base;
 
@@ -219,6 +220,7 @@ int main(void)
 #if WM_STORE_BYTES
     {
         WmEngine foreign = {0};
+        test_give_loop(&foreign);
         WmStore* store = wm_store_new_in(&foreign, NULL);
         WmModule* module = NULL;
         WmInstance* instance = NULL;

@@ -1,6 +1,6 @@
-/* The code read back (wm_code.h): how long an operation is, which function a place is in, and where in the .wasm a segment begins. */
+/* The code read back (wm_tape_code.h): how long an operation is, which function a place is in, and where in the .wasm a segment begins. */
 #include "wm_internal.h"
-#include "wm_code.h"
+#include "wm_tape_code.h"
 
 static uint32_t length(const uint8_t* p)
 {
@@ -47,11 +47,11 @@ static int ends(uint8_t op)
 static uint32_t piece_at(const WmModule* m, uint32_t i)
 {
     uint32_t own = m->func_count - m->func_imports;
-    return i < own ? m->entries[i] : i - own < m->again_count ? m->again[i - own].at : m->code_size;
+    return i < own ? m->entries[i] : i - own < WM_TAPE_OF(m)->again_count ? WM_TAPE_OF(m)->again[i - own].at : WM_TAPE_OF(m)->code_size;
 }
 static uint32_t piece_of(const WmModule* m, uint32_t at)
 {
-    uint32_t low = 0, high = m->func_count - m->func_imports + m->again_count;
+    uint32_t low = 0, high = m->func_count - m->func_imports + WM_TAPE_OF(m)->again_count;
     while (high - low > 1u)
     {
         uint32_t k = low + (high - low) / 2u;
@@ -65,7 +65,7 @@ static uint32_t piece_of(const WmModule* m, uint32_t at)
 static uint32_t piece_func(const WmModule* m, uint32_t i)
 {
     uint32_t own = m->func_count - m->func_imports;
-    return i < own ? m->func_imports + i : m->again[i - own].func;
+    return i < own ? m->func_imports + i : WM_TAPE_OF(m)->again[i - own].func;
 }
 uint32_t wm_func_at(const WmModule* m, uint32_t at) { return piece_func(m, piece_of(m, at)); }
 
@@ -77,7 +77,7 @@ static WmCodeWalk begin(const WmModule* m, uint32_t i, const uint8_t* place)
 WmCodeWalk wm_code_walk(const WmModule* m, uint32_t at)
 {
     uint32_t i = 0, end = piece_of(m, at);
-    const uint8_t* place = m->places;
+    const uint8_t* place = WM_TAPE_OF(m)->places;
     /* Every segment before it has its number of bytes in the map. */
     for (; i < end; ++i)
     {
@@ -89,7 +89,7 @@ WmCodeWalk wm_code_walk(const WmModule* m, uint32_t at)
 }
 int wm_code_next(WmCodeWalk* w)
 {
-    const uint8_t* code = w->m->code;
+    const uint8_t* code = WM_TAPE_OF(w->m)->code;
     if (w->next >= w->end)
         return 0;
     w->before = w->at;
@@ -109,7 +109,7 @@ int wm_place_of(const WmModule* m, uint32_t at, uint32_t* place)
 {
     WmCodeWalk w = wm_code_walk(m, at);
     while (wm_code_next(&w))
-        if (w.seg == at && m->code[at])
+        if (w.seg == at && WM_TAPE_OF(m)->code[at])
         {
             *place = w.place;
             return 1;
@@ -119,13 +119,13 @@ int wm_place_of(const WmModule* m, uint32_t at, uint32_t* place)
 uint32_t wm_seg_of(const WmModule* m, uint32_t func, uint32_t place)
 {
     /* One made again for that place is the last. */
-    uint32_t own = m->func_count - m->func_imports, i = own + m->again_count;
+    uint32_t own = m->func_count - m->func_imports, i = own + WM_TAPE_OF(m)->again_count;
     while (i--)
         if (piece_func(m, i) == func)
         {
             WmCodeWalk w = wm_code_walk(m, piece_at(m, i));
             while (wm_code_next(&w))
-                if (w.seg && w.place == place && m->code[w.seg])
+                if (w.seg && w.place == place && WM_TAPE_OF(m)->code[w.seg])
                     return w.seg;
         }
     return 0;
@@ -133,7 +133,7 @@ uint32_t wm_seg_of(const WmModule* m, uint32_t func, uint32_t place)
 uint32_t wm_entry_at(const WmModule* m, uint32_t at) { return piece_at(m, piece_of(m, at)); }
 uint32_t wm_frame_slots(const WmModule* m, uint32_t entry)
 {
-    const uint8_t* e = m->code + entry;
+    const uint8_t* e = WM_TAPE_OF(m)->code + entry;
     return *e == OP_ENTER ? e[3] : rd16(e + 4) & ~(uint32_t)WM_WIDE;
 }
-int wm_frame_wide(const WmModule* m, uint32_t entry) { const uint8_t* e = m->code + entry; return *e == OP_ENTER_FAR && rd16(e + 4) & WM_WIDE; }
+int wm_frame_wide(const WmModule* m, uint32_t entry) { const uint8_t* e = WM_TAPE_OF(m)->code + entry; return *e == OP_ENTER_FAR && rd16(e + 4) & WM_WIDE; }

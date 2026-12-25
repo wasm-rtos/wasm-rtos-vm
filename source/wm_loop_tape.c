@@ -1,6 +1,5 @@
-/* The loop: runs a fiber along its module's tape (wm_tape.h) until it ends, traps or stops. */
-#include "wm_internal.h"
-#include "wm_code.h"
+/* The loop of the tape: runs a fiber along its module's code (wm_tape_code.h) until it ends, traps or stops; and the loop as a part. */
+#include "wm_tape_code.h"
 
 /* What an operation computes, once, for every form of it. */
 static inline uint32_t rotl32(uint32_t x, uint32_t n) { return n &= 31, x << n | x >> (-n & 31); }
@@ -74,7 +73,9 @@ static inline uint32_t bits32(float v) { union { float v; uint32_t x; } u = {v};
 #define GET2(P) ((uint64_t)(P)[1] << 32 | (P)[0])
 #define PUT2(P, V) do { uint64_t v_ = (V); uint32_t* p_ = (P); p_[0] = (uint32_t)v_, p_[1] = (uint32_t)(v_ >> 32); } while (0)
 
-WM_HOT int wm_run(WmFiber* f)
+static const WmLoop tape;
+
+WM_HOT static int run(WmFiber* f)
 {
     const uint8_t* ip;
     uint32_t x, y, *fp;
@@ -170,7 +171,9 @@ WM_HOT int wm_run(WmFiber* f)
     if (WM_SEEN(f->requested)) WM_SAY(f->table, stops);
 #endif
 again: /* what the loop holds, of the fiber and the instance it is in */
-    f->code = f->in->module->code;
+    if (f->in->module->loop != &tape)
+        return f->status = WM_OTHER;
+    f->code = WM_TAPE_OF(f->in->module)->code;
     WM_MEMORY_CHANGES(f->in->memory);
     fp = f->v + f->fp;
     HOLD_MEMORY();
@@ -450,3 +453,115 @@ stop:
     SAVE();
     return f->status = r;
 }
+
+/* ---- The loop as the rest of the engine knows it ---- */
+
+static int prepare(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said)
+{
+    static const WmMaking all = {0, 0, NULL, NULL};
+    WmTapeCode* made = (WmTapeCode*)wm_engine_calloc(wm_engine_of_module(m), 1, sizeof(*made));
+    if (!(m->made = made))
+        return r->error = E_MEMORY_IN(wm_engine_of_module(m));
+    made->code_over = m->code_gone;
+    return wm_tape_translate(m, store, r, said, &all);
+}
+
+static void release(WmModule* m)
+{
+    WmTapeCode* made = WM_TAPE_OF(m);
+    if (!made->code_over)
+        wm_free(made->code);
+    wm_free(made->places);
+    wm_free(made->again);
+}
+
+static uint32_t bytes(const WmModule* m)
+{
+    const WmTapeCode* made = WM_TAPE_OF(m);
+    return (made->code_over ? 0 : made->code_size) + made->places_size;
+}
+
+static uint32_t frame(const WmModule* m, uint32_t pos, uint32_t* own)
+{
+    uint32_t entry = wm_entry_at(m, pos);
+    *own = wm_frame_wide(m, entry) ? WM_NEAR : 0;
+    return wm_frame_slots(m, entry);
+}
+
+static int calls(const WmModule* m, uint32_t pos, WmCallNote* note, void* context)
+{
+    WmCodeWalk w = wm_code_walk(m, pos);
+    while (wm_code_next(&w))
+    {
+        const uint8_t* p = WM_TAPE_OF(m)->code + w.at;
+        WmCalling call = {w.seg, 0, WM_NONE, 0};
+        int said;
+        switch (*p)
+        {
+            case OP_CALL8: call.base = p[1], call.func = m->func_imports + p[2]; break;
+            case OP_CALL: call.base = p[1], call.func = m->func_imports + rd16(p + 2); break;
+            case OP_CALL_FAR: call.base = rd16(p + 1), call.func = m->func_imports + rd16(p + 3); break;
+            case OP_PORT: call.base = rd16(p + 1), call.func = rd16(p + 3); break;
+            case OP_CALLI: call.base = rd32(p + 4) & 0xFFFu, call.type = rd16(p + 2); break;
+            default: continue;
+        }
+        if ((said = note(context, &call)))
+            return said;
+    }
+    return 0;
+}
+
+/* What the translator says of every segment, told on for the one asked about. */
+typedef struct Seen
+{
+    uint32_t func;
+    uint32_t place;
+    WmRefNote* note;
+    void* context;
+} Seen;
+
+static void saw(void* context, const WmModule* m, uint32_t func, uint32_t place, uint32_t slot)
+{
+    const Seen* s = (const Seen*)context;
+    (void)m;
+    if (func == s->func && place == s->place)
+        s->note(s->context, slot);
+}
+
+/* The function is translated again, looking; nothing is made. */
+static int refs(const WmModule* m, uint32_t func, uint32_t place, WmRefNote* note, void* context)
+{
+    WmModule again = *m;
+    Seen seen = {func, place, note, context};
+    WmDeclared said = {NULL, 1, m->data_count};
+    WmMaking making = {func - m->func_imports + 1u, place, saw, &seen};
+    WmReader r;
+    uint8_t* read;
+    int result = wm_body_open(m, func, &r, &read);
+    if (result)
+        return result;
+    result = wm_tape_translate(&again, NULL, &r, &said, &making);
+    wm_free(read);
+    return result;
+}
+
+static int find(WmModule* m, uint32_t func, uint32_t place, int inner, uint32_t* pos)
+{
+    int result = 0;
+    *pos = place ? wm_seg_of(m, func, place) : 0;
+    /* The innermost may stand where another loop stopped it and the code has no segment: then it is made with one. */
+    if (!*pos && inner && place && !(result = wm_code_again(m, func, place)))
+        *pos = wm_seg_of(m, func, place);
+    return *pos || result ? result : WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
+}
+
+static const WmLoop tape = {prepare, release, bytes, run, wm_func_at, frame, calls, refs, wm_place_of, find};
+
+static int attach(WmEngine* engine, const WmPart* part)
+{
+    (void)part;
+    engine->loop = &tape;
+    return 0;
+}
+static const WmPartKind kind = {.name = "loop of the tape", .attach = attach};
+const WmPart wm_loop_tape = &kind;
