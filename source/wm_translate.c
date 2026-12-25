@@ -1,1530 +1,1135 @@
 /*
- * Predecoding: each function written once more as cells, records of the
- * register loop (decision 16), each for one or several instructions. A
- * record's first cell is its handler (an offset from the first handler) and
- * a 16-bit operand; what does not fit follows in cells of its own. Branches hold
- * their target as a distance in cells and the slots to keep and drop. Rare
- * instructions keep their bytes and run through the same helpers as in
- * place. A module whose operands do not fit is not predecoded.
+ * Functions checked and put on the tape (wm_tape.h), all of a module's in one pass.
  *
- * Fuel is charged by segments, and the loop stops only at a segment's
- * start, whose place the map after the records converts to the module's
- * (decision 28): fuel and snapshots stay those of the module's instructions.
+ * The operand stack holds where each value is: in its own slot, in a local
+ * read later, or a constant. What reads it takes it from there, so local.get
+ * and constants make no operations; what sets a local takes the result of the
+ * operation just made straight into it. All that is pending is put in its
+ * slots where control meets, and where a segment ends.
  */
 #include "wm_internal.h"
+#include "wm_code.h"
 
-#include <stdlib.h>
+#include <setjmp.h>
 
-#if WM_PREDECODE
+typedef wm_place_t U;
+enum { I32 = WM_I32, I64 = WM_I64, F32 = WM_F32, F64 = WM_F64, FUNCREF = WM_FUNCREF, EXTERNREF = WM_EXTERNREF, ANY = 0 };
+enum { AT_HOME, AT_LOCAL, AT_CONST };
+typedef struct { uint8_t type, where; uint16_t home; uint32_t v; } Val;
+typedef struct {
+    uint8_t op, dead;      /* block, loop, if, else, or 0: the function; what follows is never run */
+    uint16_t height;       /* values below it */
+    int32_t type;          /* a value type (< 0), or a type's index */
+    U link;                /* a loop's SEG; else the last JMP that waits for its end */
+    U other;               /* if: the JMP to else */
+} Ctl;
+typedef struct {
+    WmReader r;
+    WmModule* m;
+    WmStore* store;        /* charged with the tape */
+    WmTape* t;
+    const WmDeclared* said;
+    Ctl* c;                /* the innermost; c + depth - 1: the function */
+    Val* s; U n;           /* operands up, controls down in one area of ROOM bytes */
+    U room;
+    U acc;                 /* instructions since the last operation */
+    U seg, segcost, segat; /* the open segment's SEG, its cost so far and its place */
+    U last, lastdst;       /* the last operation, its result in lastdst: may be changed; 0: none */
+    U depth, nlocal_slots, nparam_slots, max;
+    const WmType* type;    /* the function's; its bytes, and its groups of locals */
+    const uint8_t *body, *locals;
+    U from;                /* where it is on the tape */
+    uint8_t wide, near;    /* a frame of over 250 slots, and which of its near ones is next */
+    U now;                 /* the instruction at hand, from the body */
+    U looked;              /* the last segment told of */
+    U func;                /* its number in the module */
+    WmSink sink;           /* where the code goes */
+    jmp_buf fail;
+} Tr;
 
-static void skip_block_type(const uint8_t** p)
+/* Out of the whole module; or out of a function, to make it again as wide, or with more room. */
+enum { FAILED = 1, WIDER, DEEPER };
+static WM_COLD void fail(Tr* T, uint32_t reason)
 {
-    if (WM_RD8(*p) >= 0x40u && WM_RD8(*p) < 0x80u)
-        ++*p;
-    else
-        wm_leb_s64(p);
+    if (!T->r.error) T->r.error = wm_fail_with_in(wm_engine_of_module(T->m), reason);
+    longjmp(T->fail, FAILED);
 }
-
-/* The i32 memory accesses of wm_defs.def: their offset fits a record's operand. */
-static int fast_access(uint8_t op)
-{
-    switch (op)
-    {
-#define WM_RECORD_ACCESS(NAME, name, OP, TYPE, KIND)                                                                  \
-    case OP: return 1;
-#include "wm_defs.def"
-        default: return 0;
-    }
-}
-
-/* Whether a constant fits a record's signed 16-bit operand. */
-static int fits16(int64_t value)
-{
-    return value >= -32768 && value <= 32767;
-}
-
-/* Slots of local index: 1 unless the function has locals that take more. */
-static uint32_t local_width(const WmCode* code, uint32_t index)
-{
-    return code->local_offsets ? code->local_offsets[index + 1u] - code->local_offsets[index] : 1u;
-}
-
-/*
- * One instruction at p: where the next one starts, the cells its record
- * takes and the side table entries it owns. The cells follow from the
- * bytes alone, so positions convert both ways.
- */
-static const uint8_t* step(const WmCode* code, const uint8_t* p, uint32_t* cells, uint32_t* sides)
-{
-    uint8_t op = WM_RD8(p++);
-    *sides = 0;
-    *cells = 1;
-    if (op >= WM_OP_I32_EQZ && op <= WM_OP_I64_EXTEND32_S)
-        return p;
-    switch (op)
-    {
-        case WM_OP_BLOCK:
-        case WM_OP_LOOP: skip_block_type(&p); break;
-        case WM_OP_IF:
-            skip_block_type(&p);
-            *sides = 1;
-            break;
-        case WM_OP_ELSE: *sides = 1; break;
-        case WM_OP_BR:
-        case WM_OP_BR_IF:
-            wm_leb_u32(&p);
-            *cells = 2, *sides = 1;
-            break;
-        case WM_OP_BR_TABLE:
-        {
-            uint32_t count = wm_leb_u32(&p);
-            for (uint32_t i = 0; i <= count; ++i)
-                wm_leb_u32(&p);
-            *cells = 1u + 2u * (count + 1u), *sides = count + 1u;
-            break;
-        }
-        case WM_OP_CALL:
-        case WM_OP_GLOBAL_GET:
-        case WM_OP_GLOBAL_SET:
-        case WM_OP_TABLE_GET:
-        case WM_OP_TABLE_SET:
-        case WM_OP_REF_FUNC: wm_leb_u32(&p); break;
-        case WM_OP_CALL_INDIRECT:
-            wm_leb_u32(&p);
-            wm_leb_u32(&p);
-            *cells = 2;
-            break;
-        case WM_OP_DROP:
-        case WM_OP_SELECT: *sides = 1; break;
-        case WM_OP_SELECT_T:
-        {
-            uint32_t count = wm_leb_u32(&p);
-            p += count;
-            break;
-        }
-        case WM_OP_LOCAL_GET:
-        case WM_OP_LOCAL_SET:
-        case WM_OP_LOCAL_TEE:
-            *cells = local_width(code, wm_leb_u32(&p)) == 1u ? 1u : 2u;
-            break;
-        case WM_OP_MEMORY_SIZE:
-        case WM_OP_MEMORY_GROW:
-        case WM_OP_REF_NULL: ++p; break;
-        case WM_OP_I32_CONST:
-            *cells = fits16((int64_t)wm_leb_s64(&p)) ? 1u : 2u;
-            break;
-        case WM_OP_I64_CONST:
-            wm_leb_s64(&p);
-            *cells = 3;
-            break;
-        case WM_OP_F32_CONST:
-        {
-            uint32_t bits = 0;
-            for (uint32_t i = 0; i < 4u; ++i)
-                bits |= (uint32_t)WM_RD8(p + i) << (8u * i);
-            p += 4;
-            *cells = fits16((int32_t)bits) ? 1u : 2u;
-            break;
-        }
-        case WM_OP_F64_CONST:
-            p += 8;
-            *cells = 3;
-            break;
-        case WM_OP_PREFIX_FC:
-        {
-            uint32_t sub = wm_leb_u32(&p);
-            if (sub <= WM_FC_I64_TRUNC_SAT_F64_U)
-                break;
-            /* The rest keep their immediates in the module: a record of the opcode and where they are. */
-            *cells = 2;
-            switch (sub)
-            {
-                case WM_FC_MEMORY_INIT: wm_leb_u32(&p); ++p; break;
-                case WM_FC_MEMORY_COPY: p += 2; break;
-                case WM_FC_MEMORY_FILL: ++p; break;
-                case WM_FC_TABLE_INIT:
-                case WM_FC_TABLE_COPY: wm_leb_u32(&p); wm_leb_u32(&p); break;
-                default: wm_leb_u32(&p);
-            }
-            break;
-        }
-        default:
-            if (op >= WM_OP_I32_LOAD && op <= WM_OP_I64_STORE32)
-            {
-                uint32_t offset;
-                wm_leb_u32(&p);
-                offset = wm_leb_u32(&p);
-                *cells = fast_access(op) && offset <= 0xFFFFu ? 1u : 2u;
-            }
-    }
-    return p;
-}
-
-#define E_DOES_NOT_FIT(engine) WM_FAIL_IN(engine, OPERAND_TOO_LARGE_TO_PREDECODE)
-
-static int is_branch(uint8_t op)
-{
-    return op == WM_OP_IF || op == WM_OP_ELSE || op == WM_OP_BR || op == WM_OP_BR_IF || op == WM_OP_BR_TABLE;
-}
-
-typedef struct RegFind RegFind;
-static int reg_translate(WmEngine* engine, WmModule* m, WmCode* code, const WmSide* side, RegFind* find, int keep);
-
-int wm_predecode(WmEngine* engine, WmModule* m, WmCode* code, const WmSide* side, int keep)
-{
-    return reg_translate(engine, m, code, side, NULL, keep);
-}
-
-/*
- * The register loop stops only at a segment's SEG: its instruction, and the
- * side table entries before it, from the records' map (no heap).
- * -WM_EMISMATCH for any other place.
- */
-int wm_fast_position(const WmModule* m, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side)
-{
-    WmPlace place;
-    if (!ip || (ip->u32 & 0xFFFFu) != wm_fast_handlers()[WM_R_SEG] ||
-        !wm_place_at_cell(m, code, (uint32_t)(ip - code->records), &place, NULL))
-        return WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
-    *offset = place.offset;
-    *side = code->side + place.sides;
-    return 0;
-}
-
-
+#define FAIL(NAME) fail(T, WM_REASON_##NAME)
+#if WM_HAS_VALIDATION
+#define CHECK(X, NAME) do { if (!(X)) FAIL(NAME); } while (0)
+#else
+#define CHECK(X, NAME) (void)(X) /* programs checked elsewhere */
 #endif
+#define NEED(X) CHECK(X, TYPE_MISMATCH)
 
-#if WM_PREDECODE
-/*
- * A function translated for the register loop (decision 16). Operands are
- * frame slots (fp-relative: parameters and locals, then the stack at B +
- * depth); a value that is only a local or a constant stays that until
- * something needs it in its slot (copy propagation within a block). Every
- * instruction not done here runs as on the stack, on the slots below the
- * record's top, so the frame at a label, a call or a branch is the stack
- * machine's. Fuel is charged by segment (SEG), exactly; a stop inside a
- * segment goes on in the loop in place (WmTail), and snapshots are taken
- * at the stack machine's positions.
- */
-enum
+/* ---- the reader's, a failure of which ends it all ---- */
+static uint8_t u8(Tr* T) { uint8_t b = wm_read_u8(&T->r); if (T->r.error) longjmp(T->fail, FAILED); return b; }
+static uint32_t leb(Tr* T) { uint32_t v = wm_read_leb(&T->r, 32u, 0); if (T->r.error) longjmp(T->fail, FAILED); return v; }
+/* An index or a count; past what there can be, one there is never. */
+static U num(Tr* T) { uint32_t v = leb(T); return v < (U)-1 ? (U)v : (U)-1; }
+static int32_t sleb(Tr* T, uint8_t bits) { uint32_t v = wm_read_leb(&T->r, bits, 1); if (T->r.error) longjmp(T->fail, FAILED); return (int32_t)v; }
+static uint8_t valtype(Tr* T) { uint8_t t = wm_read_value_type(&T->r); if (T->r.error) longjmp(T->fail, FAILED); return t; }
+static void zero(Tr* T) { if (u8(T)) CHECK(0, ZERO_BYTE_EXPECTED); }
+static unsigned width(uint8_t t) { return wm_type_slots(t); }
+
+/* Words of the tape: A, B, C; A and 16 bits; 24 bits; two halves. */
+static uint32_t WH(uint8_t op, U a, U h) { return op | (uint32_t)(uint8_t)a << 8 | (uint32_t)h << 16; }
+static uint32_t W(uint8_t op, U a, U b, U c) { return WH(op, a, (U)((uint8_t)b | (uint16_t)(c << 8))); }
+static uint32_t WX(uint8_t op, U x) { return op | (uint32_t)x << 8; }
+static uint32_t WD(U l, U h) { return (uint32_t)h << 16 | l; }
+
+/* ---- the tape ---- */
+static uint32_t* word(Tr* T, U at) { return T->t->words + at; }
+static void cost(Tr* T, U at, unsigned c)
 {
-    P_SLOT,
-    P_LOCAL,
-    P_CONST
-};
-
-typedef struct
+    uint8_t* b = T->t->costs + at / 2;
+    *b = (uint8_t)(at & 1 ? (*b & 15) | c << 4 : (*b & 0xF0) | c);
+}
+static void put1(Tr* T, uint32_t w, unsigned c)
 {
-    uint8_t kind;
-    uint32_t value;
-    /* Where the stack machine keeps it. */
-    uint32_t slot;
-} RegValue;
-
-typedef struct
+    if (T->t->n + 4ul * WM_LINE > WM_TAPE_MOST) FAIL(PROGRAM_TOO_BIG);
+    if (T->t->n == T->t->cap && !wm_tape_room(T->t, T->store, T->m, (uint32_t)T->t->cap + T->t->cap / 2 + 4 * WM_LINE)) FAIL(OUT_OF_MEMORY);
+    *word(T, T->t->n) = w;
+    cost(T, T->t->n++, c);
+}
+/* N words from here on are in one line; what is left of this one is leapt over. */
+static void pad(Tr* T, unsigned n)
 {
-    WmCell* cells;
-    WmEngine* engine;
-    uint32_t count, capacity;
-    RegValue pend[WM_REG_PENDING];
-    uint32_t pending;
-    /* The cell of the last record written and the slot its result went to, or UINT32_MAX. */
-    uint32_t last;
-    uint32_t last_slot;
-    uint8_t last_kind;
-    uint8_t kind;
-    /* The cells are not kept: translated only to count them, or to find a place (RegFind). */
-    uint8_t scratch;
-    /* Translated only to find a place: no places, no map. */
-    uint8_t finding;
-    /* The places the register loop is entered at, in order, for the records' map. */
-    WmTailEntry* places;
-    uint32_t place_count, place_capacity;
-    /* Cells to reserve at first: about what the body's bytes become. */
-    uint32_t hint;
-    uint32_t base;
-    const uint16_t* handlers;
-    int error;
-} RegOut;
-
-typedef struct
+    unsigned left = WM_LINE - T->t->n % WM_LINE;
+    if (n > left) while (left--) put1(T, W(OP_NOP, left, 0, 0), 0);
+}
+/* An operation of N words; costs what was read since the last. */
+static U emit(Tr* T, unsigned n, uint32_t w, uint32_t w1, uint32_t w2)
 {
-    uint32_t cell;
-    uint32_t head;
-    uint32_t pc;
-    /* The distance goes into the head's operand (it fits: a function has at most 0x7FFF cells). */
-    uint8_t in_head;
-} RegFixup;
-
-/*
- * A translation only to find a place (RegFind) keeps the last cells only, in
- * a ring: it reads back no more than the last record, and its cells are
- * let go anyway. The indices stay those of the records.
- */
-#define REG_WINDOW 256u
-#define REG_CELL(o, i) ((o)->cells[(o)->scratch ? ((i) & (REG_WINDOW - 1u)) : (i)])
-
-static void reg_put(RegOut* o, uint32_t value)
+    U at;
+    if (T->c->dead) { T->acc = 0; T->last = 0; return 0; }
+    while (T->acc > 14) { put1(T, OP_NOP, 14); T->acc -= 14; T->segcost += 14; }
+    /* In one line, and with a branch the SEG it falls into. */
+    pad(T, n + ((n > 2 ? w2 : w1) == OP_JMP));
+    at = T->t->n;
+    put1(T, w, T->acc);
+    if (n > 1) put1(T, w1, 15);
+    if (n > 2) put1(T, w2, 15);
+    T->segcost += T->acc;
+    T->acc = 0;
+    T->last = 0;
+    return at;
+}
+static U op1(Tr* T, uint8_t op, uint8_t a, uint8_t b, uint8_t c) { return emit(T, 1, W(op, a, b, c), 0, 0); }
+static U op2(Tr* T, uint8_t op, uint8_t a, uint8_t b, uint8_t c, uint32_t next) { return emit(T, 2, W(op, a, b, c), next, 0); }
+/* Tells who looks where function references are as the segment begins, HELD values more than the stack has. */
+static void look(Tr* T, U held)
 {
-    if (o->error)
-        return;
-    if (o->scratch)
-    {
-        if (!o->cells && !(o->cells = (WmCell*)wm_engine_malloc(o->engine, REG_WINDOW * sizeof(WmCell))))
-        {
-            o->error = E_MEMORY_IN(o->engine);
-            return;
-        }
-        REG_CELL(o, o->count).u32 = value;
-        ++o->count;
-        return;
+    WmReader r = T->r;
+    U slot = T->nparam_slots + (T->wide ? WM_NEAR : 0), i;
+    if (!T->said->look || !T->seg || !T->segat || T->looked == T->seg) return;
+    T->looked = T->seg;
+    T->said->look(T->said->context, T->m, T->func, T->segat, WM_NONE);
+#define SAW(TYPE, SLOT) do { if ((TYPE) == WM_FUNCREF) T->said->look(T->said->context, T->m, T->func, T->segat, (uint32_t)(SLOT)); } while (0)
+    for (i = 0; i < T->n + held; ++i) if (T->s[i].where == AT_HOME) SAW(T->s[i].type, T->s[i].home);
+    { U s = 0; for (i = 0; i < T->type->param_count; ++i) { uint8_t t = WM_RD8(T->type->params + i); SAW(t, s); s += width(t); } }
+    r.p = T->locals;
+    for (U n = wm_read_leb(&r, 32u, 0); n; --n) {
+        U c = wm_read_leb(&r, 32u, 0); uint8_t t = wm_read_u8(&r);
+        for (; c; --c, slot += width(t)) SAW(t, slot);
     }
-    if (o->count == o->capacity)
-    {
-        /* Records are written straight into the code area (decision 18): first as many as the body suggests. */
-        uint32_t capacity = o->capacity ? o->capacity * 2u : o->hint;
-        WmCell* grown;
-        if (capacity > 0x8000u)
-            capacity = 0x8000u;
-        if (capacity <= o->capacity)
-        {
-            o->error = E_DOES_NOT_FIT(o->engine);
-            return;
-        }
-        grown = o->cells ? wm_area_grow(o->engine, capacity) : wm_area_begin(o->engine, capacity);
-        if (!grown)
-        {
-            o->error = E_MEMORY_IN(o->engine);
-            return;
-        }
-        o->cells = grown;
-        o->capacity = capacity;
+#undef SAW
+}
+/* AT: the instruction it begins with, from the function's body; 0: the middle of a jump, no place of the program's. */
+static void seg_open_at(Tr* T, U at) { T->seg = T->t->n; T->segat = at; put1(T, OP_SEG, 0); T->segcost = 0; T->acc = 0; T->last = 0; }
+static void seg_open(Tr* T) { seg_open_at(T, (U)(T->r.p - T->body)); }
+static void seg_close(Tr* T)
+{
+    if (T->seg) {
+        if (T->segcost > WM_SEG_COST || (uint32_t)T->segat >> (32 - WM_SEG_AT)) FAIL(FUNCTION_TOO_LARGE);
+        *word(T, T->seg) = OP_SEG | (uint32_t)T->segcost << 8 | (uint32_t)T->segat << WM_SEG_AT;
     }
-    o->cells[o->count++].u32 = value;
+    T->seg = 0;
 }
-
-static void reg_push(RegOut* o, uint8_t kind, uint32_t value, uint32_t slot);
-
-static void reg_head(RegOut* o, uint8_t kind, uint32_t operand)
+/* Control goes on into a new segment: its SEG ends the one before. Returns it. */
+static U seg_next(Tr* T)
 {
-    if (operand > 0xFFFFu)
-        o->error = WM_FAIL_IN(o->engine, OPERAND_TOO_LARGE);
-    reg_put(o, (uint32_t)o->handlers[kind] | (operand << 16));
-    o->last = UINT32_MAX;
-    o->kind = kind;
+    U at;
+    if (T->seg && !T->acc && T->t->n == T->seg + 1) return T->seg; /* it is empty: one segment for one place */
+    if (T->seg) {
+        while (T->acc > 14) { put1(T, OP_NOP, 14); T->acc -= 14; T->segcost += 14; }
+        /* First in a line it could be come to and waited for both ways, by a jump and from above: only a jump's costs nothing. */
+        if (T->acc && T->t->n % WM_LINE == 0) { put1(T, OP_NOP, T->acc); T->segcost += T->acc; T->acc = 0; }
+        T->segcost += T->acc;
+        seg_close(T);
+        at = T->t->n;
+        { unsigned c = T->acc; seg_open(T); cost(T, at, c); }
+        return at;
+    }
+    at = T->t->n;
+    seg_open(T);
+    return at;
 }
-
-/* The record just written made the value now on top, in its slot: a local.set after it can retarget it. */
-static void reg_made(RegOut* o, uint32_t head, uint32_t slot)
+/* The JMPs chained from LINK now go to AT. */
+/* A zero test addresses a low slot in four bits. Its other twenty bits
+   are the entire allowed tape address, even for an unresolved forward edge. */
+static U point_link(uint32_t *p, U target)
 {
-    reg_push(o, P_SLOT, slot, slot);
-    o->last = head;
-    o->last_slot = slot;
-    o->last_kind = o->kind;
+    uint32_t w = *p;
+    if ((uint8_t)w == OP_IF_ZERO || (uint8_t)w == OP_IF_NONZERO) {
+        *p = (w & 4095u) | (uint32_t)target << 12;
+        return (U)(w >> 12);
+    }
+    *p = WX(OP_JMP, target);
+    return (U)(w >> 8);
 }
-
+static U guard(Tr* T, uint32_t j, uint32_t v)
+{
+    uint8_t op = (uint8_t)j;
+    if ((j >> 8) < 16 && (op == (F_BR | F_IMM | K_EQ) || op == (F_BR | F_IMM | K_NE)) && T->acc <= 14) {
+        pad(T, 2);
+        return emit(T, 1, (j & 0xF00) | ((op & 1) ? OP_IF_NONZERO : OP_IF_ZERO), 0, 0);
+    }
+    return op & F_LIT ? emit(T, 3, j, v, OP_JMP) + 2 : emit(T, 2, j, OP_JMP, 0) + 1;
+}
+static void bind(Tr* T, U link, U at)
+{
+    while (link) link = point_link(word(T, link), at);
+}
+/* ---- operands ---- */
 /*
- * When the condition on top is what the last record compared, that record
- * goes and the branch compares instead: its kind, taken when the compare
- * holds (negate: when it does not), and the compare's operands; 0 if not.
+ * A frame of over 250 slots has six near ones after its parameters: a value
+ * in a far slot comes by one of them, a result for one goes by another. The
+ * first operation has the cost of all, so nothing stops between them.
  */
-static int reg_fused_compare(RegOut* o, int negate, uint8_t* kind, uint32_t* operands)
+static U near(Tr* T) { U d = T->nparam_slots + T->near; T->near = (uint8_t)((T->near + 2) % WM_NEAR); return d; }
+static void far(Tr* T, uint8_t how, U far_slot, U near_slot) { emit(T, 1, W((uint8_t)(OP_FAR + how), far_slot, far_slot >> 8, near_slot), 0, 0); }
+static U from_far(Tr* T, U s, uint8_t type) { U d; if (s < 256) return s; far(T, width(type) == 2 ? 2 : 0, s, d = near(T)); return d; }
+static U top_slot(Tr* T) { return T->n ? T->s[T->n - 1].home + width(T->s[T->n - 1].type) : T->nlocal_slots; }
+static Val* push(Tr* T, uint8_t type, uint8_t where, uint32_t v)
 {
-    static const uint8_t compares[][3] = {
-        /* compare as a slot pair, as slot and constant, its negation's index */
-        {WM_R_SS_EQZ, WM_R_SC_EQZ, 0xFF}, {WM_R_SS_EQ, WM_R_SC_EQ, 2},     {WM_R_SS_NE, WM_R_SC_NE, 1},
-        {WM_R_SS_LT_S, WM_R_SC_LT_S, 9},  {WM_R_SS_LT_U, WM_R_SC_LT_U, 10}, {WM_R_SS_GT_S, WM_R_SC_GT_S, 7},
-        {WM_R_SS_GT_U, WM_R_SC_GT_U, 8},  {WM_R_SS_LE_S, WM_R_SC_LE_S, 5}, {WM_R_SS_LE_U, WM_R_SC_LE_U, 6},
-        {WM_R_SS_GE_S, WM_R_SC_GE_S, 3},  {WM_R_SS_GE_U, WM_R_SC_GE_U, 4},
-    };
-    static const uint8_t branches[][2] = {
-        {WM_R_BRIF_SS_EQZ, WM_R_BRIF_SC_EQZ},   {WM_R_BRIF_SS_EQ, WM_R_BRIF_SC_EQ},
-        {WM_R_BRIF_SS_NE, WM_R_BRIF_SC_NE},     {WM_R_BRIF_SS_LT_S, WM_R_BRIF_SC_LT_S},
-        {WM_R_BRIF_SS_LT_U, WM_R_BRIF_SC_LT_U}, {WM_R_BRIF_SS_GT_S, WM_R_BRIF_SC_GT_S},
-        {WM_R_BRIF_SS_GT_U, WM_R_BRIF_SC_GT_U}, {WM_R_BRIF_SS_LE_S, WM_R_BRIF_SC_LE_S},
-        {WM_R_BRIF_SS_LE_U, WM_R_BRIF_SC_LE_U}, {WM_R_BRIF_SS_GE_S, WM_R_BRIF_SC_GE_S},
-        {WM_R_BRIF_SS_GE_U, WM_R_BRIF_SC_GE_U},
-    };
-    RegValue top;
-    if (!o->pending || o->last == UINT32_MAX)
+    Val* x; U home = top_slot(T);
+    if ((uint8_t*)(T->s + T->n + 1) > (uint8_t*)T->c) longjmp(T->fail, DEEPER);
+    if (type == WM_FUNCREF || type == WM_EXTERNREF) T->m->stack_refs = 1;
+    x = T->s + T->n++;
+    *x = (Val){type, where, (uint16_t)home, v};
+    home += width(type);
+    if (home > T->max) T->max = home;
+    if (home > 255 && !T->wide) longjmp(T->fail, WIDER); /* slots are named by a byte */
+    if (home > 4000) FAIL(FUNCTION_TOO_LARGE); /* 12 bits in a return address */
+    return x;
+}
+enum { POLY = 2 }; /* with dead (no code is made): after a jump, so the stack has any types asked for */
+static Val pop(Tr* T, uint8_t type)
+{
+    Val x;
+    if (T->n == T->c->height) { NEED(T->c->dead & POLY); return (Val){type, AT_HOME, (uint16_t)top_slot(T), 0}; }
+    x = T->s[--T->n];
+    NEED(!type || !x.type || x.type == type);
+    if (!x.type) x.type = type;
+    return x;
+}
+/* X's value into slot D. */
+static void move(Tr* T, const Val* x, U d)
+{
+    int two = width(x->type) == 2;
+    U to = d < 256 ? d : near(T);
+    if (x->where == AT_CONST) {
+        int32_t v = (int32_t)x->v;
+        if (WM_HAS_I64 && two) emit(T, 3, W(OP_LIT2, 0, 0, to), x->v, (uint32_t)(v >> 31));
+        else if (v >= -128 && v < 128) op1(T, K_Y | F_IMM, 0, (uint8_t)v, to);
+        else op2(T, K_Y | F_LIT, 0, 0, to, x->v);
+    } else {
+        U s = x->where == AT_LOCAL ? x->v : x->home;
+        if (s >= 256) far(T, two ? 2 : 0, s, to);
+        else if (d >= 256) to = s;
+        else if (WM_HAS_I64 && two) op1(T, OP_MOV2, s, 0, to);
+        else op1(T, K_Y, 0, s, to);
+    }
+    if (d >= 256) far(T, two ? 3 : 1, d, to);
+}
+static void home(Tr* T, Val* x) { if (x->where != AT_HOME) { move(T, x, x->home); x->where = AT_HOME; } }
+static void flush(Tr* T) { if (!T->c->dead) for (U i = 0; i < T->n; ++i) home(T, T->s + i); else for (U i = 0; i < T->n; ++i) T->s[i].where = AT_HOME; }
+/* The slot X can be read from. */
+static U slot(Tr* T, Val* x)
+{
+    if (x->where == AT_CONST && x->home >= 255) { U d = near(T); move(T, x, d); return d; } /* one near slot each: there are three */
+    if (x->where != AT_LOCAL) home(T, x);
+    return from_far(T, x->where == AT_LOCAL ? x->v : x->home, x->type);
+}
+/* Where an operation's result goes, and then the result: a new value in its slot. */
+static U dst(Tr* T) { U d = top_slot(T); return d < 255 ? d : (T->near = 0, near(T)); }
+static void result(Tr* T, uint8_t type, U at)
+{
+    U d = T->lastdst = push(T, type, AT_HOME, 0)->home, by = T->nparam_slots;
+    T->last = at;
+    if (d >= 255) far(T, width(type) == 2 ? 3 : 1, d, by);
+}
+
+/* ---- types of blocks ---- */
+typedef struct { U np, nr; const uint8_t *params, *results; } Sig; /* where their types are; results of a one-type block: NULL */
+static Sig sig_of(Tr* T, int32_t type)
+{
+    Sig g = {0, 0, NULL, NULL};
+    const WmType* t;
+    if (type < 0) { g.nr = type != -64; return g; }
+    if ((U)type >= T->m->type_count) FAIL(UNKNOWN_TYPE);
+    t = T->m->types + type;
+    g.np = t->param_count, g.nr = t->result_count, g.params = t->params, g.results = t->results;
+    return g;
+}
+static uint8_t sig_res(const Sig* g, int32_t type, U i) { return g->results ? WM_RD8(g->results + i) : (uint8_t)(type & 0x7F); }
+/* What a jump to C brings: how many values, and the type of one. */
+static U brings(const Ctl* c, const Sig* g) { return c->op == 0x03 ? g->np : g->nr; }
+static uint8_t brought(const Ctl* c, const Sig* g, U i) { return c->op == 0x03 ? WM_RD8(g->params + i) : sig_res(g, c->type, i); }
+static void open(Tr* T, uint8_t op, int32_t type)
+{
+    Sig g = sig_of(T, type);
+    Ctl* c = T->c - 1;
+    if ((uint8_t*)(T->s + T->n) > (uint8_t*)c) longjmp(T->fail, DEEPER);
+    for (U i = g.np; i--;) { Val x = pop(T, WM_RD8(g.params + i)); (void)x; }
+    { uint8_t dead = T->c->dead;
+      U h = T->n;
+      T->c = c; ++T->depth;
+      *c = (Ctl){op, dead & 1, (uint16_t)h, type, 0, 0}; }
+    for (U i = 0; i < g.np; ++i) push(T, WM_RD8(g.params + i), AT_HOME, 0);
+}
+/* What a jump to C brings: its values, checked against the stack's top; put in their slots above C's height. */
+static U carried(Tr* T, Ctl* c, int moves)
+{
+    Sig g = sig_of(T, c->type);
+    U n = brings(c, &g), d, i;
+    d = c->height ? T->s[c->height - 1].home + width(T->s[c->height - 1].type) : T->nlocal_slots;
+    if (T->c->dead) {
+        /* Types only. */
+        NEED(T->c->dead & POLY || T->n - T->c->height >= n);
+        for (i = 0; i < n && i < T->n - T->c->height; ++i) {
+            uint8_t t = T->s[T->n - 1 - i].type;
+            NEED(!t || t == brought(c, &g, n - 1 - i));
+        }
         return 0;
-    top = o->pend[o->pending - 1u];
-    if (top.kind != P_SLOT || top.slot != o->last_slot)
-        return 0;
-    for (uint32_t i = 0; i < sizeof(compares) / sizeof(compares[0]); ++i)
-        for (uint32_t shape = 0; shape < 2u; ++shape)
-            if (compares[i][shape] == o->last_kind)
-            {
-                uint32_t c = i;
-                *operands = REG_CELL(o, o->last + 1u).u32;
-                if (negate)
-                {
-                    if (i == 0)
-                    {
-                        /* eqz a fails: a is not 0. */
-                        c = 2, shape = 1;
-                        *operands &= 0xFFFFu;
-                    }
-                    else
-                        c = compares[i][2];
-                }
-                *kind = branches[c][shape];
-                /* The compare's record goes: the branch is written in its place. */
-                o->count = o->last;
-                o->last = UINT32_MAX;
-                --o->pending;
-                return 1;
-            }
-    return 0;
-}
-
-static void reg_mov(RegOut* o, uint32_t to, const RegValue* v)
-{
-    if (v->kind == P_CONST)
-    {
-        reg_head(o, WM_R_MOVC, to);
-        reg_put(o, v->value);
     }
-    else if (v->value != to)
-    {
-        reg_head(o, WM_R_MOV, to);
-        reg_put(o, v->value);
-    }
+    NEED(T->n - T->c->height >= n);
+    { U need = 0;
+      /* The moves may write over what they move: in one line with the jump, so that nothing waits between them. */
+      if (moves) pad(T, 2 * n + 1 < WM_LINE ? 2 * n + 1 : WM_LINE);
+      for (i = 0; i < n; ++i) {
+          Val* x = T->s + T->n - n + i;
+          uint8_t t = brought(c, &g, i);
+          NEED(x->type == t);
+          if (x->where != AT_HOME || x->home != d) { need = 1; if (moves) move(T, x, d); }
+          d += width(t);
+      }
+      return need; }
 }
-
-/* Every pending value into its slot: the frame is the stack machine's. */
-static void reg_flush(RegOut* o)
+/* RET with the function's results. */
+static void ret(Tr* T)
 {
-    for (uint32_t i = 0; i < o->pending; ++i)
-        reg_mov(o, o->pend[i].slot, &o->pend[i]);
-    o->pending = 0;
-    o->last = UINT32_MAX;
+    Ctl* f = T->c + T->depth - 1;
+    Sig g = sig_of(T, f->type);
+    U i, w = 0, from = 0;
+    if (T->c->dead) { carried(T, f, 0); return; }
+    NEED(T->n - T->c->height >= g.nr);
+    for (i = 0; i < g.nr; ++i) { NEED(T->s[T->n - g.nr + i].type == sig_res(&g, f->type, i)); w += width(T->s[T->n - g.nr + i].type); }
+    if (g.nr == 1) from = slot(T, &T->s[T->n - 1]);
+    else if (g.nr) { Val* x = T->s + T->n - g.nr; for (i = 0; i < g.nr; ++i) home(T, x + i); from = x->home; }
+    emit(T, 1, WH(OP_RET, w, from), 0, 0);
 }
-
-/* Pending reads of local slot, before it is written: into their slots. */
-static void reg_before_write(RegOut* o, uint32_t slot)
+/* A jump to C, from here: to be patched, or known (a loop). */
+static void jump(Tr* T, Ctl* c)
 {
-    for (uint32_t i = 0; i < o->pending; ++i)
-        if (o->pend[i].kind == P_LOCAL && o->pend[i].value == slot)
-        {
-            reg_mov(o, o->pend[i].slot, &o->pend[i]);
-            o->pend[i].kind = P_SLOT;
-            o->pend[i].value = o->pend[i].slot;
-            o->last = UINT32_MAX;
+    U at;
+    if (T->c->dead) return;
+    if (c == T->c + T->depth - 1) { ++T->acc; ret(T); return; } /* by way of the function's `end` */
+    at = emit(T, 1, WX(OP_JMP, c->link), 0, 0);
+    if (c->op != 0x03) c->link = at;
+}
+static void dead(Tr* T)
+{
+    if (!T->c->dead) seg_close(T);
+    T->c->dead = 1 | POLY; T->n = T->c->height; T->acc = 0; T->last = 0;
+}
+/* A segment opens after this test: what is under the condition goes to its slots first. */
+static void settle(Tr* T)
+{
+    U i, pend = 0;
+    Val* x = T->n > T->c->height ? T->s + T->n - 1 : NULL;
+    if (T->c->dead) return;
+    for (i = 0; i + 1 < T->n; ++i) pend |= T->s[i].where != AT_HOME;
+    if (!pend) return;
+    if (T->last && x && x->where == AT_HOME && x->home == T->lastdst) home(T, x);
+    for (i = 0; i + 1 < T->n; ++i) home(T, T->s + i);
+}
+static Ctl* label(Tr* T) { U k = num(T); if (k >= T->depth) FAIL(UNKNOWN_LABEL); return T->c + k; }
+
+/* A jump when the condition holds (or not), and its JMP in the same line: the JMP's place. */
+static U test(Tr* T, int holds)
+{
+    Val x = pop(T, I32);
+    if (T->c->dead) return 0;
+    /*
+     * A jump that carries values may stop before they are moved, and is then seen from before the comparison: so one
+     * that needed values moved to it stays an operation of its own, as what they were moved over is gone.
+     */
+    if (T->last && x.where == AT_HOME && T->lastdst == x.home
+    ) {
+        uint32_t* w = word(T, T->last), op = *w & 255;
+        if (op < 96 && (op & 31) >= K_EQ && (op & 31) <= K_LEU) {
+            /* The comparison just made becomes the jump, its cost and this one's together. */
+            U at = T->last, c = (U)wm_tape_cost(T->t, at) + T->acc, v = 0;
+            uint32_t j = (*w & 0x00FFFFFFu) | F_BR;
+            if (!holds) j ^= 1;
+            if (op & F_LIT) v = *word(T, at + 1);
+            T->segcost -= c - T->acc;
+            T->t->n = at;
+            T->acc = c;
+            return guard(T, j, v);
         }
-}
-
-/* The value k from the top (0 the top) of a stack h slots high, all of them one slot. */
-static RegValue reg_peek(const RegOut* o, uint32_t h, uint32_t k)
-{
-    RegValue v;
-    if (k < o->pending)
-        return o->pend[o->pending - 1u - k];
-    v.kind = P_SLOT;
-    v.slot = v.value = o->base + h - 1u - k;
-    return v;
-}
-
-static void reg_push(RegOut* o, uint8_t kind, uint32_t value, uint32_t slot)
-{
-    if (o->pending == sizeof(o->pend) / sizeof(o->pend[0]))
-        reg_flush(o);
-    o->pend[o->pending].kind = kind;
-    o->pend[o->pending].value = value;
-    o->pend[o->pending].slot = slot;
-    ++o->pending;
-}
-
-/* Drop n values (one slot each) from the top. */
-static void reg_pop(RegOut* o, uint32_t n) { o->pending = n < o->pending ? o->pending - n : 0; }
-
-/* An operand that must be in a slot: a constant goes into its own slot first. */
-static uint32_t reg_slot(RegOut* o, RegValue v)
-{
-    if (v.kind == P_CONST)
-    {
-        reg_mov(o, v.slot, &v);
-        o->last = UINT32_MAX;
-        return v.slot;
     }
-    return v.value;
+    { U s = slot(T, &x); return guard(T, W((holds ? K_NE : K_EQ) | F_IMM | F_BR, s, 0, 0), 0); }
 }
 
-static int reg_i32(uint8_t op, uint8_t* ss, uint8_t* sc, uint8_t* arity)
+/* ---- numbers ---- */
+static uint8_t swapped(uint8_t k) { return k == K_LTS ? K_GTS : k == K_GTS ? K_LTS : k == K_LTU ? K_GTU : k == K_GTU ? K_LTU : k == K_LES ? K_GES : k == K_GES ? K_LES : k == K_LEU ? K_GEU : k == K_GEU ? K_LEU : k; }
+static void bin(Tr* T, uint8_t k)
 {
-    switch (op)
-    {
-#define WM_RECORD_I32(NAME, name, OP, ARITY, EXPR)                                                                    \
-    case OP: *ss = WM_R_SS_##NAME, *sc = WM_R_SC_##NAME, *arity = (ARITY); return 1;
-#include "wm_defs.def"
-        default: return 0;
+    Val b = pop(T, I32), a = pop(T, I32);
+    U to, sa, sb = 0, at;
+    if (T->c->dead) { push(T, I32, AT_HOME, 0); return; }
+    if (a.where == AT_CONST && b.where != AT_CONST && (k == K_ADD || k == K_MUL || k == K_AND || k == K_OR || k == K_XOR || (k >= K_EQ && k <= K_LEU))) {
+        Val x = a; a = b; b = x; k = swapped(k);
     }
+    if (a.where == AT_CONST) a.home = (uint16_t)top_slot(T);
+    sa = slot(T, &a);
+    if (b.where != AT_CONST) sb = slot(T, &b);
+    to = dst(T);
+    if (b.where == AT_CONST) {
+        int32_t v = (int32_t)b.v;
+        if (v >= -128 && v < 128) at = op1(T, k | F_IMM, sa, (uint8_t)v, to);
+        else if (k == K_AND && (b.v <= 255 || b.v == 65535))
+            at = op1(T, b.v == 65535 ? OP_EXTU16 : b.v == 255 ? OP_EXTU8 : OP_MASK8, sa, (uint8_t)b.v, to);
+        else at = op2(T, k | F_LIT, sa, 0, to, b.v);
+    } else at = op1(T, k, sa, sb, to);
+    result(T, I32, at);
 }
-
-static int reg_commutes(uint8_t op)
+static void una(Tr* T, uint8_t k) { Val a = pop(T, I32); U s = slot(T, &a), at = op1(T, k, s, 0, dst(T)); result(T, I32, at); }
+static void eqz(Tr* T)
 {
-    return op == WM_OP_I32_EQ || op == WM_OP_I32_NE || op == WM_OP_I32_ADD || op == WM_OP_I32_MUL || op == WM_OP_I32_AND || op == WM_OP_I32_OR || op == WM_OP_I32_XOR;
-}
-
-/* A place the register loop can be entered from the stack machine's frame: its offset in the module and its record. */
-static void reg_entry(RegOut* o, uint32_t offset, uint32_t cell, uint32_t charge, uint32_t sides, uint32_t top)
-{
-    if (o->finding || o->error)
-        return;
-    if (sides > 0xFFFFu)
-    {
-        o->error = WM_FAIL_IN(o->engine, FUNCTION_TOO_LARGE);
-        return;
-    }
-    /* Made for as many as the function can have (reg_translate): more is a bug. */
-    if (o->place_count == o->place_capacity)
-    {
-        o->error = WM_FAIL_IN(o->engine, FUNCTION_TOO_LARGE);
-        return;
-    }
-    o->places[o->place_count].offset = offset;
-    o->places[o->place_count].cell = cell;
-    o->places[o->place_count].sides = (uint16_t)sides;
-    o->places[o->place_count].top = (uint16_t)top;
-    o->places[o->place_count++].charge = (uint8_t)charge;
-}
-
-/*
- * The records' map (decision 28): the places, written after the records in
- * their own cells, so that they come and go with them (and are in a code
- * image with them) and a stop needs no heap to say where it is. Bytes, four
- * to a cell from its low end: the count of places and of checkpoints (16
- * bits each); a checkpoint per 16 places, for a search by halves: its
- * place's offset from the body, cell and side table entries before it, and
- * where it starts in what follows (16 bits each); then each place as
- * LEB128 numbers: its offset's step from the one before (doubled, plus 1
- * for a call or return), its cell's and side table entries' steps, the
- * stack's top. A checkpoint's
- * place steps from itself. The last cell is the count of records.
- */
-#define REG_MAP_EVERY 16u
-
-static void map_byte(RegOut* o, uint32_t* word, uint32_t* at, uint32_t byte)
-{
-    *word |= (byte & 0xFFu) << (8u * (*at & 3u));
-    if ((++*at & 3u) == 0)
-    {
-        reg_put(o, *word);
-        *word = 0;
-    }
-}
-
-static uint32_t map_leb(RegOut* o, uint32_t* word, uint32_t* at, uint32_t value)
-{
-    uint32_t n = 0;
-    do
-    {
-        if (o)
-            map_byte(o, word, at, (value & 0x7Fu) | (value >= 0x80u ? 0x80u : 0u));
-        value >>= 7;
-        ++n;
-    } while (value);
-    return n;
-}
-
-static void map_u16(RegOut* o, uint32_t* word, uint32_t* at, uint32_t value)
-{
-    map_byte(o, word, at, value);
-    map_byte(o, word, at, value >> 8);
-}
-
-/* One place, stepped from the one before, or from itself at a checkpoint; its bytes (o NULL: counted only). */
-static uint32_t map_place(RegOut* o, uint32_t* word, uint32_t* at, const WmTailEntry* e, uint32_t i)
-{
-    const WmTailEntry* from = i % REG_MAP_EVERY ? e - 1 : e;
-    return map_leb(o, word, at, ((e->offset - from->offset) << 1) | e->charge) +
-           map_leb(o, word, at, e->cell - from->cell) + map_leb(o, word, at, (uint32_t)(e->sides - from->sides)) +
-           map_leb(o, word, at, e->top);
-}
-
-static void reg_map(RegOut* o, uint32_t body)
-{
-    uint32_t records = o->count, checkpoints = (o->place_count + REG_MAP_EVERY - 1u) / REG_MAP_EVERY;
-    uint32_t word = 0, at = 0, stream = 0;
-    if (!o->place_count || o->place_count > 0xFFFFu || o->places[o->place_count - 1u].offset - body > 0xFFFFu)
-    {
-        o->error = WM_FAIL_IN(o->engine, FUNCTION_TOO_LARGE);
-        return;
-    }
-    map_u16(o, &word, &at, o->place_count);
-    map_u16(o, &word, &at, checkpoints);
-    for (uint32_t i = 0; i < o->place_count; ++i)
-    {
-        const WmTailEntry* e = &o->places[i];
-        if (i % REG_MAP_EVERY == 0)
-        {
-            if (stream > 0xFFFFu)
-            {
-                o->error = WM_FAIL_IN(o->engine, FUNCTION_TOO_LARGE);
+    if (T->last && T->n > T->c->height && T->s[T->n - 1].type == I32 && T->s[T->n - 1].where == AT_HOME && T->s[T->n - 1].home == T->lastdst) {
+        uint32_t* w = word(T, T->last); uint8_t k = *w & 31;
+        if ((*w & 255) < 96 && k >= K_EQ && k <= K_LEU) { /* of a comparison: the opposite one */
+            U c = (U)wm_tape_cost(T->t, T->last) + T->acc;
+            if (c < 15) {
+                *w ^= 1; cost(T, T->last, c); T->segcost += T->acc; T->acc = 0;
                 return;
             }
-            map_u16(o, &word, &at, e->offset - body);
-            map_u16(o, &word, &at, e->cell);
-            map_u16(o, &word, &at, e->sides);
-            map_u16(o, &word, &at, stream);
         }
-        stream += map_place(NULL, NULL, NULL, e, i);
     }
-    for (uint32_t i = 0; i < o->place_count; ++i)
-        map_place(o, &word, &at, &o->places[i], i);
-    if (at & 3u)
-        reg_put(o, word);
-    reg_put(o, records);
+    push(T, I32, AT_CONST, 0);
+    bin(T, K_EQ);
 }
-
-/* A branch's target, and the record it lands on once written. */
-typedef struct
+#if WM_HAS_I64
+static void bin2(Tr* T, uint8_t k)
 {
-    uint32_t pc;
-    uint32_t cell;
-} RegLabel;
-
-static int label_order(const void* a, const void* b)
-{
-    uint32_t x = ((const RegLabel*)a)->pc, y = ((const RegLabel*)b)->pc;
-    return x < y ? -1 : x > y;
+    Val b = pop(T, I64), a = pop(T, I64);
+    U sa = slot(T, &a), sb = slot(T, &b), at = op1(T, OP_ALU2 | k, sa, sb, dst(T));
+    result(T, k >= K_EQ && k <= K_LEU ? I32 : I64, at);
 }
-
-static const RegLabel* reg_label(const RegLabel* labels, uint32_t count, uint32_t pc)
-{
-    uint32_t low = 0, high = count;
-    while (low < high)
-    {
-        uint32_t mid = low + (high - low) / 2u;
-        if (labels[mid].pc < pc)
-            low = mid + 1u;
-        else
-            high = mid;
-    }
-    return low < count && labels[low].pc == pc ? &labels[low] : NULL;
-}
-
-/* Where a record of a memory access stands: its instruction, the stack's height and what was pending there. */
-struct RegFind
-{
-    uint32_t cell;
-    int found;
-    uint32_t offset, height, pending;
-    RegValue pend[WM_REG_PENDING];
-    /* What was pending before an access, while looking for it: kept here, not on the stack. */
-    RegValue before[WM_REG_PENDING];
-};
-
-/*
- * keep 0: the records are counted, not kept (code->cells), with the same
- * checks; a function's records are then made at that size at once.
- */
-static int reg_translate(WmEngine* engine, WmModule* m, WmCode* code, const WmSide* side, RegFind* find, int keep)
-{
-    uint32_t index = (uint32_t)(code - m->codes);
-    const WmType* type = &m->types[m->func_types[m->func_imports + index]];
-    uint32_t frame_base = type->param_slots + code->local_slots;
-    uint16_t* heights = NULL;
-    RegLabel* labels = NULL;
-    uint32_t instructions = 0, label_count = 0, next_label = 0, ordinal = 0;
-    RegFixup* fixups = NULL;
-    uint32_t fixup_count = 0, fixup_capacity = 0, ends = 0, calls = 0;
-    RegOut* o = (RegOut*)wm_engine_calloc(engine, 1, sizeof(RegOut));
-    const WmSide* st = side;
-    const uint8_t* p;
-    int dead = 0;
-    /* Segments: from a label, a call's return or a branch's way on to the next; fuel is charged by them. */
-    uint32_t seg_cell = UINT32_MAX, seg_count = 0;
-    int need_seg = 1;
-    int error;
-    if (!o)
-        return E_MEMORY_IN(engine);
-    o->engine = engine;
-    o->handlers = wm_fast_handlers();
-    o->last = UINT32_MAX;
-    o->base = frame_base;
-    o->scratch = !keep;
-    o->finding = find != NULL;
-    /* Their count when known; else about half a cell per byte of the body (0.66 at the median), and they grow. */
-    o->hint = code->cells ? code->cells : (uint32_t)(code->end - code->body) / 2u + 16u;
-    if (!o->handlers)
-        o->error = WM_FAIL_IN(engine, HANDLERS_TOO_FAR_APART);
-    /*
-     * The instructions, and the labels: where branches land, so the frame
-     * there must be the stack machine's. What ends a segment and what is a
-     * place of the map are counted too: the arrays below are made at their
-     * size at once, none grows (decision 43).
-     */
-    for (p = code->body; !o->error && p <= code->end; ++instructions)
-    {
-        uint32_t n, sides;
-        uint8_t op = WM_RD8(p);
-        p = step(code, p, &n, &sides);
-        if (is_branch(op))
-            label_count += sides;
-        ends += op == WM_OP_UNREACHABLE || op == WM_OP_IF || op == WM_OP_ELSE || (op >= WM_OP_BR && op <= WM_OP_CALL_INDIRECT);
-        calls += op >= WM_OP_RETURN && op <= WM_OP_CALL_INDIRECT;
-    }
-    /* A fixup for each branch's target at most. */
-    fixup_capacity = label_count;
-    heights = (uint16_t*)wm_engine_malloc(engine, ((size_t)instructions + 1u) * sizeof(uint16_t));
-    labels = (RegLabel*)wm_engine_malloc(engine, ((size_t)label_count + 1u) * sizeof(RegLabel));
-    if (!o->error && (!heights || !labels))
-        o->error = E_MEMORY_IN(engine);
-    label_count = 0;
-    for (p = code->body; !o->error && p <= code->end;)
-    {
-        uint32_t n, sides;
-        uint8_t op = WM_RD8(p);
-        p = step(code, p, &n, &sides);
-        for (uint32_t i = 0; is_branch(op) && i < sides; ++i)
-            labels[label_count].pc = st[i].pc, labels[label_count++].cell = UINT32_MAX;
-        st += sides;
-    }
-    st = side;
-    if (!o->error && label_count)
-    {
-        uint32_t kept = 1;
-        qsort(labels, label_count, sizeof(RegLabel), label_order);
-        for (uint32_t i = 1; i < label_count; ++i)
-            if (labels[i].pc != labels[kept - 1u].pc)
-                labels[kept++] = labels[i];
-        label_count = kept;
-    }
-    /* A place starts each segment (at a label or after what ends one) and stands at each call and return, and the end. */
-    if (!o->error && !o->finding)
-    {
-        o->place_capacity = label_count + ends + calls + 2u;
-        if (!(o->places = (WmTailEntry*)wm_engine_malloc(engine, (size_t)o->place_capacity * sizeof(WmTailEntry))))
-            o->error = E_MEMORY_IN(engine);
-    }
-    if (!o->error && fixup_capacity && !(fixups = (RegFixup*)wm_engine_malloc(engine, (size_t)fixup_capacity * sizeof(RegFixup))))
-        o->error = E_MEMORY_IN(engine);
-    if (!o->error)
-        o->error = wm_code_heights(m, index, heights);
-    if (!o->error && frame_base + code->max_stack > 0xFFF0u)
-        o->error = WM_FAIL_IN(engine, FRAME_TOO_LARGE);
-#define FIXUP_AT(PC, IN_HEAD)                                                                                  \
-    do                                                                                                         \
-    {                                                                                                          \
-        if (fixup_count == fixup_capacity)                                                                     \
-        {                                                                                                      \
-            o->error = WM_FAIL_IN(engine, FUNCTION_TOO_LARGE);                                                 \
-            break;                                                                                             \
-        }                                                                                                      \
-        fixups[fixup_count].cell = (IN_HEAD) ? head_cell : o->count;                                            \
-        fixups[fixup_count].head = head_cell;                                                                  \
-        fixups[fixup_count].in_head = (IN_HEAD);                                                               \
-        fixups[fixup_count++].pc = (PC);                                                                       \
-        if (!(IN_HEAD))                                                                                        \
-            reg_put(o, 0);                                                                                    \
-    } while (0)
-#define FIXUP(PC) FIXUP_AT(PC, 0)
-#define FIXUP_HEAD(PC) FIXUP_AT(PC, 1)
-    for (p = code->body; !o->error && p <= code->end;)
-    {
-        const uint8_t* start = p;
-        uint32_t pc = (uint32_t)(p - m->bytes);
-        uint32_t h = heights[ordinal++];
-        int is_label;
-        uint32_t at_cell;
-        uint8_t op = WM_RD8(p++);
-        uint32_t cells, sides, head_cell, hn;
-        const uint8_t* next = step(code, start, &cells, &sides);
-        const WmSide* mine = st;
-        uint32_t top;
-        st += sides;
-        while (next_label < label_count && labels[next_label].pc < pc)
-            ++next_label;
-        is_label = next_label < label_count && labels[next_label].pc == pc;
-        if (h == 0xFFFFu && op != WM_OP_ELSE && op != WM_OP_END)
-        {
-            dead = 1;
-            if (is_label)
-                labels[next_label].cell = o->count;
-            p = next;
-            continue;
-        }
-        if (is_label && !dead)
-            reg_flush(o);
-        at_cell = o->count;
-        if (is_label)
-            labels[next_label].cell = at_cell;
-        hn = next <= code->end ? heights[ordinal] : 0u;
-        /* An else or end after code that cannot be reached: branches arrive with the height after it. */
-        if (h == 0xFFFFu)
-            h = start == code->end ? type->result_slots : hn;
-        top = frame_base + h;
-        if (is_label || need_seg)
-        {
-            if (seg_cell != UINT32_MAX)
-            {
-                if (seg_count > 0xFFFFu)
-                    o->error = WM_FAIL_IN(engine, SEGMENT_TOO_LONG);
-                if (!o->scratch)
-                    o->cells[seg_cell].u32 = (o->cells[seg_cell].u32 & 0xFFFFu) | (seg_count << 16);
-            }
-            reg_flush(o);
-            seg_cell = o->count;
-            seg_count = 0;
-            need_seg = 0;
-            reg_entry(o, (uint32_t)(start - m->bytes), seg_cell, 0, (uint32_t)(mine - side), top);
-            /* Its offset and top are the map's: the record is only the fuel. */
-            reg_head(o, WM_R_SEG, 0);
-        }
-        ++seg_count;
-        head_cell = o->count;
-        if (op == WM_OP_ELSE || op == WM_OP_END)
-        {
-            if (!dead || op == WM_OP_ELSE)
-                reg_flush(o);
-            if (op == WM_OP_ELSE && !dead)
-            {
-                head_cell = o->count;
-                reg_head(o, WM_R_JUMP, 0);
-                FIXUP_HEAD(mine[0].pc);
-            }
-            if (start == code->end)
-            {
-                reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
-                reg_head(o, WM_R_RETURN, frame_base + type->result_slots);
-            }
-            else if (op == WM_OP_ELSE && is_label)
-                labels[next_label].cell = o->count;
-            dead = 0;
-            o->pending = 0;
-            o->last = UINT32_MAX;
-            need_seg |= op == WM_OP_ELSE;
-            p = next;
-            continue;
-        }
-        dead = 0;
-        switch (op)
-        {
-            case WM_OP_UNREACHABLE:
-                reg_flush(o);
-                reg_head(o, WM_R_UNREACHABLE, 0);
-                break;
-            case WM_OP_NOP:
-            case WM_OP_BLOCK:
-            case WM_OP_LOOP: break;
-            case WM_OP_BR:
-                reg_flush(o);
-                head_cell = o->count;
-                if (!mine[0].keep || !mine[0].drop)
-                {
-                    reg_head(o, WM_R_BR0, 0);
-                    FIXUP_HEAD(mine[0].pc);
-                    break;
-                }
-                reg_head(o, WM_R_BR, top);
-                FIXUP(mine[0].pc);
-                reg_put(o, mine[0].keep | (mine[0].drop << 16));
-                break;
-            /* if branches past its body when the condition is 0, br_if to its label when it is not. */
-            case WM_OP_IF:
-            case WM_OP_BR_IF:
-            {
-                RegValue c;
-                uint32_t cs, operands;
-                uint8_t kind;
-                int is_if = op == WM_OP_IF;
-                /* br_if moves values only when some are kept and some dropped: else the short records. */
-                int moves = !is_if && mine[0].keep && mine[0].drop;
-                if (!moves && reg_fused_compare(o, is_if, &kind, &operands))
-                {
-                    reg_flush(o);
-                    head_cell = o->count;
-                    reg_head(o, kind, 0);
-                    reg_put(o, operands);
-                    FIXUP_HEAD(mine[0].pc);
-                    break;
-                }
-                c = reg_peek(o, h, 0);
-                reg_pop(o, 1);
-                cs = reg_slot(o, c);
-                reg_flush(o);
-                head_cell = o->count;
-                reg_head(o, is_if ? WM_R_BR_UNLESS : moves ? WM_R_BR_IF : WM_R_BR_IF0, cs);
-                FIXUP(mine[0].pc);
-                if (moves)
-                {
-                    reg_put(o, mine[0].keep | (mine[0].drop << 16));
-                    reg_put(o, top - 1u);
-                }
-                break;
-            }
-            case WM_OP_BR_TABLE:
-            {
-                RegValue c = reg_peek(o, h, 0);
-                uint32_t cs;
-                reg_pop(o, 1);
-                cs = reg_slot(o, c);
-                reg_flush(o);
-                head_cell = o->count;
-                reg_head(o, WM_R_BR_TABLE, cs);
-                reg_put(o, sides - 1u);
-                reg_put(o, top - 1u);
-                for (uint32_t i = 0; i < sides; ++i)
-                {
-                    FIXUP(mine[i].pc);
-                    reg_put(o, mine[i].keep | (mine[i].drop << 16));
-                }
-                break;
-            }
-            case WM_OP_RETURN:
-                reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
-                reg_flush(o);
-                reg_head(o, WM_R_RETURN, top);
-                break;
-            case WM_OP_CALL:
-            {
-                uint32_t index = wm_leb_u32(&p);
-                reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
-                reg_flush(o);
-                /* Within the instance a call needs no object (decision 33): the record names the code. */
-                if (index >= m->func_imports)
-                    reg_head(o, WM_R_CALL_OWN, index - m->func_imports);
-                else
-                    reg_head(o, WM_R_CALL, index);
-                reg_put(o, top);
-                break;
-            }
-            case WM_OP_CALL_INDIRECT:
-            {
-                uint32_t t = wm_leb_u32(&p);
-                reg_entry(o, (uint32_t)(start - m->bytes), at_cell, 1, (uint32_t)(mine - side), top);
-                reg_flush(o);
-                reg_head(o, WM_R_CALL_INDIRECT, m->types[t].canon);
-                reg_put(o, wm_leb_u32(&p));
-                reg_put(o, top);
-                break;
-            }
-            case WM_OP_DROP:
-                if (o->pending && h - hn == 1u)
-                    reg_pop(o, 1);
-                else
-                    reg_flush(o);
-                break;
-            case WM_OP_SELECT:
-            case WM_OP_SELECT_T:
-                if (h - hn == 2u)
-                {
-                    RegValue c = reg_peek(o, h, 0), b = reg_peek(o, h, 1), a = reg_peek(o, h, 2);
-                    uint32_t cs, bs, as;
-                    reg_pop(o, 3);
-                    cs = reg_slot(o, c), bs = reg_slot(o, b), as = reg_slot(o, a);
-                    head_cell = o->count;
-                    reg_head(o, WM_R_SELECT1, frame_base + hn - 1u);
-                    reg_put(o, as | (bs << 16));
-                    reg_put(o, cs);
-                    reg_made(o, head_cell, frame_base + hn - 1u);
-                }
-                else
-                {
-                    reg_flush(o);
-                    reg_head(o, WM_R_SELECT, h - hn - 1u);
-                    reg_put(o, top);
-                }
-                break;
-            case WM_OP_LOCAL_GET:
-            case WM_OP_LOCAL_SET:
-            case WM_OP_LOCAL_TEE:
-            {
-                uint32_t local = wm_leb_u32(&p);
-                uint32_t slot = code->local_offsets ? code->local_offsets[local] : local;
-                uint32_t width = local_width(code, local);
-                if (width != 1u)
-                {
-                    reg_flush(o);
-                    reg_head(o, op == WM_OP_LOCAL_GET ? WM_R_LOCAL_GET_W : WM_R_LOCAL_SET_W, slot);
-                    /* get: to the top; set and tee: from the values below it (tee leaves them there). */
-                    reg_put(o, width);
-                    reg_put(o, top);
-                    break;
-                }
-                if (op == WM_OP_LOCAL_GET)
-                {
-                    reg_push(o, P_LOCAL, slot, top);
-                    o->last = UINT32_MAX;
-                    break;
-                }
-                {
-                    RegValue v = reg_peek(o, h, 0);
-                    int was_pending = o->pending > 0;
-                    if (v.kind == P_LOCAL && v.value == slot)
-                    {
-                        if (op == WM_OP_LOCAL_SET)
-                            reg_pop(o, 1);
-                        break;
-                    }
-                    reg_pop(o, 1);
-                    /* The record that made the value writes the local instead, when nothing pending reads it. */
-                    if (was_pending && v.kind == P_SLOT && o->last != UINT32_MAX && o->last_slot == v.slot)
-                    {
-                        int read = 0;
-                        for (uint32_t i = 0; i < o->pending; ++i)
-                            read |= o->pend[i].kind == P_LOCAL && o->pend[i].value == slot;
-                        if (!read)
-                        {
-                            REG_CELL(o, o->last).u32 = (REG_CELL(o, o->last).u32 & 0xFFFFu) | (slot << 16);
-                            o->last = UINT32_MAX;
-                            if (op == WM_OP_LOCAL_TEE)
-                                reg_push(o, P_LOCAL, slot, v.slot);
-                            break;
-                        }
-                    }
-                    reg_before_write(o, slot);
-                    reg_mov(o, slot, &v);
-                    o->last = UINT32_MAX;
-                    if (op == WM_OP_LOCAL_TEE)
-                        reg_push(o, P_LOCAL, slot, v.slot);
-                }
-                break;
-            }
-            case WM_OP_GLOBAL_GET:
-            case WM_OP_GLOBAL_SET:
-            {
-                uint32_t g = wm_leb_u32(&p);
-                if (wm_type_slots(m->globals[g].type) == 1u)
-                {
-                    if (op == WM_OP_GLOBAL_GET)
-                    {
-                        reg_head(o, WM_R_GLOBAL_GET1, top);
-                        reg_put(o, g);
-                        reg_made(o, head_cell, top);
-                    }
-                    else
-                    {
-                        RegValue v = reg_peek(o, h, 0);
-                        uint32_t vs;
-                        reg_pop(o, 1);
-                        vs = reg_slot(o, v);
-                        reg_head(o, WM_R_GLOBAL_SET1, g);
-                        reg_put(o, vs);
-                    }
-                    break;
-                }
-                reg_flush(o);
-                reg_head(o, op == WM_OP_GLOBAL_GET ? WM_R_GLOBAL_GET : WM_R_GLOBAL_SET, g);
-                reg_put(o, top);
-                break;
-            }
-            case WM_OP_TABLE_GET:
-            case WM_OP_TABLE_SET:
-                reg_flush(o);
-                reg_head(o, op == WM_OP_TABLE_GET ? WM_R_TABLE_GET : WM_R_TABLE_SET, wm_leb_u32(&p));
-                reg_put(o, top);
-                break;
-            case WM_OP_MEMORY_SIZE:
-                reg_flush(o);
-                ++p;
-                reg_head(o, WM_R_MEMORY_SIZE, top);
-                break;
-            case WM_OP_MEMORY_GROW:
-                reg_flush(o);
-                ++p;
-                reg_head(o, WM_R_MEMORY_GROW, top - 1u);
-                break;
-            case WM_OP_I32_CONST:
-            {
-                int64_t c = (int64_t)wm_leb_s64(&p);
-                reg_push(o, P_CONST, (uint32_t)c, top);
-                o->last = UINT32_MAX;
-                break;
-            }
-            case WM_OP_F32_CONST:
-            {
-                uint32_t bits = 0;
-                for (uint32_t i = 0; i < 4u; ++i)
-                    bits |= (uint32_t)WM_RD8(p + i) << (8u * i);
-                reg_push(o, P_CONST, bits, top);
-                o->last = UINT32_MAX;
-                break;
-            }
-            case WM_OP_I64_CONST:
-            case WM_OP_F64_CONST:
-            {
-                uint64_t bits = 0;
-                if (op == WM_OP_I64_CONST)
-                    bits = wm_leb_s64(&p);
-                else
-                    for (uint32_t i = 0; i < 8u; ++i)
-                        bits |= (uint64_t)WM_RD8(p + i) << (8u * i);
-                reg_flush(o);
-                reg_head(o, WM_R_MOVC64, top);
-                reg_put(o, (uint32_t)bits);
-                reg_put(o, (uint32_t)(bits >> 32));
-                break;
-            }
-            case WM_OP_REF_NULL:
-            case WM_OP_REF_IS_NULL:
-            case WM_OP_REF_FUNC:
-                reg_flush(o);
-                reg_head(o, op == WM_OP_REF_NULL ? WM_R_REF_NULL : op == WM_OP_REF_IS_NULL ? WM_R_REF_IS_NULL : WM_R_REF_FUNC,
-                         op == WM_OP_REF_FUNC ? wm_leb_u32(&p) : 0u);
-                reg_put(o, top);
-                break;
-            case WM_OP_PREFIX_FC:
-            {
-                uint32_t sub = wm_leb_u32(&p);
-                reg_flush(o);
-                if (sub <= WM_FC_I64_TRUNC_SAT_F64_U)
-                {
-                    reg_head(o, WM_R_SAT, sub);
-                    reg_put(o, top);
-                }
-                else
-                {
-                    reg_head(o, WM_R_MISC, sub);
-                    reg_put(o, (uint32_t)(p - m->bytes));
-                    reg_put(o, top);
-                }
-                break;
-            }
-            default:
-            {
-                uint8_t ss, sc, arity;
-                if (op >= WM_OP_I32_LOAD && op <= WM_OP_I64_STORE32)
-                {
-                    uint32_t offset;
-                    uint8_t load = 0, store = 0;
-                    uint32_t before_pending = o->pending;
-                    if (find && !find->found)
-                        memcpy(find->before, o->pend, o->pending * sizeof(RegValue));
-                    wm_leb_u32(&p);
-                    offset = wm_leb_u32(&p);
-                    switch (op)
-                    {
-#define WM_ACCESS_LOAD(NAME) load = WM_R_##NAME
-#define WM_ACCESS_STORE(NAME) store = WM_R_##NAME
-#define WM_RECORD_ACCESS(NAME, name, OP, TYPE, KIND)                                                                  \
-    case OP: WM_ACCESS_##KIND(NAME); break;
-#include "wm_defs.def"
-#undef WM_ACCESS_LOAD
-#undef WM_ACCESS_STORE
-                        default: break;
-                    }
-                    if (load && offset <= 0xFFFFu)
-                    {
-                        RegValue a = reg_peek(o, h, 0);
-                        uint32_t as;
-                        reg_pop(o, 1);
-                        as = reg_slot(o, a);
-                        head_cell = o->count;
-                        reg_head(o, load, top - 1u);
-                        reg_put(o, as | (offset << 16));
-                        reg_made(o, head_cell, top - 1u);
-                    }
-                    else if (store && offset <= 0xFFFFu)
-                    {
-                        RegValue v = reg_peek(o, h, 0), a = reg_peek(o, h, 1);
-                        uint32_t vs, as;
-                        reg_pop(o, 2);
-                        vs = reg_slot(o, v), as = reg_slot(o, a);
-                        head_cell = o->count;
-                        reg_head(o, store, offset);
-                        reg_put(o, as | (vs << 16));
-                        o->last = UINT32_MAX;
-                    }
-                    else
-                    {
-                        reg_flush(o);
-                        reg_head(o, offset <= 0xFFFFu ? WM_R_ACCESS : WM_R_ACCESS_FAR, op);
-                        if (offset <= 0xFFFFu)
-                            reg_put(o, top | (offset << 16));
-                        else
-                        {
-                            reg_put(o, top);
-                            reg_put(o, offset);
-                        }
-                    }
-                    if (find && !find->found && (load || store) && offset <= 0xFFFFu && head_cell == find->cell)
-                    {
-                        find->found = 1;
-                        find->offset = (uint32_t)(start - m->bytes);
-                        find->height = h;
-                        find->pending = before_pending;
-                        memcpy(find->pend, find->before, before_pending * sizeof(RegValue));
-                    }
-                }
-                else if (op >= WM_OP_I32_EQZ && op <= WM_OP_I64_EXTEND32_S && reg_i32(op, &ss, &sc, &arity))
-                {
-                    RegValue b = reg_peek(o, h, 0), a = arity == 2u ? reg_peek(o, h, 1) : b;
-                    uint32_t d = frame_base + hn - 1u;
-                    reg_pop(o, arity);
-                    if (arity == 2u && a.kind == P_CONST && b.kind != P_CONST && reg_commutes(op))
-                    {
-                        RegValue t = a;
-                        a = b, b = t;
-                    }
-                    if (arity == 2u && b.kind == P_CONST && fits16((int32_t)b.value))
-                    {
-                        uint32_t as = reg_slot(o, a);
-                        head_cell = o->count;
-                        reg_head(o, sc, d);
-                        reg_put(o, as | (b.value << 16));
-                    }
-                    else
-                    {
-                        uint32_t as = reg_slot(o, a), bs = arity == 2u ? reg_slot(o, b) : as;
-                        head_cell = o->count;
-                        reg_head(o, ss, d);
-                        reg_put(o, as | (bs << 16));
-                    }
-                    reg_made(o, head_cell, d);
-                }
-                else if (op >= WM_OP_I32_EQZ && op <= WM_OP_I64_EXTEND32_S)
-                {
-                    reg_flush(o);
-                    reg_head(o, WM_R_NUMERIC, op);
-                    reg_put(o, top);
-                }
-                else
-                    o->error = WM_FAIL_IN(engine, INSTRUCTION_NOT_KNOWN);
-            }
-        }
-        /* What ends a segment: the next instruction starts one. */
-        need_seg |= op == WM_OP_UNREACHABLE || op == WM_OP_IF || (op >= WM_OP_BR && op <= WM_OP_CALL_INDIRECT);
-        p = next;
-    }
-#undef FIXUP
-#undef FIXUP_HEAD
-#undef FIXUP_AT
-    if (seg_cell != UINT32_MAX && !o->error && !o->scratch)
-        o->cells[seg_cell].u32 = (o->cells[seg_cell].u32 & 0xFFFFu) | ((seg_count > 0xFFFFu ? 0xFFFFu : seg_count) << 16);
-    for (uint32_t i = 0; !o->error && !o->finding && i < fixup_count; ++i)
-    {
-        const RegLabel* l = reg_label(labels, label_count, fixups[i].pc);
-        if (!l || l->cell == UINT32_MAX)
-            o->error = WM_FAIL_IN(engine, BRANCH_CANNOT_BE_PLACED);
-        else if (o->scratch)
-            continue;
-        else if (fixups[i].in_head)
-            o->cells[fixups[i].cell].u32 = (o->cells[fixups[i].cell].u32 & 0xFFFFu) |
-                                          ((uint32_t)(uint16_t)(int16_t)((int32_t)l->cell - (int32_t)fixups[i].head) << 16);
-        else
-            o->cells[fixups[i].cell].s32 = (int32_t)l->cell - (int32_t)fixups[i].head;
-    }
-    if (!o->error && !o->finding)
-        reg_map(o, (uint32_t)(code->body - m->bytes));
-    if (!o->error && o->count > 0x7FFFu)
-        o->error = E_DOES_NOT_FIT(engine);
-    if (!o->error && !o->finding)
-        code->cells = (uint16_t)o->count;
-    if (!o->error && !o->scratch && o->count)
-    {
-        /* The cells were written in the code area: they become the records, cut to their size. */
-        code->own = wm_area_end(engine, code, o->count);
-        code->record_cells = (uint16_t)o->count;
-        code->mapped = 0;
-        o->cells = NULL;
-    }
-    if (o->scratch)
-        wm_free(o->cells);
-    else if (o->cells)
-        wm_area_cancel(engine);
-    wm_free(o->places);
-    wm_free(fixups);
-    wm_free(heights);
-    wm_free(labels);
-    error = o->error;
-    wm_free(o);
-    return error;
-}
-
-/* Side table entries owned by the instructions of code before offset (in the module). */
-uint32_t wm_reg_sides_before(const WmModule* m, const WmCode* code, uint32_t offset)
-{
-    uint32_t count = 0;
-    for (const uint8_t* p = code->body; p <= code->end && (uint32_t)(p - m->bytes) < offset;)
-    {
-        uint32_t cells, sides;
-        p = step(code, p, &cells, &sides);
-        count += sides;
-    }
-    return count;
-}
-
-/* The function's side table entries, from 0, in its tail. */
-static int reg_side_make(WmModule* m, WmCode* code)
-{
-    WmEngine* engine = wm_engine_of_module(m);
-    WmTail* tail = (WmTail*)wm_engine_calloc(engine, 1, sizeof(WmTail));
-    int result;
-    if (!tail)
-        return E_MEMORY_IN(wm_engine_of_module(m));
-    /* Its entries kept in the module's table (wm_fast_predecode): used there. */
-    if (code->unchecked)
-        tail->side = m->side + code->side;
-    else if ((result = wm_code_side(m, (uint32_t)(code - m->codes), &tail->side)))
-    {
-        wm_free(tail);
-        return result;
-    }
-    /* A function without branches has no entries: one all the same, so a frame in place never has st NULL (a caller of the register loop). */
-    if (!tail->side && !(tail->side = (WmSide*)wm_engine_calloc(engine, 1, sizeof(WmSide))))
-    {
-        wm_free(tail);
-        return E_MEMORY_IN(wm_engine_of_module(m));
-    }
-    code->tail = tail;
-    return 0;
-}
-
-int wm_reg_side(WmModule* m, WmCode* code, WmTail** out)
-{
-    int result = 0;
-    ++code->pinned;
-    /* The heap refused: again while the code cache can let something go, as wm_code_make does for records. */
-    while (!code->tail && (result = reg_side_make(m, code)) && result == -WM_ENOMEM && wm_code_drop_one_in(wm_engine_of_module(m)))
-        ;
-    --code->pinned;
-    *out = code->tail;
-    return result;
-}
-
-void wm_reg_tail_free(WmCode* code)
-{
-    if (!code->tail)
-        return;
-    /* Entries in the module's table are the module's. */
-    if (!code->unchecked)
-        wm_free(code->tail->side);
-    wm_free(code->tail);
-    code->tail = NULL;
-}
-
-/* Reading the records' map (reg_map): byte at of the cells after the records. */
-static uint32_t place_byte(const WmCell* map, uint32_t at) { return (map[at >> 2].u32 >> (8u * (at & 3u))) & 0xFFu; }
-
-static uint32_t place_u16(const WmCell* map, uint32_t at) { return place_byte(map, at) | place_byte(map, at + 1u) << 8; }
-
-static uint32_t place_leb(const WmCell* map, uint32_t* at)
-{
-    uint32_t value = 0, byte, shift = 0;
-    do
-    {
-        byte = place_byte(map, (*at)++);
-        value |= (byte & 0x7Fu) << shift;
-        shift += 7;
-    } while (byte & 0x80u);
-    return value;
-}
-
-/* Where a reading of the map stands: the next place's number and its first byte. */
-typedef struct
-{
-    const WmCell* map;
-    uint32_t count, i, at;
-} PlaceRead;
-
-/* The next place into out (which holds the one before it, unless it starts a checkpoint): 0 past the last. */
-static int place_next(const WmModule* m, const WmCode* code, PlaceRead* r, WmPlace* out)
-{
-    uint32_t step;
-    if (r->i == r->count)
-        return 0;
-    if (r->i % REG_MAP_EVERY == 0)
-    {
-        uint32_t c = 4u + 8u * (r->i / REG_MAP_EVERY);
-        out->offset = (uint32_t)(code->body - m->bytes) + place_u16(r->map, c);
-        out->cell = place_u16(r->map, c + 2u);
-        out->sides = place_u16(r->map, c + 4u);
-    }
-    ++r->i;
-    step = place_leb(r->map, &r->at);
-    out->offset += step >> 1;
-    out->charge = (uint8_t)(step & 1u);
-    out->cell += place_leb(r->map, &r->at);
-    out->sides += place_leb(r->map, &r->at);
-    out->top = place_leb(r->map, &r->at);
-    return 1;
-}
-
-/*
- * The first place whose cell (by_cell) or offset is at least key: 1, or 0
- * when there is none. By halves over the checkpoints, then in steps from
- * the last one below key; r goes on after it.
- */
-static int place_seek(const WmModule* m, const WmCode* code, int by_cell, uint32_t key, PlaceRead* r, WmPlace* out)
-{
-    uint32_t checkpoints, body = (uint32_t)(code->body - m->bytes), low = 0, high;
-    r->map = code->records + code->records[code->record_cells - 1u].u32;
-    r->count = place_u16(r->map, 0);
-    high = checkpoints = place_u16(r->map, 2);
-    while (low < high)
-    {
-        uint32_t mid = low + (high - low) / 2u, c = 4u + 8u * mid;
-        if ((by_cell ? place_u16(r->map, c + 2u) : body + place_u16(r->map, c)) < key)
-            low = mid + 1u;
-        else
-            high = mid;
-    }
-    low = low ? low - 1u : 0;
-    r->i = low * REG_MAP_EVERY;
-    r->at = 4u + 8u * checkpoints + place_u16(r->map, 4u + 8u * low + 6u);
-    /* From a checkpoint, which sets all that steps. */
-    out->offset = out->cell = out->sides = 0;
-    while (place_next(m, code, r, out))
-        if ((by_cell ? out->cell : out->offset) >= key)
-            return 1;
-    return 0;
-}
-
-/* The place after out into next (offset UINT32_MAX: none), r at out. */
-static void place_after(const WmModule* m, const WmCode* code, PlaceRead* r, const WmPlace* out, WmPlace* next)
-{
-    *next = *out;
-    if (!place_next(m, code, r, next))
-        next->offset = UINT32_MAX;
-}
-
-int wm_place_at_cell(const WmModule* m, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next)
-{
-    PlaceRead r;
-    if (!place_seek(m, code, 1, cell, &r, out))
-        return 0;
-    /* A segment's SEG: a call or return at its first instruction comes after it. */
-    while (out->cell == cell && out->charge)
-        if (!place_next(m, code, &r, out))
-            return 0;
-    if (out->cell != cell)
-        return 0;
-    if (next)
-        place_after(m, code, &r, out, next);
-    return 1;
-}
-
-int wm_place_near(const WmModule* m, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next)
-{
-    PlaceRead r;
-    WmPlace at;
-    if (!place_seek(m, code, 0, offset, &r, &at))
-    {
-        if (next)
-            next->offset = UINT32_MAX;
-        return 0;
-    }
-    if (at.offset == offset)
-    {
-        *out = at;
-        if (next)
-            place_after(m, code, &r, &at, next);
-        return 1;
-    }
-    if (next)
-        *next = at;
-    return 0;
-}
-
-/*
- * The stack machine's frame at the access whose record is at cell: what was
- * pending there goes into its slots, and the access's offset and the
- * stack's top (fp-relative) come back. The function is translated again.
- */
-static int reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top)
-{
-    WmEngine* engine = wm_engine_of_module(m);
-    RegFind* find = (RegFind*)wm_engine_calloc(engine, 1, sizeof(RegFind));
-    int result;
-    uint32_t index = (uint32_t)(code - m->codes);
-    const WmType* type = &m->types[m->func_types[m->func_imports + index]];
-    if (!find)
-        return E_MEMORY_IN(wm_engine_of_module(m));
-    find->cell = cell;
-    result = reg_translate(engine, m, code, code->tail->side, find, 0);
-    if (!result && !find->found)
-        result = WM_FAIL_IN(wm_engine_of_module(m), NO_ACCESS_AT_STOP);
-    if (!result)
-    {
-        for (uint32_t i = 0; i < find->pending; ++i)
-            if (find->pend[i].kind != P_SLOT)
-                fp[find->pend[i].slot] = find->pend[i].kind == P_CONST ? find->pend[i].value : fp[find->pend[i].value];
-        *offset = find->offset;
-        *top = type->param_slots + code->local_slots + find->height;
-    }
-    wm_free(find);
-    return result;
-}
-
-int wm_reg_stack_at(WmModule* m, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top)
-{
-    int result;
-    ++code->pinned;
-    while ((result = reg_stack_at(m, code, cell, fp, offset, top)) && result == -WM_ENOMEM &&
-           wm_code_drop_one_in(wm_engine_of_module(m)))
-        ;
-    --code->pinned;
-    return result;
-}
-
-
-/*
- * Predecoding only speeds the module up. Whether every function can be
- * predecoded is found when the first instance has its memory: each one is
- * translated once, its records counted and not kept (code->cells; other
- * modules' records go if there is no room for the translation), and the
- * side table goes too. The records the module then
- * runs on are made at each function's first call, from its side table
- * entries made again (wm_code_side), and come and go with the code cache
- * (wm_code.c). A module that cannot be predecoded, or without the memory to
- * try, runs in place. Reached through the module's engine (decision 29).
- */
-void wm_fast_predecode(WmModule* m)
-{
-    int predecoded = 0;
-    uint32_t defined = m->func_count - m->func_imports;
-    if (m->predecode_tried)
-        return;
-    m->predecode_tried = 1;
-    /* A code image was made from these functions: they can be (wm_code_image_map checked it). */
-    for (uint32_t i = 0; !predecoded && !m->image && i < defined; ++i)
-    {
-        predecoded = wm_code_make(m, &m->codes[i], m->side + m->codes[i].side, 0);
-        /* No room for its records now: the function's, not the module's; it runs in place while they find none (decision 21). */
-        if (predecoded == -WM_ENOMEM)
-            m->codes[i].unchecked = 1, predecoded = 0;
-    }
-    m->predecode_result = predecoded;
-    if (!predecoded)
-    {
-        /*
-         * Records are made again from the function's entries, made again too
-         * (wm_code_side): only their count stays. A function without room
-         * for its records keeps its entries here instead, counted from its
-         * own first as wm_code_side gives them, so it runs in place, and its
-         * records are made, with no heap for them (decision 21).
-         */
-        int kept = 0;
-        for (uint32_t i = 0; i < defined; ++i)
-            if (m->codes[i].unchecked)
-            {
-                uint32_t end = i + 1u < defined ? m->codes[i + 1u].side : m->side_count;
-                for (uint32_t s = m->codes[i].side; s < end; ++s)
-                    m->side[s].st = (wm_side_t)(m->side[s].st - m->codes[i].side);
-                kept = 1;
-            }
-        if (!kept)
-        {
-            wm_free(m->side);
-            m->side = NULL;
-        }
-        wm_code_add_module(m);
-    }
-}
-
-/* Settled once, before the first instance: predecoded when the register loop was added by then, in place for good if not. */
-void wm_module_predecode(WmModule* m)
-{
-    const WmFast* fast = wm_engine_of_module(m)->fast;
-    if (fast)
-        fast->predecode(m);
-    else if (!m->predecode_tried)
-    {
-        m->predecode_tried = 1;
-        m->predecode_result = WM_FAIL_IN(wm_engine_of_module(m), FAST_NOT_LISTED);
-    }
-}
-
+static void una2(Tr* T, uint8_t k) { Val a = pop(T, I64); U s = slot(T, &a), at = op1(T, OP_ALU2 | k, s, s, dst(T)); result(T, I64, at); }
 #endif
+#if WM_TWO_SLOTS
+static void fn(Tr* T, U op, uint8_t in, unsigned n, uint8_t out)
+{
+    U sa, sb = 0, at;
+    Val b = {0}, a;
+    if (n == 2) b = pop(T, in);
+    a = pop(T, in);
+    sa = slot(T, &a);
+    if (n == 2) sb = slot(T, &b);
+    at = op2(T, OP_FN, sa, sb, dst(T), op);
+    result(T, out, at);
+}
+#endif
+static void numeric(Tr* T, uint8_t op)
+{
+    static const uint8_t cmp[10] WM_ROM = {K_EQ, K_NE, K_LTS, K_LTU, K_GTS, K_GTU, K_LES, K_LEU, K_GES, K_GEU};
+    static const uint8_t ari[18] WM_ROM = {K_CLZ, K_CTZ, K_POPCNT, K_ADD, K_SUB, K_MUL, K_DIVS, K_DIVU, K_REMS, K_REMU, K_AND, K_OR, K_XOR, K_SHL, K_SHRS, K_SHRU, K_ROTL, K_ROTR};
+    if (op == 0x45) eqz(T);
+    else if (op >= 0x46 && op <= 0x4F) bin(T, WM_ROM8(cmp + (op - 0x46)));
+    else if (op >= 0x67 && op <= 0x69) una(T, WM_ROM8(ari + (op - 0x67)));
+    else if (op >= 0x6A && op <= 0x78) bin(T, WM_ROM8(ari + (op - 0x67)));
+    else if (op == 0xC0) una(T, K_EXT8);
+    else if (op == 0xC1) una(T, K_EXT16);
+#if WM_HAS_I64
+    else if (op == 0x50) { push(T, I64, AT_CONST, 0); bin2(T, K_EQ); }
+    else if (op >= 0x51 && op <= 0x5A) bin2(T, WM_ROM8(cmp + (op - 0x51)));
+    else if (op >= 0x79 && op <= 0x7B) una2(T, WM_ROM8(ari + (op - 0x79)));
+    else if (op >= 0x7C && op <= 0x8A) bin2(T, WM_ROM8(ari + (op - 0x79)));
+    else if (op >= 0xC2 && op <= 0xC4) una2(T, op == 0xC2 ? K_EXT8 : op == 0xC3 ? K_EXT16 : K_EXT32);
+    else if (op == 0xA7) fn(T, op, I64, 1, I32);
+    else if (op == 0xAC || op == 0xAD) fn(T, op, I32, 1, I64);
+#if WM_HAS_FLOAT
+    else if (op >= 0x5B && op <= 0x60) fn(T, op, F32, 2, I32);
+    else if (op >= 0x61 && op <= 0x66) fn(T, op, F64, 2, I32);
+    else if (op >= 0x8B && op <= 0x98) fn(T, op, F32, op >= 0x92 ? 2 : 1, F32);
+    else if (op >= 0x99 && op <= 0xA6) fn(T, op, F64, op >= 0xA0 ? 2 : 1, F64);
+    else if (op == 0xA8 || op == 0xA9) fn(T, op, F32, 1, I32);
+    else if (op == 0xAA || op == 0xAB) fn(T, op, F64, 1, I32);
+    else if (op == 0xAE || op == 0xAF) fn(T, op, F32, 1, I64);
+    else if (op == 0xB0 || op == 0xB1) fn(T, op, F64, 1, I64);
+    else if (op == 0xB2 || op == 0xB3) fn(T, op, I32, 1, F32);
+    else if (op == 0xB4 || op == 0xB5) fn(T, op, I64, 1, F32);
+    else if (op == 0xB6) fn(T, op, F64, 1, F32);
+    else if (op == 0xB7 || op == 0xB8) fn(T, op, I32, 1, F64);
+    else if (op == 0xB9 || op == 0xBA) fn(T, op, I64, 1, F64);
+    else if (op == 0xBB) fn(T, op, F32, 1, F64);
+    else if (op >= 0xBC && op <= 0xBF) {
+        /* The bits as they are: only the type changes. */
+        static const uint8_t in[4] WM_ROM = {F32, F64, I32, I64}, out[4] = {I32, I64, F32, F64};
+        Val a = pop(T, WM_ROM8(in + (op - 0xBC)));
+        if (a.where != AT_LOCAL) home(T, &a);
+        if (a.where == AT_LOCAL) push(T, WM_ROM8(out + (op - 0xBC)), AT_LOCAL, a.v); else push(T, WM_ROM8(out + (op - 0xBC)), AT_HOME, 0);
+    }
+#endif
+#endif
+    else FAIL(ILLEGAL_OPCODE);
+}
+
+/* ---- memory ---- */
+static void memory(Tr* T) { if (!T->m->memory_count) FAIL(UNKNOWN_MEMORY); }
+static void memarg(Tr* T, unsigned size_log, uint32_t* off) { memory(T); CHECK(num(T) <= size_log, ALIGNMENT_LARGER_THAN_NATURAL); *off = leb(T); }
+static void mem_op(Tr* T, uint8_t op)
+{
+    static const uint8_t log2of[23] WM_ROM = {2, 3, 2, 3, 0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 2, 3, 2, 3, 0, 1, 0, 1, 2};
+    int store = op >= 0x36;
+    uint8_t type = op == 0x2A || op == 0x38 ? F32 : op == 0x2B || op == 0x39 ? F64
+                 : op == 0x29 || (op >= 0x30 && op <= 0x35) || op == 0x37 || op >= 0x3C ? I64 : I32;
+    uint32_t off;
+    U sa, sv = 0, at, k;
+    Val v = {0}, a;
+    memarg(T, WM_ROM8(log2of + (op - 0x28)), &off);
+    if (store) v = pop(T, type);
+    a = pop(T, I32);
+    sa = slot(T, &a);
+    if (store) sv = slot(T, &v);
+    if (T->c->dead) { if (!store) push(T, type, AT_HOME, 0); return; }
+    if (!store) sv = dst(T);
+#if WM_HAS_I64
+    if (type == I64 || type == F64) {
+        at = op2(T, OP_MEMX, sa, op, sv, off);
+    } else
+#else
+    if (type != I32) FAIL(ILLEGAL_OPCODE);
+#endif
+    {
+        k = store ? (op == 0x3A ? 6 : op == 0x3B ? 7 : 5) : op >= 0x2C ? op - 0x2Cu + 1 : 0;
+        at = off < 256 ? op1(T, OP_LD + k, sa, (uint8_t)off, sv) : op2(T, OP_LDF + k, sa, 0, sv, off);
+    }
+    if (!store) result(T, type, at);
+}
+
+/* ---- locals and globals ---- */
+/* Local K: its first slot and type. */
+static U local(Tr* T, U k, uint8_t* type)
+{
+    const uint8_t* p = T->locals;
+    U s = 0;
+    for (U i = 0; i < T->type->param_count; ++i) { *type = WM_RD8(T->type->params + i); if (i == k) return s; s += width(*type); }
+    k -= T->type->param_count;
+    s = T->nparam_slots + (T->wide ? WM_NEAR : 0);
+    for (U n = wm_leb_u32(&p); n; --n) {
+        U c = wm_leb_u32(&p);
+        *type = WM_RD8(p++);
+        if (k < c) return s + k * width(*type);
+        k -= c; s += c * width(*type);
+    }
+    FAIL(UNKNOWN_LOCAL);
+    return 0;
+}
+/* A fault is an observable instruction boundary even if the following local.set is not.
+   Only non-faulting operations can retire that write as part of themselves. */
+static int delays_fault(uint8_t op)
+{
+    if (op < 96 || op >= OP_ALU2) return (op & 31) >= K_DIVS;
+    return (op >= OP_LD && op < OP_LDF + 8) || op == OP_MEMX || op == OP_FN;
+}
+static void set_local(Tr* T, U s, uint8_t type, int tee)
+{
+    Val x = pop(T, type);
+    U i;
+    if (T->c->dead) { if (tee) push(T, type, AT_HOME, 0); return; }
+    for (i = 0; i < T->n; ++i) if (T->s[i].where == AT_LOCAL && T->s[i].v == s) home(T, T->s + i); /* they read it as it was */
+    if (x.where == AT_LOCAL && x.v == s) { if (tee) push(T, type, AT_LOCAL, s); return; }
+    if (T->last && x.where == AT_HOME && T->lastdst == x.home && (s < 256)) {
+        U c = (U)wm_tape_cost(T->t, T->last) + T->acc;
+        if (c < 15 && !delays_fault((uint8_t)*word(T, T->last))) {
+            uint32_t* w = word(T, T->last);
+            *w = (*w & 0x00FFFFFFu) | W(0, 0, 0, s);
+            cost(T, T->last, c); T->segcost += T->acc; T->acc = 0; T->last = 0;
+            if (tee) push(T, type, AT_LOCAL, s);
+            return;
+        }
+    }
+    {
+        U last = T->last, end = T->t->n;
+        move(T, &x, s);
+        if (last && last + 1 == end && T->t->n == end + 1 && end % WM_LINE && x.where == AT_HOME && x.home < 256 && s < 256) {
+            uint32_t first = *word(T,last), second = *word(T,end);
+            unsigned load = (uint8_t)first;
+            if (load >= OP_LD && load <= OP_LD16U && first >> 24 == x.home && second == W(K_Y,0,x.home,s))
+                *word(T,last) = (first & 0x00FFFF00u) | (uint32_t)s << 24 | (OP_LOAD_WRITE + load - OP_LD);
+        }
+    }
+    if (tee) push(T, type, AT_LOCAL, s);
+}
+/* The instruction at hand begins a segment, all its operands in their slots: its place is one to stop at until it is done. */
+static void begins(Tr* T, U held) { seg_next(T); T->segat = T->now; look(T, held); T->acc = 1; pad(T, 3); }
+static void call(Tr* T, U type, U f, int indirect)
+{
+    Val idx = {0};
+    Sig g;
+    U i, base, si = 0;
+    if (indirect) { idx = pop(T, I32); }
+    g = sig_of(T, (int32_t)type);
+    for (i = g.np; i--;) pop(T, WM_RD8(g.params + i));
+    if (!T->c->dead) {
+        base = top_slot(T);
+        if (indirect || f < T->m->func_imports) --T->acc;
+        for (i = 0; i < T->n + g.np; ++i) home(T, T->s + i);
+        if (indirect) { home(T, &idx); begins(T, g.np + 1u); si = slot(T, &idx); }
+        if (!indirect && f < T->m->func_imports) {
+            begins(T, g.np); /* what answers may stop half way, the rest in its arguments' slots */
+            emit(T, 2, WX(OP_PORT, base), f, 0);
+        } else if (indirect) { if ((uint32_t)f > 0xFFFFF || (uint32_t)type > 0xFFFF) FAIL(OPERAND_TOO_LARGE); emit(T, 2, WH(OP_CALLI, si, T->m->types[type].canon), (uint32_t)f << 12 | base, 0); }
+        else {
+            emit(T, 2, WX(OP_CALL, base), f - T->m->func_imports, 0);
+        }
+        seg_close(T);
+        seg_open(T);
+    }
+    for (i = 0; i < g.nr; ++i) push(T, sig_res(&g, (int32_t)type, i), AT_HOME, 0);
+}
+
+/* ---- what is rare: one operation, its N operands and its result in slots that follow ---- */
+static void cold(Tr* T, uint8_t op, uint32_t imm, unsigned n, uint8_t a, uint8_t b, uint8_t c, uint8_t out)
+{
+    uint8_t types[3]; Val z[3]; U base, i;
+    types[0] = a, types[1] = b, types[2] = c;
+    for (i = n; i--;) z[i] = pop(T, types[i]);
+    base = top_slot(T);
+    if (n == 3 && op >= 8 && op <= 11) --T->acc;
+    { U at = base; for (i = 0; i < n; ++i) { z[i].home = (uint16_t)at; at += width(z[i].type); if (z[i].where != AT_HOME) home(T, z + i); } }
+    if (n == 3 && op >= 8 && op <= 11 && !T->c->dead) { for (i = 0; i < T->n; ++i) home(T, T->s + i); begins(T, 0); } /* it stops half way, what is left in its operands' slots */
+    emit(T, 2, W(OP_COLD, base, op, base >> 8), imm, 0);
+    if (n == 3 && op >= 8 && op <= 11 && !T->c->dead) seg_next(T); /* nothing else in its segment */
+    if (out) push(T, out, AT_HOME, 0);
+}
+static uint8_t table(Tr* T, U k) { if (k >= T->m->table_count) FAIL(UNKNOWN_TABLE); return T->m->tables[k].type; }
+
+/* ---- a function ---- */
+static void body(Tr* T, U f)
+{
+    U enter, params, i, n, ftype = T->m->func_types[f];
+    T->type = T->m->types + ftype;
+    T->locals = T->r.p;
+    params = T->type->param_slots;
+    if (params > 256 - WM_NEAR) FAIL(FRAME_TOO_LARGE);
+    T->nparam_slots = params;
+    T->nlocal_slots = params + (T->wide ? WM_NEAR : 0);
+    { uint32_t all = 0;
+      for (n = num(T); n; --n) {
+          uint32_t c = leb(T); uint8_t t = valtype(T);
+          if (t == WM_FUNCREF || t == WM_EXTERNREF) T->m->stack_refs = 1;
+          if ((all += c) < c) FAIL(TOO_MANY_LOCALS);
+          T->nlocal_slots += (c > 4000 ? 4000 : c) * width(t);
+          if (T->nlocal_slots > 4000) FAIL(TOO_MANY_LOCALS); /* 12 bits in a return address */
+      } }
+    if (T->nlocal_slots > 250 && !T->wide) longjmp(T->fail, WIDER);
+    T->func = f; T->n = 0; T->depth = 1; T->max = T->nlocal_slots; T->acc = 0; T->last = 0; T->near = 0; T->looked = 0;
+    T->c = (Ctl*)(void*)((uint8_t*)T->s + T->room) - 1;
+    *T->c = (Ctl){0, 0, 0, (int32_t)ftype, 0, 0};
+    enter = T->t->n;
+    put1(T, WH(OP_ENTER, params, T->nlocal_slots - params), 0);
+    put1(T, 0, 15);
+    seg_open(T);
+    while (T->depth) {
+        /* Materialize every live stack value at a packet boundary. Use the same
+           translator and tape whether the packet limit is small or large. */
+        if (T->seg &&
+            !T->c->dead && T->acc + T->segcost >= WM_SEGMENT) {
+            flush(T); seg_next(T);
+        }
+        if (T->seg && T->t->n == T->seg + 1 && !T->c->dead) look(T, 0);
+        T->now = (U)(T->r.p - T->body);
+        if (T->said->cut && T->now == T->said->cut && T->seg && !T->c->dead) { flush(T); seg_next(T); T->last = 0; if (T->said->look) look(T, 0); }
+        uint8_t op = u8(T);
+        ++T->acc;
+        if (T->c->dead) T->acc = 0;
+        if (op >= 0x45 && op <= 0xC4) { numeric(T, op); continue; }
+        if (op >= 0x28 && op <= 0x3E) { mem_op(T, op); continue; }
+        switch (op) {
+        case 0x00: emit(T, 1, OP_TRAP, 0, 0); dead(T); break;
+        case 0x01: T->last = 0; break;
+        case 0x02: case 0x03: case 0x04: {
+            int32_t type = sleb(T, 33);
+            if (type < 0) {
+                if (type != -64) { --T->r.p; valtype(T); }
+            }
+            if (op == 0x04) {
+                Val* x = T->n > T->c->height ? T->s + T->n - 1 : NULL; /* the condition last: what is under it goes home first */
+                if (!T->c->dead) {
+                    if (T->last && x && x->where == AT_HOME && x->home == T->lastdst) {
+                        U pend = 0;
+                        for (i = 0; i + 1 < T->n; ++i) pend |= T->s[i].where != AT_HOME;
+                        if (pend) for (i = 0; i < T->n; ++i) home(T, T->s + i);
+                    } else for (i = 0; i + 1 < T->n; ++i) home(T, T->s + i);
+                }
+                { U at = test(T, 0);
+                  if (!T->c->dead) { seg_close(T); seg_open(T); }
+                  open(T, op, type);
+                  T->c->other = at; }
+            } else {
+                flush(T);
+                open(T, op, type);
+                if (op == 0x03 && !T->c->dead) T->c->link = seg_next(T);
+            }
+            break;
+        }
+        case 0x05: {
+            Ctl* c = T->c; Sig s;
+            CHECK(c->op == 0x04, ELSE_WITHOUT_IF);
+            carried(T, c, 1);
+            { Sig r = sig_of(T, c->type); if (!c->dead) { NEED(T->n - c->height == r.nr); } else { for (i = r.nr; i--;) pop(T, sig_res(&r, c->type, i)); NEED(T->n == c->height); } }
+            if (!c->dead) { jump(T, c); seg_close(T); }
+            T->n = c->height;
+            s = sig_of(T, c->type);
+            c->op = 0x05;
+            c->dead = !c->other;
+            if (c->other) { U at = T->t->n; seg_open(T); bind(T, c->other, at); c->other = 0; }
+            for (i = 0; i < s.np; ++i) push(T, WM_RD8(s.params + i), AT_HOME, 0);
+            break;
+        }
+        case 0x0B: {
+            Ctl* c = T->c; Sig s = sig_of(T, c->type);
+            U meets = c->op == 0x03 ? 0 : c->link | c->other;
+            if (c->op == 0x04) { /* no else: the same types in and out */
+                NEED(s.np == s.nr);
+                for (i = 0; i < s.np; ++i) NEED(WM_RD8(s.params + i) == WM_RD8(s.results + i));
+            }
+            if (c->op == 0) {
+                /* the function: a value to return, checked as ret() does */
+                if (!c->dead) { NEED(T->n == s.nr); ret(T); seg_close(T); }
+                else { for (i = s.nr; i--;) pop(T, sig_res(&s, c->type, i)); NEED(T->n == 0); }
+                --T->depth;
+                break;
+            }
+            if (c->dead) { for (i = s.nr; i--;) pop(T, sig_res(&s, c->type, i)); NEED(T->n == c->height); }
+            else {
+                NEED(T->n - c->height == s.nr);
+                for (i = 0; i < s.nr; ++i) NEED(T->s[c->height + i].type == sig_res(&s, c->type, i));
+                if (meets) { --T->acc; flush(T); }
+            }
+            if (meets) {
+                U at;
+                /* A jump lands on the `end`, which counts in the piece after it. */
+                if (c->dead) { seg_open(T); at = T->seg; } else at = seg_next(T);
+                T->segat = T->now; /* before the `end` */
+                T->acc = 1;
+                bind(T, c->link, at);
+                bind(T, c->other, at);
+                c->dead = 0;
+            }
+            if (c->dead || meets) {
+                T->n = c->height;
+                { uint8_t d = c->dead & 1; U h = c->height;
+                  ++T->c; --T->depth;
+                  if (d && !T->c->dead) { T->c->dead = 1; }
+                  T->n = h; }
+                for (i = 0; i < s.nr; ++i) push(T, sig_res(&s, c->type, i), AT_HOME, 0);
+            } else { ++T->c; --T->depth; T->last = 0; }
+            break;
+        }
+        case 0x0C: { Ctl* c = label(T); if (c != T->c + T->depth - 1) carried(T, c, 1); jump(T, c); dead(T); break; }
+        case 0x0D: {
+            Ctl* c = label(T);
+            U at, need, fun = c == T->c + T->depth - 1;
+            settle(T);
+            if (T->c->dead) {
+                Sig s = sig_of(T, c->type); U k = brings(c, &s);
+                pop(T, I32);
+                for (i = k; i--;) pop(T, brought(c, &s, i));
+                for (i = 0; i < k; ++i) push(T, brought(c, &s, i), AT_HOME, 0);
+                break;
+            }
+            if (fun) { /* several results: at home before the jump, for both ways */
+                Sig s = sig_of(T, c->type);
+                if (s.nr > 1) { NEED(T->n - T->c->height > s.nr); for (i = 0; i < s.nr; ++i) home(T, T->s + T->n - 1 - s.nr + i); }
+            }
+            { Val x = pop(T, I32); need = fun || carried(T, c, 0); T->s[T->n++] = x; }
+            if (!need) {
+                at = test(T, 1);
+                point_link(word(T, at), c->link);
+                if (c->op != 0x03) c->link = at;
+                seg_close(T); seg_open(T);
+                break;
+            }
+            /* With values to carry: around them when it does not hold. Both ways leave the stack as it was. */
+            at = test(T, 0);
+            seg_close(T); seg_open_at(T, 0);
+            { Val keep = {0}; U k = T->n;
+              if (fun && k) keep = T->s[k - 1];
+              if (!fun) carried(T, c, 1);
+              jump(T, c);
+              if (fun && k) T->s[k - 1] = keep; }
+            seg_close(T);
+            { U to = T->t->n; seg_open(T); bind(T, at, to); }
+            break;
+        }
+        case 0x0E: {
+            U count = num(T), first, k, arity = 0;
+            Val x = pop(T, I32);
+            int live = !T->c->dead;
+            NEED(count < 65535);
+            if (live) { flush(T); { U sx = slot(T, &x); emit(T, 1, WH(OP_BRTAB, sx, count), 0, 0); } seg_close(T); }
+            first = T->t->n;
+            if (live) for (k = 0; k <= count; ++k) put1(T, OP_JMP, 0);
+            for (k = 0; k <= count; ++k) {
+                Ctl* c = label(T);
+                U need, fun = c == T->c + T->depth - 1;
+                { Sig s = sig_of(T, c->type); U a = brings(c, &s); if (!k) arity = a; NEED(a == arity); }
+                need = carried(T, c, 0);
+                if (!live) continue;
+                if (need || fun) {
+                    /* its values moved on a piece of its own, that costs nothing */
+                    U to = T->t->n;
+                    seg_open_at(T, 0);
+                    if (!fun) carried(T, c, 1);
+                    jump(T, c);
+                    seg_close(T);
+                    *word(T, first + k) = WX(OP_JMP, to);
+                } else {
+                    *word(T, first + k) = WX(OP_JMP, c->link);
+                    if (c->op != 0x03) c->link = first + k;
+                }
+            }
+            T->seg = 0;
+            dead(T);
+            break;
+        }
+        case 0x0F: ret(T); dead(T); break;
+        case 0x10: { U k = num(T); if (k >= T->m->func_count) FAIL(UNKNOWN_FUNCTION); call(T, T->m->func_types[k], k, 0); break; }
+        case 0x11: { U k = num(T), t = num(T); NEED(table(T, t) == FUNCREF); if (k >= T->m->type_count) FAIL(UNKNOWN_TYPE); call(T, k, t, 1); break; }
+        case 0x1A: pop(T, ANY); T->last = 0; break;
+        case 0x1B: case 0x1C: {
+            uint8_t want = ANY; Val c, a, b; U at, sa, sb, sc;
+            if (op == 0x1C) { CHECK(num(T) == 1, INVALID_RESULT_ARITY); want = valtype(T); }
+            c = pop(T, I32); b = pop(T, want); a = pop(T, want ? want : b.type);
+            if (!a.type) a.type = b.type;
+            NEED(want || (a.type != FUNCREF && a.type != EXTERNREF));
+            if (T->c->dead) { push(T, a.type, AT_HOME, 0); break; }
+            sa = slot(T, &a); sb = slot(T, &b); sc = slot(T, &c);
+            at = op2(T, width(a.type) == 2 ? OP_SEL2 : OP_SEL, sa, sb, dst(T), sc);
+            result(T, a.type, at);
+            break;
+        }
+        case 0x20: { uint8_t t = 0; U s = local(T, num(T), &t); if (T->c->dead) push(T, t, AT_HOME, 0); else push(T, t, AT_LOCAL, s); break; }
+        case 0x21: { uint8_t t = 0; U s = local(T, num(T), &t); set_local(T, s, t, 0); break; }
+        case 0x22: { uint8_t t = 0; U s = local(T, num(T), &t); set_local(T, s, t, 1); break; }
+        case 0x23: case 0x24: { /* its own have operations of their own, imported ones are one step further */
+            U s, k = num(T); uint8_t how, t, two; const WmGlobalType* gl;
+            if (k >= T->m->global_count) FAIL(UNKNOWN_GLOBAL);
+            gl = T->m->globals + k; t = gl->type; two = width(t) == 2;
+            how = gl->mutable_ | (k < T->m->global_imports) << 1;
+            s = how & 2 ? k : k - T->m->global_imports;
+            if (s > 0xFFFF) FAIL(OPERAND_TOO_LARGE);
+            if (op == 0x23) {
+                U d = dst(T), at = op1(T, how & 2 ? OP_FAR + 4 + 2 * two : two ? OP_GGET2 : OP_GGET, s, s >> 8, d);
+                result(T, t, at);
+            } else {
+                Val x; U sx;
+                CHECK(how & 1, GLOBAL_IS_IMMUTABLE);
+                x = pop(T, t); sx = slot(T, &x);
+                op1(T, how & 2 ? OP_FAR + 5 + 2 * two : two ? OP_GSET2 : OP_GSET, s, s >> 8, sx);
+            }
+            break;
+        }
+#if WM_HAS_REF_TYPES
+        case 0x25: case 0x26: { U t = num(T); uint8_t e = table(T, t); if (op == 0x25) cold(T, op, t, 1, I32, 0, 0, e); else cold(T, op, t, 2, I32, e, 0, 0); break; }
+        case 0xD0: { uint8_t t = u8(T); NEED(t == FUNCREF || t == EXTERNREF); push(T, t, T->c->dead ? AT_HOME : AT_CONST, 0); break; }
+        case 0xD1: {
+            Val x = pop(T, ANY), *z;
+            NEED(!x.type || x.type == FUNCREF || x.type == EXTERNREF);
+            z = push(T, WM_REF_SLOTS == 2 && x.type ? I64 : I32, x.where, x.v); /* the same slots, a number: is it 0 */
+#if WM_TWO_SLOTS
+            if (z->type == I64) { push(T, I64, AT_CONST, 0); bin2(T, K_EQ); break; }
+#endif
+            (void)z;
+            eqz(T);
+            break;
+        }
+        case 0xD2: { U k = num(T); if (k >= T->m->func_count) FAIL(UNKNOWN_FUNCTION);
+            CHECK(T->said->look || (T->said->bits && (T->said->bits[k / 8u] & 1u << k % 8u)), UNDECLARED_FUNCTION_REFERENCE); cold(T, op, k, 0, 0, 0, 0, FUNCREF); break; }
+#endif
+        case 0x3F: memory(T); zero(T); cold(T, op, 0, 0, 0, 0, 0, I32); break;
+        case 0x40: memory(T); zero(T); cold(T, op, 0, 1, I32, 0, 0, I32); break;
+        case 0x41: { int32_t v = sleb(T, 32); push(T, I32, T->c->dead ? AT_HOME : AT_CONST, (uint32_t)v); break; }
+#if WM_HAS_I64
+        case 0x42: case 0x44: case 0x43: {
+            uint64_t v = 0; uint8_t t = op == 0x42 ? I64 : op == 0x43 ? F32 : F64;
+            if (op == 0x42) { const uint8_t* p = T->r.p; (void)sleb(T, 64); v = wm_leb_s64(&p); }
+            else {
+                if (!WM_HAS_FLOAT) FAIL(NO_FLOAT);
+                for (i = 0; i < (op == 0x43 ? 4u : 8u); ++i) v |= (uint64_t)u8(T) << 8 * i;
+            }
+            if (T->c->dead) push(T, t, AT_HOME, 0);
+            else if (op == 0x43) push(T, t, AT_CONST, (uint32_t)v);
+            else if ((uint64_t)(int64_t)(int32_t)v == v) push(T, t, AT_CONST, (uint32_t)v);
+            else { U at = emit(T, 3, W(OP_LIT2, 0, 0, dst(T)), (uint32_t)v, (uint32_t)(v >> 32)); result(T, t, at); }
+            break;
+        }
+#endif
+        case 0xFC: {
+            U sub = num(T);
+#if WM_HAS_FLOAT
+            if (sub < 8) { fn(T, 0x100 + sub, sub >> 1 & 1 ? F64 : F32, 1, sub >= 4 ? I64 : I32); break; }
+#endif
+            if (sub == 10) { memory(T); zero(T); zero(T); cold(T, 10, 0, 3, I32, I32, I32, 0); break; }
+            if (sub == 11) { memory(T); zero(T); cold(T, 11, 0, 3, I32, I32, I32, 0); break; }
+            {
+                U x, y = 0; uint8_t e = 0;
+                if (sub > 17 || sub < 8) FAIL(ILLEGAL_OPCODE);
+                if (!WM_HAS_REF_TYPES && sub > 9) FAIL(NO_REF_TYPES);
+                x = num(T);
+                if (sub == 8 || sub == 9) {
+                    if (!T->said->has_data_count) FAIL(DATA_COUNT_REQUIRED);
+                    if (x >= T->said->data_count) FAIL(UNKNOWN_DATA_SEGMENT);
+                    if (sub == 8) { memory(T); zero(T); }
+                } else if (sub == 12 || sub == 13) {
+                    if (x >= T->m->elem_count) FAIL(UNKNOWN_ELEM_SEGMENT);
+                    if (sub == 12) { y = num(T); e = table(T, y); NEED(T->m->elems[x].type == e); }
+                } else { e = table(T, x); if (sub == 14) { y = num(T); NEED(table(T, y) == e); } }
+                if (x > 0xFFFF || y > 0xFFFF) FAIL(OPERAND_TOO_LARGE);
+                uint32_t both = x | (uint32_t)y << 16;
+                if (sub == 9 || sub == 13) cold(T, (uint8_t)sub, both, 0, 0, 0, 0, 0);
+                else if (sub == 15) cold(T, 15, both, 2, e, I32, 0, I32);
+                else if (sub == 16) cold(T, 16, both, 0, 0, 0, 0, I32);
+                else cold(T, (uint8_t)sub, both, 3, I32, sub == 17 ? e : I32, I32, 0);
+                break;
+            }
+        }
+        default: FAIL(ILLEGAL_OPCODE);
+        }
+    }
+    CHECK(T->r.p == T->r.end, SECTION_SIZE_MISMATCH);
+    *word(T, enter + 1) = WD(T->max | (T->wide ? WM_WIDE : 0u), T->m->types[ftype].canon + 1);
+}
+
+/* ---- a module ---- */
+
+/* Rounded up to whole lines: a slice short of a segment's cost looks at one line at a time. */
+int wm_tape_room(WmTape* t, WmStore* store, WmModule* m, uint32_t cap)
+{
+    uint32_t* words;
+    uint8_t* costs;
+    cap = (cap + WM_LINE - 1u) / WM_LINE * WM_LINE;
+    if (cap > WM_TAPE_MOST / WM_LINE * WM_LINE)
+        cap = WM_TAPE_MOST / WM_LINE * WM_LINE;
+#if WM_STORE_BYTES
+    if (!store)
+    {
+        WmEngine* engine = wm_engine_of_module(m);
+        if ((words = (uint32_t*)wm_engine_realloc(engine, t->words, (size_t)cap * sizeof(uint32_t))))
+            t->words = words;
+        if ((costs = (uint8_t*)wm_engine_realloc(engine, t->costs, cap / 2u)))
+            t->costs = costs;
+    }
+    else
+#endif
+    {
+        (void)m;
+        if ((words = (uint32_t*)wm_store_realloc(store, t->words, (size_t)cap * sizeof(uint32_t))))
+            t->words = words;
+        if ((costs = (uint8_t*)wm_store_realloc(store, t->costs, cap / 2u)))
+            t->costs = costs;
+    }
+    if (!words || !costs)
+        return 0;
+    for (uint32_t i = t->n; i < cap; ++i)
+    {
+        t->words[i] = OP_TRAP;
+        t->costs[i / 2u] = (uint8_t)(i & 1u ? t->costs[i / 2u] & 15u : t->costs[i / 2u] & 0xF0u);
+    }
+    t->cap = (wm_place_t)cap;
+    return 1;
+}
+
+/* FUNC made again (wm_code.h). */
+int wm_code_again(WmModule* m, uint32_t func, uint32_t place)
+{
+    WmEngine* engine = wm_engine_of_module(m);
+    WmDeclared said = {NULL, 1, m->data_count, func - m->func_imports + 1u, place, NULL, NULL};
+    WmReader r;
+    uint8_t* read;
+    struct WmAgain* again;
+    uint32_t size = m->code_size, places = m->places_size;
+    int result;
+    if (!(again = (struct WmAgain*)wm_engine_realloc(engine, m->again, (size_t)(m->again_count + 1u) * sizeof(*again))))
+        return E_MEMORY_IN(engine);
+    m->again = again;
+    if ((result = wm_body_open(m, func, &r, &read)))
+        return result;
+    result = wm_translate(m, NULL, &r, &said);
+    wm_free(read);
+    if (result)
+        return result;
+    again[m->again_count].at = size;
+    again[m->again_count++].func = func;
+    if (wm_seg_of(m, func, place))
+        return 0;
+    --m->again_count, m->code_size = size, m->places_size = places;
+    return wm_fail_with_in(engine, WM_REASON_SNAPSHOT_MISMATCH);
+}
+
+/*
+ * R at FUNC's body, its size first: in the module's own bytes; where the code lies over them, read from its source to READ, which the
+ * caller frees.
+ */
+int wm_body_open(const WmModule* m, uint32_t func, WmReader* r, uint8_t** read)
+{
+    WmEngine* engine = wm_engine_of_module(m);
+    uint32_t left = func - m->func_imports, at, end;
+    *read = NULL;
+    memset(r, 0, sizeof(*r));
+    r->p = m->bytes + 8;
+    r->end = m->bytes + m->size;
+#if WM_STORE_BYTES
+    r->engine = m->engine;
+#endif
+    for (;;)
+    {
+        uint8_t id = wm_read_u8(r);
+        uint32_t size = wm_read_leb(r, 32u, 0);
+        if (r->error)
+            return r->error;
+        if (id == 10u)
+        {
+            r->end = r->p + size;
+            (void)wm_read_leb(r, 32u, 0);
+            break;
+        }
+        r->p += size;
+    }
+    if (!m->code_gone)
+    {
+        for (; left; --left)
+        {
+            uint32_t size = wm_read_leb(r, 32u, 0);
+            r->p += size;
+        }
+        return r->error;
+    }
+    if (!m->source)
+        return wm_fail_with_in(engine, WM_REASON_SNAPSHOT_NEEDS_SOURCE);
+    at = (uint32_t)(r->p - m->bytes);
+    end = (uint32_t)(r->end - m->bytes);
+    for (;; --left)
+    {
+        uint8_t head[5] = {0};
+        uint32_t size = 0, n = 0;
+        int result = at < end ? m->source(m->source_context, at, head, end - at < 5u ? end - at : 5u) : wm_fail_with_in(engine, WM_REASON_SNAPSHOT_MISMATCH);
+        if (result)
+            return result;
+        do
+            size |= (uint32_t)(head[n] & 127u) << 7u * n;
+        while (head[n++] & 128u && n < 5u);
+        if (size > end - at || n > end - at - size)
+            return wm_fail_with_in(engine, WM_REASON_SNAPSHOT_MISMATCH);
+        if (!left)
+        {
+            if (!(*read = (uint8_t*)wm_engine_malloc(engine, n + size)))
+                return E_MEMORY_IN(engine);
+            if ((result = m->source(m->source_context, at, *read, n + size)))
+            {
+                wm_free(*read);
+                *read = NULL;
+                return result;
+            }
+            r->p = *read;
+            r->end = *read + n + size;
+            return 0;
+        }
+        at += n + size;
+    }
+}
+
+/*
+ * The functions of M put on its tape, from the code section's first body on. The tape: a word for each of the module's own
+ * functions, where it is; the way back to another instance (WM_BACK); the functions.
+ */
+int wm_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said)
+{
+    Tr tr, *T = &tr;
+    WmEngine* engine = wm_engine_of_module(m);
+    U count = m->func_count - m->func_imports;
+    WmSink* const sink = &tr.sink;
+    volatile U f = said->only ? said->only - 1u : 0; /* one alone: R is at it */
+    int how;
+    memset(T, 0, sizeof *T);
+    T->r = *r; T->m = m; T->store = store; T->t = &m->tape; T->said = said;
+    T->room = 512;
+    T->s = (Val*)wm_engine_malloc(engine, T->room);
+    if (!T->s) { r->error = E_MEMORY_IN(engine); return r->error; }
+    if ((how = setjmp(T->fail)) == FAILED) goto done;
+    if (how) {
+        /* What was made of the function is taken back. */
+        T->t->n = T->from; T->r.p = T->body; T->seg = 0;
+        if (how == WIDER) T->wide = 1;
+        else {
+            Val* more = T->room < ((U)-1 >> 1) / sizeof(Val) ? (Val*)wm_engine_realloc(engine, T->s, T->room * 2) : NULL;
+            if (!more) { T->r.error = E_MEMORY_IN(engine); goto done; }
+            T->s = more; T->room *= 2;
+        }
+        body(T, m->func_imports + f);
+        goto made;
+    }
+    sink->engine = engine;
+    if (said->only && !said->look) {
+        /* After the others: over the module's bytes too, while there is room. */
+        sink->over = m->code_over;
+        sink->to = m->code; sink->n = sink->put = sink->cap = m->code_size; sink->map = m->places; sink->map_n = sink->map_cap = m->places_size;
+    } else if (!said->look) {
+        sink->over = m->code_over;
+        if (count && !(m->entries = (uint32_t*)wm_engine_malloc(engine, count * 4u))) FAIL(OUT_OF_MEMORY);
+        if (sink->over) sink->to = (uint8_t*)(uintptr_t)r->p;
+        else if (!(sink->to = (uint8_t*)wm_engine_malloc(engine, sink->cap = (uint32_t)(r->end - r->p) + 8u))) FAIL(OUT_OF_MEMORY);
+        m->code = sink->to;
+        if (wm_sink_begin(sink)) FAIL(OUT_OF_MEMORY);
+    }
+    put1(T, 0, 15); put1(T, 0, 15); /* no operation has the place 0 */
+    for (; f < count;) {
+        U size;
+        int bad;
+        T->r.end = r->end;
+        size = num(T);
+        if (size > (U)(r->end - T->r.p)) FAIL(UNEXPECTED_END);
+        T->body = T->r.p; T->r.end = T->r.p + size;
+        T->wide = 0;
+        T->t->n = T->from = 2;
+        body(T, m->func_imports + f);
+    made:
+        if (said->look) break;
+        if (!said->only) m->entries[f] = sink->n;
+        if ((bad = wm_pack(T->t, T->from, sink)) == 2) FAIL(FUNCTION_TOO_LARGE);
+        if (bad) FAIL(OUT_OF_MEMORY);
+        if (said->only) break;
+        if (wm_sink_put(sink, T->r.p)) FAIL(OUT_OF_MEMORY);
+        m->code = sink->to;
+        ++f;
+    }
+    if (!said->look && wm_sink_end(sink, said->only ? sink->to + (sink->over ? m->code_room : 0) : r->end)) FAIL(OUT_OF_MEMORY);
+    if (sink->over && !said->only) m->code_room = (uint32_t)(r->end - sink->to);
+    if (!said->look) { m->code = sink->to; m->code_size = sink->n; m->code_over = sink->over; }
+done:
+    wm_free(T->s); wm_free(sink->held); wm_free(m->tape.words); wm_free(m->tape.costs); memset(&m->tape, 0, sizeof m->tape);
+    if (!said->look) {
+        uint8_t* less = sink->map && sink->map_cap > sink->map_n ? (uint8_t*)wm_engine_realloc(engine, sink->map, sink->map_n) : NULL;
+        m->places = less ? less : sink->map; m->places_size = sink->map_n;
+    }
+    r->p = T->r.p; r->error = T->r.error;
+    return r->error;
+}

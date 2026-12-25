@@ -23,16 +23,10 @@ tools/spec.py build/wm-spec json/
 ```
 
 `check.sh` runs them in many builds: with AddressSanitizer and UBSan, with
-32-bit sizes and terse errors, with a `switch` loop, in place, with fused
-records, as on chips, with every memory paged, swapped with 3 frames of RAM
-(`-DWM_SPEC_PAGER=3`), with frames of 256, 1024 and 65536 bytes, and with a
-code cache of one byte (`-DWM_SPEC_CODE_LIMIT=1`), so that every call that
-is not on the stack makes its records again.
-
-UBSan makes the interpreter too large to predecode, so its runs go through
-the loop in place; the runs with AddressSanitizer alone go through the
-predecoded one. `test/predecoded.c` checks that a plain optimized build
-predecodes.
+32-bit sizes and terse errors, with a `switch` loop, with one handler for
+all forms of an operation (`-DWM_UNROLL=0`), with segments of 3 and 60
+instructions, as on chips, with every memory paged, swapped with 3 frames of
+RAM (`-DWM_SPEC_PAGER=3`), and with frames of 256, 1024 and 65536 bytes.
 
 For a build without validation, run `tools/spec.py` with `--trusted`: it
 skips the checks that invalid programs are refused.
@@ -49,7 +43,13 @@ wat2wasm test/fuel.wat -o test/fuel.wasm   # only after changing the .wat
 cc -std=c11 -O1 source/*.c test/fuel.c -lm -o build/fuel && build/fuel
 ```
 
-## Memory, swapping and the code cache
+`test/slices.c` runs functions with references, far slots, bulk memory and
+host calls in slices of 1 to 100 instructions, on one runtime and moved by a
+snapshot to another at each stop: the same result, and the fuel an
+interpreter that counts one instruction at a time gave. `test/programs.py` makes random programs
+for it.
+
+## Memory and swapping
 
 - `test/paged.c`: a memory that turns paged when the heap refuses a block,
   `memory.copy` across frames, untouched frames read as zeros.
@@ -67,19 +67,13 @@ cc -std=c11 -O1 source/*.c test/fuel.c -lm -o build/fuel && build/fuel
   its host call and does between calls; a program goes into one block
   between two slices; a block grows in place or goes out; the whole pool
   as one block once freed.
-- `test/room.c`: a heap capped by a counting allocator; `memory.grow`
-  gets its frames by dropping another function's records, and fails
-  rather than drop those of the function that runs.
-- `test/code.c`: calls with code caches from unlimited down to one byte,
-  through recursion, a host function that calls back in and empties the
-  cache, and calls sliced by fuel, each slice resumed in a new runtime from
-  a snapshot.
+- `test/short.c`: a call short of heap waits (`WM_STOP_MEMORY`) and goes on.
 
 ## Snapshots between builds
 
 `test/snapshot.sh` stops programs at many points by fuel in one build and
 finishes them in another: one with 32-bit pointers (with emcc and node),
-one running in place, one with every memory paged. The result and the
+one with `-DWM_UNROLL=0`, one with every memory paged. The result and the
 total fuel must match a run in one go.
 
 ## wasm-rtos tests
@@ -94,8 +88,8 @@ memory).
 
 - `tools/avr-size.sh [mcu] [flags]`: flash and static RAM on AVR.
 - `tools/wm-bench.c`: CoreMark (or another program exporting `run`) on the
-  computer; arguments are the program, a fuel slice (0: none) and a code
-  cache limit. Noise is a few percent: compare builds by turns.
+  computer; arguments are the program, a fuel slice (0:
+  none). Noise is a few percent: compare builds by turns.
 
 ```sh
 cc -std=c11 -O3 source/*.c tools/wm-bench.c -lm -o build/wm-bench
@@ -114,27 +108,10 @@ call: a short run, the same every time, for counting.
 
 ## Fuzzing
 
-`tools/fuzz.sh load|run|diff|snapshot [seconds] [plain|chips|paged]` runs a
+`tools/fuzz.sh load|run|diff|snapshot [seconds] [plain|small|paged]` runs a
 libFuzzer target of `test/fuzz/` (decision 10); crashes land in
 `build/fuzz/`. An input that found a bug goes to `test/fuzz/regress/<target>/`,
 which `check.sh` runs every time.
-
-## What runs
-
-A build with `-DWM_PROFILE=1` counts every record the fast loop runs by
-kind, every pair in a row, and every opcode the loop in place runs; at
-exit it writes them to `$WM_PROFILE_FILE.<pid>`. `tools/profile.py` adds
-up any number of such files and prints the tables:
-
-```sh
-cc -std=c11 -O1 -DWM_PROFILE=1 -DWM_FUSE=1 -DWM_NOP_RUNS=1 source/*.c tools/wm-bench.c -lm -o build/wm-bench-profile
-WM_BENCH_CLOCK_STEP=5000 WM_PROFILE_FILE=build/prof/coremark build/wm-bench-profile build/coremark.wasm
-tools/profile.py build/prof/coremark.*
-```
-
-The kernel's tests profile the same way: `CFLAGS=-DWM_PROFILE=1
-WM_PROFILE_FILE=$PWD/build/prof/kernel tools/kernel-tests.sh`.
-
 
 ## Checkpoints
 
@@ -142,6 +119,6 @@ Not everything after every change:
 
 | When | What | Time |
 |---|---|---|
-| After an edit | `tools/quick.sh`: the build with warnings as errors, the spec suite predecoded and in place, the fuzz finds; with `SHA=1`, whether the loops' machine code changed | under a minute |
+| After an edit | `tools/quick.sh`: the build with warnings as errors, the spec suite in both forms of the loop, paged and swapped, calls in slices, the fuzz finds; with `SHA=1`, whether the loop's machine code changed | under a minute |
 | At the end of a step | `tools/check.sh` in full, CoreMark on a Mac | about 15 min |
 | Before a pull request | CoreMark on the boards (ESP32 at -O2 and -Os, Black Pill), then one pull request for the whole piece of work; CI runs everything and `perf` | about 40 min |

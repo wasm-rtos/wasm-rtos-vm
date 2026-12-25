@@ -8,8 +8,8 @@ CLANG="${CLANG:-cc}"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 found=0
-for flags in "" "-DWM_PREDECODE=0" "-DWM_HAS_MMU=0" "-DWM_COMPUTED_GOTO=0" \
-    "-DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0 -DWM_PREDECODE=0"; do
+for flags in "" "-DWM_UNROLL=0 -DWM_COMPUTED_GOTO=0" "-DWM_HAS_MMU=0" "-DWM_COMPUTED_GOTO=0" \
+    "-DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0"; do
     for f in source/*.c; do
         # shellcheck disable=SC2086
         warnings="$(cd "$out" && "$CLANG" --analyze -std=c11 $flags -I "$OLDPWD/source" "$OLDPWD/$f" 2>&1 | grep 'warning:')"

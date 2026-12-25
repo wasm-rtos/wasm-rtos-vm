@@ -1,10 +1,8 @@
 /*
  * A call short of heap for a frame of its memory, the pager finding no room
- * either (decision 26): it waits where it stood, suspended, and the function
- * it runs keeps its records while the heap gives up code for the frame. With
- * room again it goes on, and ends with the result and the fuel of a call that
- * never stopped. In the register loop (an access through the TLB, and one
- * across two frames) and in place.
+ * either (decision 26): it waits where it stood, suspended. With room again
+ * it goes on, and ends with the result and the fuel of a call that never
+ * stopped: an access through the TLB, and one across two frames.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,7 +93,6 @@ static void all_out(WmMemory* memory)
 
 int main(int argc, char** argv)
 {
-    wm_fast_add();
     wm_paging_add();
     static uint8_t bytes[4096];
     FILE* f = fopen(argc > 1 ? argv[1] : "test/short.wasm", "rb");
@@ -104,16 +101,12 @@ int main(int argc, char** argv)
         fclose(f);
     wm_set_allocator(counted);
     wm_set_pager(&g_pager);
-    for (int in_place = 0; in_place < 2; ++in_place)
     {
-        const char* how = in_place ? "in place" : "in the register loop";
-        int records_kept;
         WmStore* store = wm_store_new(NULL);
         WmRuntime* rt = wm_runtime_new(store, 64u * 1024u, 100u);
         WmModule* module = NULL;
         WmInstance* inst = NULL;
         uint32_t args[1] = {4}, whole = 0, result = 0, whole_fuel, fuel = 0, waits = 0;
-        const WmCell* records = NULL;
         int r;
         char what[160];
         if (!size || wm_module_load(&module, store, bytes, size) || wm_instance_new(&inst, store, module, rt, NULL, NULL))
@@ -121,46 +114,35 @@ int main(int argc, char** argv)
             check(0, "instantiate");
             return summary();
         }
-        /* A build too large to predecode (UBSan), or without it, runs in place both times. */
-        if (!in_place && wm_module_predecoded(module))
-            how = "in place (not predecoded)";
-        records_kept = !in_place && !wm_module_predecoded(module);
-        wm_set_makes_code(rt, !in_place);
         wm_call(rt, export_func(inst, "fill"), args, &result);
         wm_set_fuel(rt, FUEL);
         wm_call(rt, export_func(inst, "sum"), args, &whole);
         whole_fuel = FUEL - wm_get_fuel(rt);
 
         /*
-         * Stopped by fuel at its start, the cache down to its own records (it
-         * is on the stack); its frames in storage but the first, no heap for
-         * one more, and the pager finding no room: the first access goes, the
-         * next (across two frames, through the memory's functions) finds none,
-         * and only its own records could give way.
+         * Stopped by fuel at its start; its frames in storage but the first,
+         * no heap for one more, and the pager finding no room: the first
+         * access goes, the next (across two frames, through the memory's
+         * functions) finds none.
          */
         wm_set_fuel(rt, 3);
         r = wm_call(rt, export_func(inst, "sum"), args, &result);
         fuel = 3 - wm_get_fuel(rt);
-        wm_code_cache_trim(0);
         all_out(wm_instance_memory(inst));
         (void)wm_memory_read(wm_instance_memory(inst), 0, &result, 4);
-        records = export_func(inst, "sum")->code->records;
         g_limit = g_used;
         g_no_room = 1;
         wm_set_fuel(rt, FUEL);
         r = r == WM_STOP_FUEL ? wm_resume(rt, &result) : r;
-        snprintf(what, sizeof(what), "%s, short of heap for a frame, the call waits where it stood", how);
+        snprintf(what, sizeof(what), "short of heap for a frame, the call waits where it stood");
         check(r == WM_STOP_MEMORY && wm_is_suspended(rt), what);
-        if (records_kept)
-            check(records && export_func(inst, "sum")->code->records == records,
-                  "the function it runs keeps its records while the heap gave up code");
         /* Resumed while still short: it waits again, and nothing else happens. */
         while (r == WM_STOP_MEMORY && waits < 3u)
         {
             r = wm_resume(rt, &result);
             ++waits;
         }
-        snprintf(what, sizeof(what), "%s, resumed while still short, it waits again", how);
+        snprintf(what, sizeof(what), "resumed while still short, it waits again");
         check(r == WM_STOP_MEMORY && wm_is_suspended(rt), what);
 
         /* Room again: it goes on, as if it had never stopped. */
@@ -169,30 +151,7 @@ int main(int argc, char** argv)
         while (r == WM_STOP_MEMORY)
             r = wm_resume(rt, &result);
         fuel += FUEL - wm_get_fuel(rt);
-        snprintf(what, sizeof(what), "%s, with room it ends: sum %u (%u), fuel %u (%u)", how, result, whole, fuel, whole_fuel);
-        check(!r && result == whole && fuel == whole_fuel, what);
-
-        /*
-         * A call that finds no heap for its function's code at its very start:
-         * it waits there, then runs whole. Not predecoded, it needs none.
-         */
-        wm_code_cache_trim(0);
-        g_limit = g_used;
-        wm_set_fuel(rt, FUEL);
-        result = 0;
-        r = wm_call(rt, export_func(inst, "sum"), args, &result);
-        if (!wm_module_predecoded(module))
-        {
-            snprintf(what, sizeof(what), "%s, short of heap for its code at the start, the call waits (%s)", how,
-                     r ? why(r) : "ended");
-            check(r == WM_STOP_MEMORY && wm_is_suspended(rt), what);
-        }
-        g_limit = (size_t)-1;
-        while (r == WM_STOP_MEMORY)
-            r = wm_resume(rt, &result);
-        fuel = FUEL - wm_get_fuel(rt);
-        snprintf(what, sizeof(what), "%s, with room it runs from its start: sum %u (%u), fuel %u (%u)", how, result,
-                 whole, fuel, whole_fuel);
+        snprintf(what, sizeof(what), "with room it ends: sum %u (%u), fuel %u (%u)", result, whole, fuel, whole_fuel);
         check(!r && result == whole && fuel == whole_fuel, what);
 
         wm_runtime_free(rt);

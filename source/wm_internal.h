@@ -10,6 +10,7 @@
 
 #include "../include/wm.h"
 #include "wm_config.h"
+#include "wm_tape.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -72,22 +73,9 @@ int wm_fail_with_in(WmEngine* engine, uint32_t reason);
 #endif
 /* The heap had no room: the one failure every part of the engine gives for it. */
 #define E_MEMORY_IN(engine) WM_FAIL_IN(engine, OUT_OF_MEMORY)
-/*
- * Stops inside the engine, never returned to a host: positive as the
- * public WM_STOP_..., above them. A function without records here
- * (WM_STOP_CODE_MISS), one that runs in place by itself (WM_STOP_CODE_ALONE,
- * decision 21), an access the loop leaves to the code in place
- * (WM_STOP_EMULATE), a function of the register loop that returned to a
- * caller running in place (WM_STOP_CODE_BACK). Inside wm_execute only.
- */
-#define WM_STOP_CODE_MISS 16
-#define WM_STOP_CODE_ALONE 17
-#define WM_STOP_EMULATE 18
-#define WM_STOP_CODE_BACK 19
-/* The register loop stopped: at a TLB miss, short of room for a call, short of fuel for a segment (wm_exec_fast.c.h). */
-#define WM_STOP_PAGE_FAULT 20
-#define WM_STOP_STACK_SHORT 21
-#define WM_STOP_FUEL_SHORT 22
+/* Inside the engine only: an access the TLB cannot hold; a call that went into another instance. */
+#define WM_STOP_EMULATE 13
+#define WM_INTO 14
 /* The trap a host function asked for (wm_trap) as it returns, its reason the last again: 0 for none. */
 #define wm_host_trapped(rt)                                                                                    \
     ((rt)->host_trap ? wm_engine_fail(wm_runtime_engine(rt), -(rt)->host_trap, (rt)->host_reason) : 0)
@@ -133,11 +121,11 @@ int wm_store_may_grow(struct WmStore* store, uint8_t kind, size_t more);
 /*
  * LEB128 numbers of a validated (or trusted) module, read and stepped over:
  * no bounds or length checks (wm_module.c reads unchecked bytes itself).
- * Most fit in one byte: that case is in each file (as WM_IMM says), the rest one function.
+ * Most fit in one byte: that case is in each file (as says), the rest one function.
  */
 uint32_t wm_leb_u32_long(const uint8_t** p);
 uint64_t wm_leb_s64(const uint8_t** p);
-static inline WM_IMM uint32_t wm_leb_u32(const uint8_t** p)
+static inline uint32_t wm_leb_u32(const uint8_t** p)
 {
     uint8_t byte = WM_RD8(*p);
     if (byte < 0x80u)
@@ -165,24 +153,15 @@ enum
 #define WM_FIRST_ACCESS ((uint32_t)WM_OP_I32_LOAD)
 #define WM_FIRST_NUMERIC ((uint32_t)WM_OP_I32_EQZ)
 
-/* Block kinds while validating. */
-#define WM_BLOCK 0x02
-#define WM_LOOP 0x03
-#define WM_IF 0x04
-#define WM_ELSE 0x05
-#define WM_FUNCTION 0x00
+/* ---- A module: types, its functions' tape (wm_module.c, wm_translate.c) -------------------------- */
 
-/* ---- A module: types, the side table, its functions' code (wm_module.c, wm_translate.c) -------------------------- */
-
-/* Side entry fields: 16 bits with WM_SMALL_PROGRAMS (programs below 64 KiB), half the RAM. */
+/* Counts of parameters, results and their slots: 16 bits with WM_SMALL_PROGRAMS (programs below 64 KiB). */
 #if WM_SMALL_PROGRAMS
-typedef uint16_t wm_side_t;
+typedef uint16_t wm_count_t;
 #else
-typedef uint32_t wm_side_t;
+typedef uint32_t wm_count_t;
 #endif
-#define WM_SIDE_MAX ((wm_side_t)~(wm_side_t)0)
-/* Counts of parameters, results and their slots: 16 bits on AVR too. */
-typedef wm_side_t wm_count_t;
+#define WM_PROGRAM_MAX ((wm_count_t)~(wm_count_t)0)
 
 typedef struct WmType
 {
@@ -195,106 +174,6 @@ typedef struct WmType
     /* The first type of the module equal to it: functions point there, so the same type is the same pointer. */
     wm_count_t canon;
 } WmType;
-
-/*
- * One branch-like instruction's entry: where execution goes when it is
- * taken (pc as an offset in the module's bytes, st the side table index
- * there), and how the operand stack changes: the top keep slots stay,
- * the drop slots under them go. drop and untyped select use keep for the
- * size of their operand.
- */
-
-typedef struct WmSide
-{
-    wm_side_t pc;
-    wm_side_t st;
-    wm_side_t keep;
-    wm_side_t drop;
-} WmSide;
-
-/*
- * A predecoded cell: 32 bits on every target. A record's first cell holds
- * its handler, as an offset from the first handler, in the low 16 bits and
- * a small operand in the high 16; the cells after it hold what does not fit.
- */
-typedef union WmCell
-{
-    uint32_t u32;
-    int32_t s32;
-} WmCell;
-
-/*
- * The register loop (decision 16): a place it can be entered at from the
- * stack machine's frame (a segment's start, a call or a return), as the
- * translator notes it for the records' map (decision 28).
- */
-typedef struct WmTailEntry
-{
-    uint32_t offset;
-    uint32_t cell;
-    /* Side table entries of the instructions before it. */
-    uint16_t sides;
-    /* The stack's top there, fp-relative. */
-    uint16_t top;
-    /* A call or return: the loop in place has charged its fuel. */
-    uint8_t charge;
-} WmTailEntry;
-/* A place read back from the records' map (decision 28): as WmTailEntry. */
-typedef struct WmPlace
-{
-    uint32_t offset, cell, sides, top;
-    uint8_t charge;
-} WmPlace;
-/*
- * What the loop in place needs to run part or all of a function of the
- * register loop: its side table entries (its own, from 0), made when first
- * needed and kept with its records.
- */
-typedef struct WmTail
-{
-    WmSide* side;
-} WmTail;
-
-typedef struct WmCode
-{
-    const uint8_t* body;
-    /* The function's final end. */
-    const uint8_t* end;
-    uint32_t side;
-    uint32_t local_count;
-    uint32_t local_slots;
-    uint32_t max_stack;
-    /* Slot offset of each local, then the total; NULL when every local takes one slot. */
-    uint32_t* local_offsets;
-    /*
-     * Predecoded records, or NULL: made at the first call, dropped when the
-     * code cache needs room (wm_code.c). They are the cache's own (own, the
-     * same records) unless mapped: then they are in the module's code image.
-     */
-    union
-    {
-        const WmCell* records;
-        WmCell* own;
-    };
-    /* At most 0x7FFF: a longer function is not predecoded. */
-    uint16_t record_cells;
-    /* Its type's, here as every call needs them (decision 33): a call within an instance has no WmFunc. */
-    uint16_t param_slots;
-    uint16_t result_slots;
-    /* For the code cache's CLOCK: called since the hand last passed; pinned (a count): on a call stack, or being made. */
-    uint8_t used;
-    uint8_t pinned;
-    /* fast points into the code image: nothing to free, not counted in the cache. */
-    uint8_t mapped;
-#if WM_PREDECODE
-    /* Its records found no room when the module was predecoded (1): tried at its next call; 2: refused there too, in place for good. */
-    uint8_t unchecked;
-    /* How many cells its records take, once counted (wm_fast_predecode) or made: made at that size at once; 0 not yet. */
-    uint16_t cells;
-#endif
-    /* What the loop in place needs to run part or all of it (wm_reg_side), or NULL. */
-    WmTail* tail;
-} WmCode;
 
 typedef struct WmLimits
 {
@@ -431,7 +310,20 @@ struct WmModule
     uint32_t* func_types;
     uint32_t func_count;
     uint32_t func_imports;
-    WmCode* codes;
+    WmTape tape;
+    uint8_t* code;       /* what runs (wm_code.h) */
+    uint32_t code_size;
+    uint8_t code_over;   /* the code lies over the module's own bytes, in code_room of them */
+    uint8_t code_gone;   /* the functions' own bytes are gone: source has them, if any */
+    uint32_t code_room;
+    WmModuleRead* source;
+    void* source_context;
+    uint32_t* entries;   /* each of its own functions' place there */
+    uint8_t* places;     /* where its segments are in the .wasm (WmCodeWalk) */
+    uint32_t places_size;
+    struct WmAgain { uint32_t at, func; }* again; /* functions made once more, after the others (wm_code_again) */
+    uint32_t again_count;
+    uint32_t hash;       /* of its bytes, when the code lies over them */
 
     WmTableType* tables;
     uint32_t table_count;
@@ -451,22 +343,8 @@ struct WmModule
     WmDataSegment* datas;
     uint32_t data_count;
 
-    WmSide* side;
-    uint32_t side_count;
     /* References can be on the value stack (in signatures, locals or operands): its layout follows WM_REF_SLOTS. */
     uint8_t stack_refs;
-    uint8_t predecode_tried;
-    /* Why predecoding failed and the functions run in place; NULL when it worked. */
-    int predecode_result;
-    /* The code section's first entry: functions are validated again from here (wm_code_side, wm_code_stack). */
-    const uint8_t* code_entries;
-#if WM_PREDECODE
-    /* The next module in the code cache, when this one runs predecoded. */
-    struct WmModule* cached_next;
-    /* The code image the host mapped (wm_code_image_map), or NULL: its records, and where each function's start, then the end. */
-    const WmCell* image;
-    const uint32_t* image_index;
-#endif
 };
 
 /* A module's type by index, as functions point to it: the first of the module equal to it. */
@@ -485,7 +363,9 @@ struct WmFunc
 {
     /* NULL for host functions. */
     WmInstance* instance;
-    WmCode* code;
+    /* Its place on its module's tape, 0 for a host's and for an import nothing was linked to; its index there. */
+    uint32_t entry;
+    uint32_t index;
     /* Its module's type (WM_TYPE), or a host function's own, after it in the same block. */
     const WmType* type;
     /* The type's, here as every call needs them; a type has at most WM_MAX_SLOTS (wm_module.c). */
@@ -697,102 +577,119 @@ struct WmInstance
     uint8_t started;
 };
 
-/* A caller's frame: where it goes on, and the function it runs, its code in an instance (decision 33). */
-typedef struct WmFrame
-{
-    const uint8_t* pc;
-    const WmSide* st;
-    uint32_t* fp;
-    WmCode* code;
-    WmInstance* inst;
-} WmFrame;
-
-/* A host function's caller, kept while the host calls back in (wm_call), so the code cache leaves its records. */
-typedef struct WmNest
-{
-    WmCode* caller;
-    WmInstance* caller_inst;
-    struct WmNest* up;
-} WmNest;
-
-/* Where a call stopped early (fuel, or a host function that yielded), to go on from. */
-typedef struct WmSuspended
-{
-    WmFunc* entry;
-    uint32_t* base;
-    uint32_t entry_depth;
-    /* The function it stopped in: its code, in its instance. */
-    WmCode* code;
-    WmInstance* inst;
-    const uint8_t* pc;
-    const WmSide* st;
-    uint32_t* fp;
-    uint32_t* sp;
-    /*
-     * Stopped in the loop in place in a module that runs predecoded: 1 inside
-     * a function of the register loop (part of it), 2 in a function that runs
-     * in place by itself (decision 21). Its frames' st is not NULL.
-     */
-    uint8_t inplace;
-} WmSuspended;
-
 struct WmRuntime
 {
     /* Its store selects the engine for the runtime's lifetime. */
     WmOwned owned;
-    uint32_t* stack;
 #if WM_HAS_MMU
     struct WmTlb* tlb;
-    /* A TLB miss the fast loop stopped for: the access of the record it stopped at. */
-    uint32_t fault_address;
-    uint32_t fault_offset;
-    uint32_t fault_cells;
-    uint8_t fault_op;
+    /* Every runtime, for the frame pool to see what is on the call stacks. */
+    struct WmRuntime* next;
 #endif
-    uint32_t* stack_end;
+    /* Frames from its start up, return addresses from its end down (WmFiber). */
+    uint32_t* stack;
+    uint32_t slots;
+    /* What it may grow to (decision 27). */
+    uint32_t limit;
+    /* The outermost call's coroutine: the one that stops; and the one that runs now, NULL for none. */
+    WmFiber first;
+    WmFiber* fiber;
+    /* While a host function runs: the room a call it makes has. */
     uint32_t* sp;
-    WmFrame* frames;
-    uint32_t max_frames;
-    uint32_t depth;
-    /* What the stack (slots) and the frames may grow to (decision 27). */
-    uint32_t stack_limit;
-    uint32_t frames_limit;
-    /* Instructions left before the call stops, when fuel_on. */
-    uint32_t fuel;
+    uint32_t* top;
+    /* Fuel its last stop left, less than the next operation costs: given back with the next. */
+    uint32_t kept;
     uint8_t fuel_on;
     /* A host function asked to stop after it returns (wm_yield). */
     uint8_t yielding;
-    /* A trap a host function asked for (wm_trap), taken when it returns (wm_host_trapped). */
-    int host_trap;
     uint8_t suspended;
     /* Calls in progress: only the outermost one stops for fuel. */
     uint8_t nesting;
-#if WM_PREDECODE
-    /* Calls may make records (wm_set_makes_code, decision 21); otherwise a function without them runs in place. */
-    uint8_t makes_code;
-#endif
-    WmSuspended saved;
-#if WM_TRACKS_CALLERS
-    /* Every runtime, for the code cache and the frame pool to see what is on the call stacks. */
-    struct WmRuntime* next;
-    /*
-     * The function that called the running host function (or runs
-     * memory.grow, init, copy or fill, which may make frames); the callers
-     * of outer ones, while calls nest.
-     */
-    WmCode* caller;
-    WmInstance* caller_inst;
-    WmNest* nest;
-#endif
-    /* Where the last trap was: its function, with frames[0..trap_depth) the calls it was in. */
-    const WmCode* trap_code;
-    WmInstance* trap_inst;
-    uint32_t trap_depth;
-    /* The reason of host_trap, kept with it (last: the loops' fields keep their places). */
+    /* A trap a host function asked for (wm_trap), taken when it returns (wm_host_trapped); its reason. */
     uint16_t host_reason;
+    int host_trap;
+    /* The function the outermost call is of. */
+    WmFunc* entry;
+    /* Where the last trap was, as the stack still has it; in is NULL for none. */
+    WmFiber trapped;
 };
 
-int wm_execute(WmRuntime* runtime, WmCode* code, WmInstance* inst, int resume);
+/* Runs f until it ends or stops: its status. */
+int wm_run(WmFiber* f);
+/* What the loop leaves to others (wm_exec.c, wm_num.c). */
+int wm_access(WmFiber* f, uint32_t addr, uint32_t off, unsigned size, int write, uint32_t* v);
+int wm_cold(WmFiber* f, unsigned op, uint32_t* a, uint32_t imm);
+int wm_call_out(WmFiber* f, const WmFunc* fn, uint32_t base);
+void wm_cross_back(WmFiber* f);
+uint64_t wm_alu64(unsigned k, uint64_t x, uint64_t y);
+/* The bits of the one NaN that operations give. */
+#define WM_NAN32 0x7FC00000u
+#define WM_NAN64_HIGH 0x7FF80000u
+int wm_fn(uint32_t op, uint32_t* d, const uint32_t* a, const uint32_t* b);
+
+/* The frames of a runtime, innermost first: set by wm_walk, each step one caller out; 0 past the last. */
+typedef struct WmWalk
+{
+    const WmRuntime* rt;
+    WmInstance* in;
+    /* Where it stands, or goes on when the call it made returns. */
+    uint32_t pos;
+    const uint32_t* rp;
+} WmWalk;
+/* The stack of a runtime that does nothing, at least so many slots: 0 or a failure. */
+int wm_stack_room(WmRuntime* rt, uint32_t slots);
+WmWalk wm_walk(const WmRuntime* rt, const WmFiber* from);
+int wm_walk_out(WmWalk* w);
+
+/* ---- The tape (wm_tape.h, wm_translate.c) ------------------------------------------------------------------------ */
+
+/* The way back to another instance is after the directory of the module's functions. */
+#define WM_BACK(m) 1u
+/* Function index of the module, its own: its place on the tape. */
+#define WM_ENTRY(m, index) ((m)->entries[(index) - (m)->func_imports])
+/* The function a place on the tape is in. */
+uint32_t wm_func_at(const WmModule* m, uint32_t at);
+/* The hash of its bytes, by which a snapshot knows it. */
+uint32_t wm_module_hash(const WmModule* m);
+/* Room for cap words, or no more than that: 0 when there is no memory. */
+int wm_tape_room(WmTape* t, WmStore* store, WmModule* m, uint32_t cap);
+
+/*
+ * Where a segment of func begins, at place in its bytes: slot, of the frame, holds a
+ * function reference. First WM_NONE for the slot: what was told of the
+ * segment before is void, as a function may be made twice.
+ */
+typedef void WmLook(void* context, const WmModule* m, uint32_t func, uint32_t place, uint32_t slot);
+/* What the sections before the code say that it needs. */
+typedef struct WmDeclared
+{
+    /* A bit for each function that ref.func may name; NULL for none. */
+    const uint8_t* bits;
+    uint8_t has_data_count;
+    uint32_t data_count;
+    /* One function alone, its number among the own plus one, with a segment beginning at cut (wm_code_again); 0: all. */
+    uint32_t only;
+    uint32_t cut;
+    /* Who looks what is on the stack at each segment, NULL for nobody (a snapshot). */
+    WmLook* look;
+    void* context;
+} WmDeclared;
+typedef struct WmReader
+{
+    const uint8_t* p;
+    const uint8_t* end;
+    int error;
+#if WM_STORE_BYTES
+    /* The engine of the module read, which keeps the reason of a failure. */
+    WmEngine* engine;
+#endif
+} WmReader;
+uint8_t wm_read_u8(WmReader* r);
+uint32_t wm_read_leb(WmReader* r, uint8_t bits, uint8_t is_signed);
+uint8_t wm_read_value_type(WmReader* r);
+int wm_body_open(const WmModule* m, uint32_t func, WmReader* r, uint8_t** read);
+int wm_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said);
+
 /* The object of function index of inst (decision 33), made the first time it is a value; NULL short of memory. */
 WmFunc* wm_instance_func(WmInstance* inst, uint32_t index);
 /* The export of inst's module named name, or NULL: none (no reason set). */
@@ -800,18 +697,9 @@ const WmExport* wm_instance_find_export(const WmInstance* inst, const char* name
 
 /*
  * What the engine's parts attach (wm_part.c, decision 35): hosts list the
- * parts (wm_fast, wm_paging, WmAllocatorPart...), the engine's own tests
- * call these. Each stays once attached.
- *
- * wm_fast_add, the register loop (decision 29): a module whose first
- * instance comes after it runs predecoded, two to three times faster than
- * in place, for RAM for its records (the code cache below). A host that
- * does not list wm_fast carries none of the loop, its translation or the
- * cache (Cortex-M4: about 37 KB of flash) and runs every module in place.
- * Unsupported where the engine cannot have it (WM_PREDECODE 0, as on AVR).
+ * parts (wm_paging, WmAllocatorPart...), the engine's own tests call these.
+ * Each stays once attached.
  */
-int wm_fast_add(void);
-int wm_fast_add_in(WmEngine* engine);
 /*
  * wm_paging_add, paging (decision 30): a memory the heap has no block for
  * is made or grows in frames anywhere in the heap, so it never needs a
@@ -821,18 +709,6 @@ int wm_fast_add_in(WmEngine* engine);
  * made. Unsupported where it is not built (WM_FRAME_SIZE 0, as on AVR).
  */
 int wm_paging_add_in(WmEngine* engine);
-/*
- * The code cache: a predecoded function's records are made when it is first
- * called and dropped when they are needed for room: when an allocation for
- * records fails, when the cache is over its limit, or by
- * wm_code_cache_trim. Functions on a call stack keep theirs. The current
- * execution path uses the default engine's cache from one thread at a time.
- *
- * The records come from allocator when one is set (NULL: the engine's, see
- * wm_set_allocator): a host that charges memory to its programs can leave
- * the cache, which they share, out of their accounts.
- */
-void wm_set_code_allocator(WmAllocator allocator);
 /* NULL: the C library's. A test may wrap the C library's after allocations; a host lists a WmAllocatorPart. */
 void wm_set_allocator(WmAllocator allocator);
 void wm_set_profile(WmEngine* engine, const WmProfile* profile);
@@ -846,157 +722,6 @@ int wm_set_frame_pool_in(WmEngine* engine, uint8_t* memory, uint32_t frames);
 void wm_set_store_growing(WmStoreGrowing growing);
 void wm_set_store_growing_in(WmEngine* engine, WmStoreGrowing growing);
 void wm_clear_store_growing_in(WmEngine* engine, WmStoreGrowing growing);
-
-/*
- * Room for slots of stack and frames calls deep (decision 27): each doubled
- * until it holds them, within its limit. The stack moves, and so do the
- * pointers into it the runtime keeps: the frames', the saved call's, rt->sp
- * (the running loop moves its own). Not the stack while a host function
- * runs (nesting past 1): its pointers into it would go stale; the frames,
- * which nothing points into across a call, may. A trap when it cannot.
- */
-#if WM_STACK_START
-int wm_stack_room(WmRuntime* rt, size_t slots, uint32_t frames);
-#else
-#define wm_stack_room(rt, slots, frames) WM_FAIL_IN(wm_runtime_engine(rt), CALL_STACK_EXHAUSTED)
-#endif
-
-/* ---- The numeric instructions (wm_exec.c) ------------------------------------------------------------------------ */
-
-/*
- * The numeric instructions 0x45-0xC4, one byte each: bits 0-1 the operand
- * type, bit 2 a second operand, bits 3-4 the result type. Types are 0 i32,
- * 1 i64, 2 f32, 3 f64, so bit 3 alone says the result takes two slots.
- */
-#define WM_NUM_I32 0u
-#define WM_NUM_I64 1u
-#define WM_NUM_F32 2u
-#define WM_NUM_F64 3u
-#define WM_NUM_BINARY 4u
-#define WM_NUM_WIDE 8u
-extern const uint8_t wm_numeric[128];
-
-/* ---- Predecoding, the register loop and the code cache (wm_translate.c, wm_exec_fast.c.h, wm_code.c) ------------- */
-
-/* Predecoding: the handlers' addresses, writing a function's records, and positions both ways. */
-/* Each handler's offset from the first, by kind; NULL when they span more than 16 bits can reach. */
-const uint16_t* wm_fast_handlers(void);
-/* side: the function's side table entries. */
-int wm_predecode(WmEngine* engine, WmModule* module, WmCode* code, const WmSide* side, int keep);
-void wm_module_predecode(WmModule* module);
-void wm_fast_predecode(WmModule* module);
-/* The module's functions run predecoded: their records come from the code cache. */
-#define WM_RUNS_FAST(module) ((module)->predecode_tried && !(module)->predecode_result)
-
-/*
- * The code cache (wm_code.c): records made for a function when it is called,
- * dropped by CLOCK when memory runs short or the cache is over its limit,
- * except for functions on a call stack. Making room happens only outside
- * the fast loop, where every running function is known.
- */
-int wm_code_load(WmModule* m, WmCode* code);
-int wm_code_make(WmModule* module, WmCode* code, const WmSide* side, int keep);
-int wm_code_side(const WmModule* module, uint32_t index, WmSide** out);
-#if WM_PREDECODE
-enum
-{
-#define WM_REC(NAME, name) WM_R_##NAME,
-#include "wm_defs.def"
-    WM_R_COUNT
-};
-/* The register loop (decision 16): the stack's height in slots before each instruction, in their order. */
-int wm_code_heights(const WmModule* module, uint32_t index, uint16_t* heights);
-/* Side table entries of the instructions of code before offset (in the module). */
-uint32_t wm_reg_sides_before(const WmModule* module, const WmCode* code, uint32_t offset);
-/* What the loop in place needs to run part or all of a function (decision 21): its side table, in its tail. */
-int wm_reg_side(WmModule* module, WmCode* code, WmTail** out);
-void wm_reg_tail_free(WmCode* code);
-/*
- * Places from the map after a function's records (decision 28), without
- * heap: the segment whose SEG is at cell; the place at offset. 1 when there
- * is one; next (unless NULL) gets the first place after it, or after
- * offset when there is none at it (offset UINT32_MAX: none).
- */
-int wm_place_at_cell(const WmModule* module, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next);
-int wm_place_near(const WmModule* module, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next);
-/* The stack machine's frame at the memory access whose record is at cell; its offset and top. */
-int wm_reg_stack_at(WmModule* module, WmCode* code, uint32_t cell, uint32_t* fp, uint32_t* offset, uint32_t* top);
-/*
- * The register loop is there once a host lists it (wm_fast, decision 29):
- * the rest of the engine reaches it, its translation and the code cache
- * through the engine's fast table, so a host that does not list it carries
- * none of them and every module runs in place. A module runs predecoded
- * (WM_RUNS_FAST) only when its engine had the table before its first instance.
- */
-typedef struct WmFast
-{
-    void (*predecode)(WmModule* module);
-    int (*run)(WmRuntime* rt, WmCode* code, WmInstance* inst, int resume);
-    int (*load)(WmModule* m, WmCode* code);
-    int (*side)(WmModule* module, WmCode* code, WmTail** out);
-    uint32_t (*sides_before)(const WmModule* module, const WmCode* code, uint32_t offset);
-    int (*place_at_cell)(const WmModule* module, const WmCode* code, uint32_t cell, WmPlace* out, WmPlace* next);
-    int (*place_near)(const WmModule* module, const WmCode* code, uint32_t offset, WmPlace* out, WmPlace* next);
-    int (*position)(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset,
-                         uint32_t* side);
-    const uint16_t* (*handlers)(void);
-    void (*remove_module)(WmEngine* engine, WmModule* module);
-    int (*drop_one)(WmEngine* engine);
-#if WM_HAS_MMU
-    int (*page_fault)(WmRuntime* rt);
-#endif
-} WmFast;
-#endif
-/* What a function's operand stack and locals hold at one of its instructions (wm_code_stack). */
-typedef struct WmCodeStack
-{
-    /* The side table entry the instruction is at, in the module's table. */
-    uint32_t side;
-    /* Offset of the instruction before it in the module, WM_NONE for the first. */
-    uint32_t prev;
-    /* Operand types, the bottom first, and their slots; the locals' types, parameters first (both wm_free). */
-    uint8_t* types;
-    uint32_t count;
-    uint32_t slots;
-    uint8_t* locals;
-    uint32_t local_count;
-} WmCodeStack;
-int wm_code_stack(const WmModule* module, uint32_t index, uint32_t offset, WmCodeStack* out);
-/* One function's records dropped, by CLOCK, for an allocation the heap refused; 0 when none can go. */
-int wm_code_drop_one(void);
-#if WM_STORE_BYTES
-int wm_code_drop_one_in(WmEngine* engine);
-#else
-static inline int wm_code_drop_one_in(WmEngine* engine)
-{
-    (void)engine;
-    return wm_code_drop_one();
-}
-#endif
-#if WM_PREDECODE
-int wm_fast_drop_one(WmEngine* engine);
-#endif
-/*
- * The code area (decision 18, wm_code.c): records in chunks of the code
- * allocator, moved together when there are holes. A span of cells, or
- * NULL when nothing can make room; one span being written at a time
- * (begin, grow: it may move, take its address back; end: cut to count,
- * its owner takes it, then settle).
- */
-WmCell* wm_area_alloc(WmEngine* engine, WmCode* owner, uint32_t cells);
-void wm_area_free(WmEngine* engine, WmCell* records);
-WmCell* wm_area_begin(WmEngine* engine, uint32_t cells);
-WmCell* wm_area_grow(WmEngine* engine, uint32_t cells);
-WmCell* wm_area_end(WmEngine* engine, WmCode* owner, uint32_t count);
-void wm_area_cancel(WmEngine* engine);
-void wm_area_settle(WmEngine* engine);
-void* wm_code_allocate(WmEngine* engine, void* ptr, size_t size);
-void wm_code_add_module(WmModule* module);
-void wm_code_remove_module(WmEngine* engine, WmModule* module);
-/* Where the register loop stopped (a segment's SEG): its instruction's offset and side table entry, from the map. */
-int wm_fast_position(const WmModule* module, const WmCode* code, const WmCell* ip, uint32_t* offset, uint32_t* side);
-
-/* ---- State shared by the engine's files (wm_runtime.c) ----------------------------------------------------------- */
 
 typedef struct WmContextAllocator
 {
@@ -1044,28 +769,6 @@ typedef struct WmCallProfile
     /* Installed with the first profile and kept for functions already counted. */
     WmHostFunction call;
 } WmCallProfile;
-
-#if WM_PREDECODE
-typedef struct WmCodeCache
-{
-    WmModule* modules;
-    size_t bytes;
-    size_t limit;
-    /* The CLOCK hand: a function of one of the modules. */
-    WmModule* hand_module;
-    uint32_t hand;
-    WmAllocator allocator;
-} WmCodeCache;
-
-typedef struct WmCodeArea
-{
-    struct WmChunk* chunks;
-    size_t bytes;
-    /* The span being written: its chunk (NULL: none) and where its header is. */
-    struct WmChunk* build;
-    uint32_t build_at;
-} WmCodeArea;
-#endif
 
 #if WM_HAS_MMU
 typedef struct WmPagerState
@@ -1120,21 +823,16 @@ typedef struct WmPagePool
 
 struct WmEngine
 {
+    uint8_t load_over; /* prototype: the load at hand may write its bytes */
     WmAllocatorState allocator;
     WmPartRegistry parts;
     WmImportRegistry imports;
     WmCallProfile profile;
-    const WmObject* code_images;
 #if WM_HAS_MMU
     WmTlb tlb;
     const WmPaging* paging;
 #endif
-#if WM_PREDECODE
-    const WmFast* fast;
-    WmCodeCache code_cache;
-    WmCodeArea code_area;
-#endif
-#if WM_TRACKS_CALLERS
+#if WM_HAS_MMU
     /* Every runtime, newest first, linked through next. */
     WmRuntime* runtimes;
 #endif

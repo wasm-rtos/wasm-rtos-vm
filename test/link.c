@@ -100,7 +100,6 @@ static uint32_t call(WmRuntime* rt, WmInstance* inst, const char* name, int* err
 
 int main(void)
 {
-    wm_fast_add();
     wm_paging_add();
     static const uint8_t i32[] = {WM_I32};
     uint32_t lib_size, prog_size, size, count;
@@ -224,8 +223,7 @@ int main(void)
         WmModule* module = NULL;
         WmInstance* instance = NULL;
         WmFunc* original = wm_table_get(e.as.table, 0);
-        int fast = !WM_PREDECODE || !wm_part_attach_in(&foreign, &wm_fast);
-        int made = store && fast && !wm_module_load(&module, store, lib_bytes, lib_size) &&
+        int made = store && !wm_module_load(&module, store, lib_bytes, lib_size) &&
             !wm_instance_new(&instance, store, module, NULL, NULL, NULL);
         check(made && !wm_table_set(e.as.table, 0, export_func(instance, "seven")),
               "a host can put a reference from another engine in a table");

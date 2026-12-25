@@ -75,7 +75,6 @@ static int call(WmInstance* instance, WmRuntime* rt, const char* name, uint32_t*
 
 int main(void)
 {
-    wm_fast_add();
     wm_paging_add();
     FILE* file = fopen("test/wasi.wasm", "rb");
     static uint8_t bytes[4096];

@@ -123,10 +123,6 @@ static void execution_owners(const uint8_t* lib_bytes, uint32_t lib_size, const 
     WmModule *first_lib = NULL, *first_prog = NULL, *second_lib = NULL, *second_prog = NULL;
     Host first = {0}, second = {0}, restored = {0};
     uint32_t count = N, result;
-#if WM_PREDECODE
-    check(!wm_part_attach_in(&other, &wm_fast) && other.fast && !wm_engine.fast,
-          "the alternate engine alone has the fast part");
-#endif
 #if WM_HAS_MMU
     check(!wm_part_attach_in(&other, &wm_paging), "the alternate engine attaches paging");
 #endif
@@ -157,10 +153,6 @@ static void execution_owners(const uint8_t* lib_bytes, uint32_t lib_size, const 
               wm_call(b, run_b, &count, &result) == WM_STOP_FUEL &&
               wm_frames(a, NULL, 0) > 1 && wm_frames(b, NULL, 0) > 1,
               "both engines pause within linked guest modules");
-#if WM_PREDECODE
-        if (wm_fast_handlers())
-            check(other.code_cache.bytes && !wm_code_cache_bytes(), "only the alternate engine ran predecoded code");
-#endif
         check(wm_call(a, run_b, &count, &result) == -WM_EUNSUPPORTED &&
               wm_call(b, run_a, &count, &result) == -WM_EUNSUPPORTED,
               "foreign entry calls are refused while both runtimes remain suspended");
@@ -207,7 +199,6 @@ int main(void)
 #if WM_STORE_BYTES
     execution_owners(lib_bytes, lib_size, prog_bytes, prog_size);
 #endif
-    wm_fast_add();
     check(!wm_module_load(&lib, NULL, lib_bytes, lib_size) && !wm_module_load(&prog, NULL, prog_bytes, prog_size),
           "a library and a program");
     check(build(&h, test_store(), lib, prog, 1) && !wm_call(rt, export_func(h.prog, "run"), (uint32_t[]){N}, &result) &&

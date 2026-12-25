@@ -230,7 +230,6 @@ static uint32_t call1(WmRuntime* rt, WmInstance* inst, const char* name, uint32_
 
 int main(int argc, char** argv)
 {
-    wm_fast_add();
     wm_paging_add();
     static uint8_t bytes[4096];
     FILE* f = fopen(argc > 1 ? argv[1] : "test/paged.wasm", "rb");
@@ -317,11 +316,7 @@ int main(int argc, char** argv)
 
     /*
      * Frames read in the background: the call waits for each and goes on.
-     * Only the predecoded loop waits; code run in place (also when a build
-     * is too large to predecode, as with UBSan) reads frames at once.
      */
-#if WM_PREDECODE
-    if (module->codes[0].records)
     {
         WmExtern f;
         uint32_t expected = call1(rt, inst, "sum", 4, 0, 0);
@@ -346,9 +341,6 @@ int main(int argc, char** argv)
         g_pager.read_start = NULL;
         g_pager.finish = NULL;
     }
-    else
-        printf("  (not predecoded: no background reads)\n");
-#endif
 
     /* Dirty frames written in the background: the program goes on while they are written. */
     {

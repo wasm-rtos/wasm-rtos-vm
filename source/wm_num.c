@@ -1,8 +1,7 @@
 /* 64-bit integers, floats and conversions: numbers of the WebAssembly opcodes, one function each. */
-#include "cv.h"
-#include <string.h>
-#if CV_I64
-uint64_t cv_alu64(unsigned k, uint64_t x, uint64_t y)
+#include "wm_internal.h"
+#if WM_TWO_SLOTS
+uint64_t wm_alu64(unsigned k, uint64_t x, uint64_t y)
 {
     uint64_t n = 0;
     unsigned s = (unsigned)y & 63;
@@ -41,34 +40,42 @@ uint64_t cv_alu64(unsigned k, uint64_t x, uint64_t y)
     default: return y;
     }
 }
-#if CV_FLOAT
+#if WM_HAS_FLOAT
 #include <math.h>
-static float f32(const uint32_t* p) { float v; memcpy(&v, p, 4); return v; }
-static double f64(const uint32_t* p) { double v; memcpy(&v, p, 8); return v; }
-static void put32(uint32_t* p, float v) { memcpy(p, &v, 4); if (v != v) *p |= 0x400000u; }
-static void put64(uint32_t* p, double v) { memcpy(p, &v, 8); if (v != v) p[1] |= 0x80000u; }
-/* A float to an integer of BITS bits; trap: CV_TRAP_*, or saturate. */
+/* Floats and their bits; a result that is no number is always the same one, so that programs give the same bits on every chip. */
+static float f32(const uint32_t* p) { union { uint32_t x; float v; } u = {*p}; return u.v; }
+static double f64(const uint32_t* p) { union { uint64_t x; double v; } u = {(uint64_t)p[1] << 32 | p[0]}; return u.v; }
+/* Seen by the bits: a compiler was met that drops v != v after a square root. */
+static void put32(uint32_t* p, float v) { union { float v; uint32_t x; } u = {v}; *p = (u.x & 0x7FFFFFFFu) > 0x7F800000u ? WM_NAN32 : u.x; }
+static void put64(uint32_t* p, double v)
+{
+    union { double v; uint64_t x; } u = {v};
+    if ((u.x & 0x7FFFFFFFFFFFFFFFu) > 0x7FF0000000000000u)
+        u.x = (uint64_t)WM_NAN64_HIGH << 32;
+    p[0] = (uint32_t)u.x, p[1] = (uint32_t)(u.x >> 32);
+}
+/* A float to an integer of BITS bits; trap: WM_TRAP_OF, or saturate. */
 static int to_int(double v, unsigned bits, int is_signed, int sat, uint64_t* out)
 {
     double top = bits == 32 ? 4294967296.0 : 18446744073709551616.0, low = -1.0;
     uint64_t max = bits == 32 ? 0xFFFFFFFFu : ~(uint64_t)0, min = 0;
     if (is_signed) { top /= 2; low = -top; max >>= 1; min = max + 1; }
-    if (v != v) { *out = 0; return sat ? 0 : CV_TRAP_CONVERT; }
+    if (v != v) { *out = 0; return sat ? 0 : WM_TRAP_OF(INVALID_CONVERSION_TO_INTEGER); }
     v = trunc(v);
-    if (v >= top) { *out = max; return sat ? 0 : CV_TRAP_OVERFLOW; }
-    if (is_signed ? v < low : v <= low) { *out = min; return sat ? 0 : CV_TRAP_OVERFLOW; }
+    if (v >= top) { *out = max; return sat ? 0 : WM_TRAP_OF(INTEGER_OVERFLOW); }
+    if (is_signed ? v < low : v <= low) { *out = min; return sat ? 0 : WM_TRAP_OF(INTEGER_OVERFLOW); }
     *out = is_signed ? (uint64_t)(int64_t)v : (uint64_t)v;
     return 0;
 }
 #endif
-int cv_fn(uint32_t op, uint32_t* d, const uint32_t* a, const uint32_t* b)
+int wm_fn(uint32_t op, uint32_t* d, const uint32_t* a, const uint32_t* b)
 {
     uint64_t v;
     switch (op) {
     case 0xA7: d[0] = a[0]; return 0;
     case 0xAC: v = (uint64_t)(int64_t)(int32_t)a[0]; break;
     case 0xAD: v = a[0]; break;
-#if CV_FLOAT
+#if WM_HAS_FLOAT
 #define CMPF(N, G) case N: *d = G(a) == G(b); return 0; case N + 1: *d = G(a) != G(b); return 0; case N + 2: *d = G(a) < G(b); return 0; \
     case N + 3: *d = G(a) > G(b); return 0; case N + 4: *d = G(a) <= G(b); return 0; case N + 5: *d = G(a) >= G(b); return 0;
     CMPF(0x5B, f32) CMPF(0x61, f64)
@@ -106,7 +113,7 @@ int cv_fn(uint32_t op, uint32_t* d, const uint32_t* a, const uint32_t* b)
         break;
     }
 #else
-    default: return CV_BAD_MODULE;
+    default: return WM_TRAP_OF(ILLEGAL_INSTRUCTION);
 #endif
     }
     d[0] = (uint32_t)v, d[1] = (uint32_t)(v >> 32);

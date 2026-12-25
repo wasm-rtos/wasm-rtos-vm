@@ -1,7 +1,7 @@
 name: Check
 
 # Everything tools/check.sh runs (the spec suite in many builds, fuel, paging,
-# swapping, snapshots, the code cache and the wasm-rtos kernel's tests on
+# swapping, snapshots and the wasm-rtos kernel's tests on
 # this engine), and before it the engine built in every configuration with
 # warnings as errors. Tools come from releases on GitHub, checked against
 # their digests: the job needs nothing but GitHub to be reachable.
@@ -121,7 +121,7 @@ jobs:
             done
           done <<'EOF'
 
-          -DWM_PREDECODE=0
+          -DWM_UNROLL=0
           -DWM_COMPUTED_GOTO=0
           -DWM_FRAME_SIZE=0
           -DWM_FRAME_SIZE=256
@@ -130,19 +130,12 @@ jobs:
           -DWM_HAS_VALIDATION=0
           -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0
           -DWM_HAS_FLOAT=0
-          -DWM_FUSE=0
-          -DWM_INLINE_OPS=0
-          -DWM_PROFILE=1
-          -DWM_FRAME_SIZE=0 -DWM_PREDECODE=0
+          -DWM_FRAME_SIZE=0 -DWM_UNROLL=0 -DWM_STACK_START=0
           EOF
           exit $fail
 
-      # The fast loop depends on where the compiler puts its labels: GCC's
-      # build must predecode too, and pass the spec tests.
       - name: The spec tests built by GCC
         run: |
-          gcc -std=c11 -O2 source/*.c test/predecoded.c -lm -o /tmp/predecoded-gcc
-          /tmp/predecoded-gcc
           gcc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc
           python3 tools/spec.py /tmp/wm-spec-gcc "$SPEC"
           gcc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_PAGER=3 source/*.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc-swap

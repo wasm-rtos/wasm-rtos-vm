@@ -87,7 +87,6 @@ int main(void)
     WmModule* module;
     WmModule* open_module;
     uint32_t stack_bytes, frames;
-    wm_fast_add();
     g_h = wm_host_function_new(i3, 3, i1, 1, host_h, NULL);
     module = load("test/stack.wasm", closed, sizeof(closed));
     open_module = load("test/stack_open.wasm", open, sizeof(open));

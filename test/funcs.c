@@ -54,7 +54,6 @@ int main(void)
     if (file)
         fclose(file);
     wm_set_allocator(counting);
-    wm_fast_add();
     store = wm_store_new(NULL);
     rt = wm_runtime_new(store, 4096, 16);
     check(size && !wm_module_load(&module, NULL, bytes, size) && !wm_instance_new(&inst, store, module, rt, NULL, NULL),

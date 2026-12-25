@@ -36,8 +36,8 @@ typedef uint32_t wm_size;
 #define WM_MAX_PAGES WM_PAGE_LIMIT
 #endif
 /*
- * WM_SMALL_PROGRAMS 1: programs below 64 KiB, whose side table and counts
- * then take 16 bits a field, half the RAM (a chip with 2 KiB of it).
+ * WM_SMALL_PROGRAMS 1: programs below 64 KiB, whose counts
+ * then take 16 bits, half the RAM (a chip with 2 KiB of it).
  */
 #ifndef WM_SMALL_PROGRAMS
 #define WM_SMALL_PROGRAMS 0
@@ -70,8 +70,8 @@ typedef uint32_t wm_size;
 
 /*
  * Validation (WM_HAS_VALIDATION, on by default): loading checks the whole
- * module as the standard requires. Without it the same pass still builds
- * the side table, but the program is trusted: type, alignment and other
+ * module as the standard requires. Without it the same pass still makes
+ * the tape, but the program is trusted: type, alignment and other
  * validity checks are left out, and an invalid program can misbehave.
  * Checks that keep the engine's own arrays in bounds stay.
  */
@@ -157,7 +157,7 @@ typedef uint32_t wm_size;
 #else
 #define WM_NOINLINE
 #endif
-/* A slow path the compiler keeps out of the loops' way: their registers stay theirs. */
+/* A slow path the compiler keeps out of the loop's way: their registers stay theirs. */
 #if WM_HAS_ATTRIBUTE(noinline) && WM_HAS_ATTRIBUTE(cold)
 #define WM_COLD __attribute__((noinline, cold))
 #else
@@ -168,55 +168,18 @@ typedef uint32_t wm_size;
 #else
 #define WM_ALWAYS_INLINE inline
 #endif
-/* Before a case whose code runs into the next one. */
-#if WM_HAS_ATTRIBUTE(fallthrough)
-#define WM_FALLTHROUGH __attribute__((fallthrough))
-#else
-#define WM_FALLTHROUGH
-#endif
-
 /* ---- Speed against size, and the attributes the code is built with ----------------------------------------------- */
 
 /*
- * Speed against size. WM_INLINE_OPS 1 builds the per-type numeric
- * functions into the interpreter loop; 0 keeps one copy of each, smaller,
- * and better where code runs from flash through a small cache (a compact
- * loop leaves the cache room for the kernel's code: programs that talk
- * through the kernel ran 1.7 times faster on an ESP32, CoreMark lost 1%).
+ * Speed against size. WM_UNROLL 1 gives the loop a handler for each form of
+ * an operation; 0 one that decodes the form, smaller and slower.
  */
-#ifndef WM_INLINE_OPS
-#define WM_INLINE_OPS 1
+#ifndef WM_UNROLL
+#define WM_UNROLL 1
 #endif
 /* The interpreter's loop: an attribute that puts it where code runs fastest (empty: where the linker puts it). */
 #ifndef WM_HOT
 #define WM_HOT
-#endif
-/*
- * How a short immediate is read: empty lets the compiler decide, which
- * measured fastest where calls are cheap; WM_ALWAYS_INLINE reads it in the
- * instruction's own code, faster where calls cost much (an ESP32's Xtensa).
- */
-#ifndef WM_IMM
-#define WM_IMM
-#endif
-/*
- * The loop in place fusing the commonest instruction pairs saves a dispatch
- * but costs a test: a gain on microcontrollers, a loss where branch
- * prediction makes dispatch cheap (desktop and server processors), which
- * set it to 0.
- */
-#ifndef WM_FUSE
-#define WM_FUSE 1
-#endif
-/*
- * WM_PROFILE: count what runs, for tools/profile.py (a desktop build, off
- * by default): every record by kind and every pair of records in a row in
- * the fast loop (and the opcodes its shared numeric and access records
- * run), every opcode in the loop in place. At exit the counts go
- * to the file WM_PROFILE_FILE names, the process id after it, if it is set.
- */
-#ifndef WM_PROFILE
-#define WM_PROFILE 0
 #endif
 /*
  * Computed goto for the interpreter's dispatch, where labels can be values:
@@ -226,17 +189,11 @@ typedef uint32_t wm_size;
  */
 #ifndef WM_COMPUTED_GOTO
 #if defined(__GNUC__)
-#define WM_COMPUTED_GOTO 1
+#define WM_COMPUTED_GOTO WM_UNROLL
 #else
 #define WM_COMPUTED_GOTO 0
 #endif
 #endif
-#if WM_INLINE_OPS
-#define WM_OP static WM_ALWAYS_INLINE
-#else
-#define WM_OP static WM_NOINLINE
-#endif
-
 /* ---- Reading what plain loads cannot reach ----------------------------------------------------------------------- */
 
 /*
@@ -284,18 +241,8 @@ typedef uint32_t wm_size;
 #define WM_REF_SLOTS ((uint32_t)((sizeof(uintptr_t) + 3u) / 4u))
 #endif
 
-/* ---- Predecoded code, paged memory and runtimes' stacks ---------------------------------------------------------- */
+/* ---- Paged memory and runtimes' stacks --------------------------------------------------------------------------- */
 
-/*
- * Predecoding (WM_PREDECODE): at its first call a function is also written
- * as cells (the code cache, wm_code.c), records of the register loop
- * (decision 16): the code that runs each, its operands' slots, its branch
- * targets resolved. A record stands for one or several instructions; fuel
- * is charged by segments, and where the loop stops its place converts to
- * the module's (decision 28), so fuel and snapshot positions stay those of
- * the module's own instructions. It needs labels as values
- * (WM_COMPUTED_GOTO), and RAM.
- */
 /*
  * Paged memory: a memory the heap has no block for is paged instead, in
  * frames of WM_FRAME_SIZE bytes, a power of two from 256 to 65536 (4096 by
@@ -312,10 +259,9 @@ typedef uint32_t wm_size;
 #define WM_FRAME_SIZE 4096
 #endif
 /*
- * A runtime's stack starts at this many bytes and its frames at a
- * thirty-second of that, each doubled when a call needs more, up to what
- * wm_runtime_new was given (decision 27). 0: all of it from the start, and
- * no growing built in (where stacks are small and flash is short).
+ * A runtime's stack starts at this many bytes, doubled when a call needs
+ * more, up to what wm_runtime_new was given (decision 27). 0: all of it
+ * from the start.
  */
 #ifndef WM_STACK_START
 #define WM_STACK_START 512u
@@ -356,41 +302,39 @@ typedef uint32_t wm_size;
 #define WM_MEMORY_ALWAYS_PAGED 0
 #endif
 
-#ifndef WM_PREDECODE
-#if WM_COMPUTED_GOTO
-#define WM_PREDECODE 1
+/* Values of two slots, 64 bits: i64 and f64, and references where a pointer is as wide. */
+#if WM_HAS_I64 || WM_HAS_FLOAT || (WM_HAS_REF_TYPES && UINTPTR_MAX > 0xFFFFFFFFu)
+#define WM_TWO_SLOTS 1
 #else
-#define WM_PREDECODE 0
-#endif
-#endif
-/* The code area (wm_code.c, decision 18); WM_CODE_MOVE_ALWAYS 1 moves records at every chance, for tests. */
-#ifndef WM_CODE_SLACK
-/* Cells a chunk keeps unused at its top before they go back (256 bytes). */
-#define WM_CODE_SLACK 64u
-#endif
-#ifndef WM_CODE_MOVE_ALWAYS
-#define WM_CODE_MOVE_ALWAYS 0
-#endif
-/*
- * Values a translation keeps pending (copy propagation) before it writes
- * them to their slots: past this many it writes the oldest; few blocks
- * of real code keep more.
- */
-#ifndef WM_REG_PENDING
-#define WM_REG_PENDING 128u
+#define WM_TWO_SLOTS 0
 #endif
 
+/* ---- What another core or an interrupt writes --------------------------------------------------------------------- */
+
 /*
- * The engine knows every runtime and, while calls are in progress, the
- * functions that called host functions: the code cache (decision 3) and
- * the frame pool (decision 6) leave alone what those calls use.
+ * WM_SHARED(T): a T that an interrupt or another core writes while the loop reads it; WM_SEEN(X) reads it at the cost of a plain read;
+ * WM_ORDER(): what was written before it is seen before what is read after it. C11's atomics where pointers need no lock for them; else
+ * volatile, good for interrupts of the same core.
  */
-#define WM_TRACKS_CALLERS (WM_PREDECODE || WM_HAS_MMU)
+#if !defined(__STDC_NO_ATOMICS__) && __STDC_VERSION__ >= 201112L
+#include <stdatomic.h>
+#endif
+#if defined(ATOMIC_POINTER_LOCK_FREE) && ATOMIC_POINTER_LOCK_FREE == 2 && ATOMIC_CHAR_LOCK_FREE == 2
+#define WM_SHARED(T) _Atomic(T)
+#define WM_SEEN(X) atomic_load_explicit(&(X), memory_order_relaxed)
+#define WM_SAY(X, V) atomic_store_explicit(&(X), (V), memory_order_relaxed)
+#define WM_ORDER() atomic_thread_fence(memory_order_seq_cst)
+#else
+#define WM_SHARED(T) T volatile
+#define WM_SEEN(X) (X)
+#define WM_SAY(X, V) ((void)((X) = (V)))
+#define WM_ORDER() ((void)0)
+#endif
 
 /* ---- Settings that must agree ------------------------------------------------------------------------------------ */
 
-#if WM_PREDECODE && !WM_COMPUTED_GOTO
-#error "WM_PREDECODE needs labels as values: set WM_COMPUTED_GOTO 1, or WM_PREDECODE 0"
+#if WM_COMPUTED_GOTO && !WM_UNROLL
+#error "WM_COMPUTED_GOTO needs a handler for each form: set WM_UNROLL 1, or WM_COMPUTED_GOTO 0"
 #endif
 
 #endif

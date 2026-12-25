@@ -23,7 +23,7 @@
 #define FUZZ_RESULT_SLOTS 64u
 #define FUZZ_MADE 64u
 /*
- * The engine's memory, records aside: no more than FUZZ_LIVE_MAX at once,
+ * The engine's memory: no more than FUZZ_LIVE_MAX at once,
  * no block over FUZZ_ALLOC_MAX. Allocations fail past them, as on a board,
  * instead of reaching the fuzzer's limit (a 4 GiB memory paged in frames
  * takes them one by one).
@@ -51,26 +51,13 @@ static inline void* fuzz_alloc(void* ptr, size_t size)
     return p;
 }
 
-/* Records, counted apart: the loops that run in place make none. */
-static inline void* fuzz_code_alloc(void* ptr, size_t size)
-{
-    if (!size)
-    {
-        free(ptr);
-        return NULL;
-    }
-    return size > FUZZ_ALLOC_MAX ? NULL : realloc(ptr, size);
-}
-
 static inline void fuzz_init(void)
 {
     static int done;
     if (!done)
     {
         wm_set_allocator(fuzz_alloc);
-        wm_set_code_allocator(fuzz_code_alloc);
-        /* The register loop and paging, as a host adds them (decisions 29, 30): before any module, a seed's too. */
-        wm_fast_add();
+        /* Paging, as a host adds it (decision 30): before any module, a seed's too. */
         wm_paging_add();
         done = 1;
     }
@@ -186,7 +173,7 @@ static inline void fuzz_link(WmInstance* inst)
 }
 
 /* Loads and instantiates, the start function not yet run; NULL, or why not. */
-static inline int fuzz_instantiate(const uint8_t* data, size_t size, int in_place, FuzzImports* imports,
+static inline int fuzz_instantiate(const uint8_t* data, size_t size, FuzzImports* imports,
                                  WmInstance** out)
 {
     int r;
@@ -203,12 +190,6 @@ static inline int fuzz_instantiate(const uint8_t* data, size_t size, int in_plac
         wm_module_free(imports->module);
         imports->module = NULL;
         return wm_fail(WM_ENOMEM, WM_REASON_NONE); /* no store */
-    }
-    /* The module runs in place: it is never predecoded. */
-    if (in_place)
-    {
-        imports->module->predecode_tried = 1;
-        imports->module->predecode_result = -WM_EUNSUPPORTED;
     }
     if ((r = wm_instance_new(out, imports->store, imports->module, NULL, fuzz_resolve, imports)))
     {

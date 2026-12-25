@@ -7,12 +7,11 @@
  */
 #include <avr/pgmspace.h>
 
-/* Small programs, memory in one block, a stack given whole, one copy of each numeric function, a switch. */
+/* Small programs, memory in one block, a stack given whole, one handler for all forms of an operation, a switch. */
 #define WM_SMALL_PROGRAMS 1
 #define WM_FRAME_SIZE 0
 #define WM_STACK_START 0u
-#define WM_INLINE_OPS 0
-#define WM_COMPUTED_GOTO 0
+#define WM_UNROLL 0
 /* Tables in flash, read as flash is. */
 #define WM_ROM PROGMEM
 #define WM_ROM8(p) pgm_read_byte(p)

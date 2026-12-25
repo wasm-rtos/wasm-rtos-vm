@@ -185,10 +185,6 @@ static void two_engines(const uint8_t* bytes, uint32_t size)
     check(made, "two engines each load and instantiate the module");
     if (!made)
         goto done;
-#if WM_PREDECODE
-    /* The first runs its functions in the register loop, the second in place. */
-    check(!wm_fast_add_in(&first->engine), "the first engine runs the register loop");
-#endif
     (void)wm_fail(WM_EINVAL, UNTOUCHED);
 
     /* Traps: the numeric helpers' (their reason taken by the runtime's loop), memory's, loading's. */
@@ -205,7 +201,7 @@ static void two_engines(const uint8_t* bytes, uint32_t size)
     check(call(second, "div", args, &result) == -WM_ETRAPPED &&
               wm_last_reason_in(&second->engine) == WM_REASON_INTEGER_OVERFLOW &&
               wm_last_reason_in(&first->engine) == WM_REASON_INTEGER_DIVIDE_BY_ZERO,
-          "an overflow in the second loop in place stays the second's");
+          "an overflow in the second stays the second's");
     args[0] = 0x7FC00000u; /* NaN */
     check(call(first, "trunc", args, &result) == -WM_ETRAPPED &&
               wm_last_reason_in(&first->engine) == WM_REASON_INVALID_CONVERSION_TO_INTEGER &&
@@ -235,14 +231,14 @@ static void two_engines(const uint8_t* bytes, uint32_t size)
     g_hook_result = -1000;
     check(call(first, "hook", NULL, &result) == -1000 &&
               wm_last_reason_in(&first->engine) == WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS,
-          "a host function's -1000 passes through the register loop untouched");
+          "a host function's -1000 passes through the loop untouched");
     check(call(second, "hook", NULL, &result) == -1000 && wm_last_reason_in(&second->engine) == WM_REASON_EXIT,
-          "a host function's -1000 passes through the loop in place untouched");
+          "a host function's -1000 passes through the loop in the second engine untouched");
     g_hook_result = INT_MIN;
     check(call(first, "hook", NULL, &result) == INT_MIN && call(second, "hook", NULL, &result) == INT_MIN &&
               wm_last_reason_in(&first->engine) == WM_REASON_OUT_OF_BOUNDS_MEMORY_ACCESS &&
               wm_last_reason_in(&second->engine) == WM_REASON_EXIT,
-          "a host function's INT_MIN passes through both loops untouched");
+          "a host function's INT_MIN passes through in both engines untouched");
     g_hook_result = 0;
 
     /* A failed attach on the second engine: what it attached, nested too, goes; the first failure's reason stays. */

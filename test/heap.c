@@ -104,12 +104,6 @@ static void attached_heaps(void)
 
     check(wm_part_attach(&first.part) == -WM_EUNSUPPORTED && wm_heap_check(default_heap) && same(block, 64, 19),
           "reattaching a live heap is refused before touching its arena");
-#if WM_PREDECODE
-    void* code = wm_code_allocate(&wm_engine, NULL, 64);
-    check(code && (uintptr_t)code > (uintptr_t)block && (uintptr_t)code < (uintptr_t)(first_arena + sizeof(first_arena)),
-          "code still comes from the top of the default heap");
-    wm_code_allocate(&wm_engine, code, 0);
-#endif
     wm_heap_allocator(block, 0);
     wm_parts_detach_all();
 }
@@ -117,7 +111,6 @@ static void attached_heaps(void)
 int main(void)
 {
     attached_heaps();
-    wm_fast_add();
     wm_paging_add();
     static unsigned char arena[256 * 1024];
     WmHeap* h = wm_heap_new(arena, sizeof(arena));

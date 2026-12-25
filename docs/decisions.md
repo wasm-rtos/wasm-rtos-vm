@@ -4903,3 +4903,67 @@ the test pagers keep copies by memory and index (`test/test.h`). Setting
 the copy bit was turned off once (swap, unstore and clean fail), and the
 kernel's lookup pointed at the wrong run once (five kernel paging tests
 fail).
+
+## 72. One loop: a tape of segments
+
+**Built, not merged** · 2026-12-24. Replaces the two loops (2, 3, 14, 15,
+16, 28 and what of 8 and 13 is about them). How it works:
+[internals.md](internals.md#the-tape); the way there:
+[experiments.md](experiments.md#a-tape-of-segments).
+
+A module is translated whole when it loads, into segments of at most 32
+instructions; between two the state is WebAssembly's. One loop runs it on
+every board. The register loop, the loop in place, the code cache, its area
+and code images are gone.
+
+**Why.** For a real-time system a stop matters more than speed. The
+register loop translated at a function's first call and, stopped inside a
+segment, handed over to the loop in place; two loops had to agree in fuel,
+stops and snapshots.
+
+**What is lost.**
+
+- **RAM.** The whole tape is in RAM while the module is loaded: it is not
+  dropped when memory runs short, and does not run from flash. The loop in
+  place needed no RAM for code but its side table.
+- **An Uno.** 47,486 bytes of flash of the 32,256 there are, 30,162 before.
+- **Limits**: 4,000 slots of locals (50,000 before), 250 slots of
+  parameters, a function of 256 KB, a tape of a million words, a stack of
+  65,520 words.
+- **Snapshots** have a new format (4); older ones are refused. Builds with
+  another `WM_SEGMENT` do not read each other's.
+- **API**: `wm_fast`, `wm_code_cache_*`, `wm_code_area_bytes`,
+  `wm_code_allocator`, `wm_heap_code_allocator`, `wm_module_predecoded`,
+  `wm_set_makes_code`, `wm_code_images`, `wm_code_image_*`.
+
+**Measured.** CoreMark, the whole engine before and after.
+
+A computer, time (CoreMark a second, two runs):
+
+| | No fuel | Slices of 1,000 | Slices of 37 |
+|---|---:|---:|---:|
+| Register loop | 5,096, 5,129 | 3,240, 3,172 | 428, 446 |
+| Tape | 3,355, 3,394 | 2,990, 2,996 | 1,608, 1,623 |
+
+An emulated Cortex-M4, `-O2`, millions of estimated cycles (no waits of
+flash; a board is not measured with the whole engine yet):
+
+| | Load | Whole | Slices of 1,000 | Slices of 37 |
+|---|---:|---:|---:|---:|
+| Register loop | 1.17 | 119.5 | 189.6 | 1,864 |
+| In place | 1.14 | 433.7 | 437.9 | 546.4 |
+| Tape | 2.70 | 117.9 | 123.6 | 269.9 |
+| Tape, `WM_UNROLL=0` | 2.70 | 343.1 | 348.7 | 495.2 |
+
+The bench's whole image there: 93,920 bytes with the register loop, 55,680
+in place, 74,376 the tape, 66,984 with `WM_UNROLL=0`. Peak heap: 54,936,
+22,432 and 38,824 bytes.
+
+**Checked.** The spec suite, 27,724 of 27,724, in 14 builds under
+AddressSanitizer and UBSan. 23,000 random programs against the loops
+before: the same results, traps, fuel and memory. Calls of imports were
+first counted twice, which those programs, having none, could not show;
+`test/slices.c` now holds the fuel the loop in place counted.
+
+**Open.** The boards, the kernel (it uses the API that is gone), an Uno, a
+tape in flash, segments cut by time.

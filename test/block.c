@@ -64,7 +64,6 @@ static const WmPager g_pager = {&wm_pager, NULL, reserve, room, write_frame, rea
 
 int main(int argc, char** argv)
 {
-    wm_fast_add();
     wm_paging_add();
     static uint8_t bytes[4096];
     FILE* f = fopen(argc > 1 ? argv[1] : "test/paged.wasm", "rb");

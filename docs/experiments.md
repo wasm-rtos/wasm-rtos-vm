@@ -33,7 +33,7 @@ the build before the experiment; ±0 is within noise.
 | [Shorter records for branches, constants and other accesses](#shorter-records-for-branches-constants-and-other-accesses) | kept | +2.5% | ±0 | |
 | [Records of their own for 64-bit instructions](#records-of-their-own-for-64-bit-instructions) | rejected by the profile | | | |
 | [A function in place by itself](#a-function-in-place-by-itself) | kept, as decision 21 | −0.7% bare | ±0 | CoreMark still short |
-| [A tape of segments](#a-tape-of-segments) | open, in `segment/` | | | CoreMark −8%, slices ×1.4 to ×6.8 |
+| [A tape of segments](#a-tape-of-segments) | became the engine ([72](decisions.md#72-one-loop-a-tape-of-segments)); the tape made as it runs rejected | | | CoreMark −8%, slices ×1.4 to ×6.8 |
 | **Stack and registers** | | | | |
 | [The top of the stack in a register](#the-top-of-the-stack-in-a-register) | kept | −0.5% | +7.6% | |
 | [`misc` taking the stack pointer's address](#misc-taking-the-stack-pointers-address) | fixed | +6.6% | ±0 | |
@@ -1153,7 +1153,7 @@ AVR, and a search of the exports on every such call).
 
 ## A tape of segments
 
-**Open** (`segment/`, not used by the engine) · 2026-12-24
+**Became the engine** ([decision 72](decisions.md#72-one-loop-a-tape-of-segments)); the experiment's own code is in the history, commit 716df50 · 2026-12-24
 
 **Wanted.** One loop on every board in place of two: the register loop is
 fast but translates while a program runs and leaves its state in records;

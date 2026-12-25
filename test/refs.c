@@ -76,7 +76,6 @@ static uint32_t load(WmModule* module)
 
 int main(int argc, char** argv)
 {
-    wm_fast_add();
     wm_paging_add();
     static uint8_t bytes[4096];
     static uint8_t image[sizeof(g_image)];
@@ -108,14 +107,14 @@ int main(int argc, char** argv)
     check(load(module) == ~0u, "a byte changed: refused by the CRC");
     memcpy(g_image, image, g_length);
 
-    /* The header is ten words, then the suspended call's function, offset, side index and frame. */
+    /* The header is nine words, then the only frame: its function, place and first slot. */
+    change(36, 1);
+    check(load(module) == ~0u, "a function there is not: refused");
+    memcpy(g_image, image, g_length);
+    change(40, 1);
+    check(load(module) == ~0u, "a place inside of an instruction: refused");
+    memcpy(g_image, image, g_length);
     change(44, 1);
-    check(load(module) == ~0u, "a position inside an instruction: refused");
-    memcpy(g_image, image, g_length);
-    change(48, 1);
-    check(load(module) == ~0u, "another side table entry: refused");
-    memcpy(g_image, image, g_length);
-    change(52, 1);
     check(load(module) == ~0u, "a frame one slot higher: refused");
     memcpy(g_image, image, g_length);
     check(load(module) == 12, "the snapshot as written still loads");

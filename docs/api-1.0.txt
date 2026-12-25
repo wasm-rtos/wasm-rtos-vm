@@ -1,8 +1,6 @@
 # The public API at 1.0, by header (tools/check-api.py). Names are only added.
 
 # include/wm.h
-WM_CODE_FREED
-WM_CODE_LOADED
 WM_COUNT
 WM_EABORTED
 WM_EBADH
@@ -93,12 +91,6 @@ wm_args_pointer
 wm_args_set_pointer
 wm_call
 wm_call_depth
-wm_code_area_bytes
-wm_code_cache_bytes
-wm_code_cache_limit
-wm_code_cache_trim
-wm_code_image_map
-wm_code_image_write
 wm_disable_fuel
 wm_engine_free
 wm_engine_new
@@ -169,7 +161,6 @@ wm_module_load
 wm_module_load_in
 wm_module_memories
 wm_module_on_unused
-wm_module_predecoded
 wm_module_stack_need
 wm_module_tables
 wm_object_call
@@ -193,7 +184,6 @@ wm_runtime_new
 wm_runtime_stack
 wm_runtime_stack_peak
 wm_set_fuel
-wm_set_makes_code
 wm_signature
 wm_snapshot_read
 wm_snapshot_write
@@ -235,7 +225,6 @@ WmHeapPart
 WmHeapStats
 wm_heap_allocator
 wm_heap_check
-wm_heap_code_allocator
 wm_heap_current
 wm_heap_free
 wm_heap_malloc

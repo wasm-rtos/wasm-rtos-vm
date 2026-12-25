@@ -32,9 +32,9 @@ check() # program function argument fuel
 }
 check test/fuel.wasm fib 25 777777
 check build/sort.wasm run 20 1234567
-# Between a predecoding build and one that runs the bytes in place.
-cc -std=c11 -O2 -DWM_PREDECODE=0 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot-inplace || exit 1
-other=(build/wm-snapshot-inplace)
+# Between the two forms of the loop.
+cc -std=c11 -O2 -DWM_UNROLL=0 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot-small || exit 1
+other=(build/wm-snapshot-small)
 check test/fuel.wasm fib 25 333333
 check build/sort.wasm run 20 4567890
 # Between a memory in one block and a paged one.

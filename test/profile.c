@@ -52,7 +52,6 @@ int main(void)
     const char* name;
     if (file)
         fclose(file);
-    wm_fast_add();
     plain = wm_host_function_new(&param, 1, NULL, 0, tick, NULL);
     wm_set_profile(&wm_engine, &profile);
     g_tick = wm_host_function_new(&param, 1, NULL, 0, tick, NULL);

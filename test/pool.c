@@ -98,7 +98,6 @@ static int resolve(void* c, const char* mo, uint32_t ml, const char* n, uint32_t
 
 int main(int argc, char** argv)
 {
-    wm_fast_add();
     wm_paging_add();
     static uint8_t bytes[4096];
     FILE* f;

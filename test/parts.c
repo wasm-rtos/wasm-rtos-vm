@@ -181,7 +181,7 @@ int main(void)
     check(wm_parts_attach(failing, WM_COUNT(failing)) != 0 && strcmp(g_log, "efFE") == 0 &&
               wm_part_failed() == &x.part && strcmp((*wm_part_failed())->name, "note") == 0,
           "an error undoes what its call attached, the last first, and names the part");
-    check(wm_part_detach(&wm_fast) != 0, "a part not attached alone is not detached");
+    check(wm_part_detach(&wm_paging) != 0, "a part not attached alone is not detached");
     g_log[0] = 0;
     check(wm_parts_attach(firsts, WM_COUNT(firsts)) == 0 && strcmp(g_log, "qpab") == 0,
           "kinds marked first attach before the others, in lists inside too, each pass in order");

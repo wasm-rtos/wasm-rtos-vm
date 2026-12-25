@@ -4,10 +4,8 @@
 /*
  * A heap of the engine's own (decision 20): TLSF over one block of memory
  * the host gives, the same on every platform. Allocation and freeing take
- * constant time; what the engine can move (the code area's chunks) is cut
- * from the top of the heap and everything else from the bottom, so the
- * code area's compaction frees one piece instead of holes between blocks
- * that stay.
+ * constant time; what comes and goes can be cut from the top of the heap and
+ * everything else from the bottom, so that it leaves one piece and not holes.
  *
  *   static uint8_t arena[96 * 1024];
  *   static const WmHeapPart heap = { &wm_heap, arena, sizeof(arena) };
@@ -27,7 +25,7 @@ typedef struct WmHeap WmHeap;
 WmHeap* wm_heap_new(void* memory, size_t bytes);
 /* From the bottom; NULL when nothing fits. */
 void* wm_heap_malloc(WmHeap* heap, size_t size);
-/* From the top: for what the engine moves (code). */
+/* From the top: for what comes and goes. */
 void* wm_heap_malloc_high(WmHeap* heap, size_t size);
 /* In place when it can (into a free neighbour, or shrinking), else moved, from the same end. */
 void* wm_heap_realloc(WmHeap* heap, void* ptr, size_t size);
@@ -45,8 +43,7 @@ void wm_heap_stats(const WmHeap* heap, WmHeapStats* out);
 int wm_heap_check(const WmHeap* heap);
 
 /*
- * A heap made in memory (kind wm_heap), the engine's allocator and, on
- * the default engine, the code allocator. Attached before the rest of its
+ * A heap made in memory (kind wm_heap), the engine's allocator. Attached before the rest of its
  * list. The arena is exclusive to this heap and must outlive its allocations.
  */
 typedef struct WmHeapPart
@@ -58,8 +55,7 @@ typedef struct WmHeapPart
 extern const WmPartKind wm_heap;
 /* The default engine's heap part, or NULL when it uses another allocator. */
 WmHeap* wm_heap_current(void);
-/* WmAllocator over that heap: wm_heap_allocator from the bottom, wm_heap_code_allocator from the top. */
+/* WmAllocator over that heap. */
 void* wm_heap_allocator(void* ptr, size_t size);
-void* wm_heap_code_allocator(void* ptr, size_t size);
 
 #endif

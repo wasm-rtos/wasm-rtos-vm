@@ -1,8 +1,6 @@
 /*
  * Everything the engine says about instructions, in one place (decision 22):
- * WebAssembly's own, one line each in opcode order, then the register
- * loop's records made from them. Include it with the kinds you need
- * defined; a kind left undefined is nothing. Every include starts afresh.
+ * one line each, in opcode order. Include it with the kinds you need defined; a kind left undefined is nothing. Every include starts afresh.
  *
  * WebAssembly:
  *   WM_WASM(OP, NAME, name)                          any other instruction
@@ -15,63 +13,7 @@
  *                                                  operands' type, how many, result's type
  *   WM_WASM_FC(SUB, NAME, name)                      an instruction after the 0xFC prefix
  * Types are WM_NUM_I32, WM_NUM_I64, WM_NUM_F32, WM_NUM_F64 (wm_internal.h), written I32 ...
- *
- * What both loops run the same way, from one description each:
- *   WM_RECORD_ACCESS(NAME, name, OP, TYPE, KIND)   an i32 access, TYPE its C
- *                                                  type, KIND LOAD or STORE
- *   WM_RECORD_I32(NAME, name, OP, ARITY, EXPR)     an i32 instruction: EXPR of
- *                                                  a and, for two operands, b
- *
- * The register loop's records (decision 16). Operands are slots of the
- * frame (fp-relative: parameters, locals, then the stack by depth), so a
- * record names where its values are instead of taking them from a stack
- * pointer:
- *   WM_REC(NAME, name)                             a record, its handler r_name
- *   WM_REC_LOAD / WM_REC_STORE(NAME, name, TYPE, OP)   an i32 access's record
- *   WM_REC_I32(NAME, name)                         an i32 instruction's two records:
- *                                                  slots, or a slot and a constant
- *   WM_REC_CMP(NAME, name)                         an i32 compare and a branch
- * The record kinds default to WM_REC, so defining WM_REC alone lists them all.
  */
-
-/* The lists more than one part is made from, written once. */
-#ifndef WM_DEFS_LISTS
-#define WM_DEFS_LISTS
-#define WM_SHARED_ACCESSES(X)                                                                                  \
-    X(I32_LOAD, i32_load, 0x28, uint32_t, LOAD)                                                                \
-    X(I32_LOAD8_S, i32_load8_s, 0x2C, int8_t, LOAD)                                                            \
-    X(I32_LOAD8_U, i32_load8_u, 0x2D, uint8_t, LOAD)                                                           \
-    X(I32_LOAD16_S, i32_load16_s, 0x2E, int16_t, LOAD)                                                         \
-    X(I32_LOAD16_U, i32_load16_u, 0x2F, uint16_t, LOAD)                                                        \
-    X(I32_STORE, i32_store, 0x36, uint32_t, STORE)                                                             \
-    X(I32_STORE8, i32_store8, 0x3A, uint8_t, STORE)                                                            \
-    X(I32_STORE16, i32_store16, 0x3B, uint16_t, STORE)
-#define WM_SHARED_I32(X)                                                                                       \
-    X(EQZ, eqz, 0x45, 1, a == 0)                                                                               \
-    X(EQ, eq, 0x46, 2, a == b)                                                                                 \
-    X(NE, ne, 0x47, 2, a != b)                                                                                 \
-    X(LT_S, lt_s, 0x48, 2, (int32_t)a < (int32_t)b)                                                            \
-    X(LT_U, lt_u, 0x49, 2, a < b)                                                                              \
-    X(GT_S, gt_s, 0x4A, 2, (int32_t)a > (int32_t)b)                                                            \
-    X(GT_U, gt_u, 0x4B, 2, a > b)                                                                              \
-    X(LE_S, le_s, 0x4C, 2, (int32_t)a <= (int32_t)b)                                                           \
-    X(LE_U, le_u, 0x4D, 2, a <= b)                                                                             \
-    X(GE_S, ge_s, 0x4E, 2, (int32_t)a >= (int32_t)b)                                                           \
-    X(GE_U, ge_u, 0x4F, 2, a >= b)                                                                             \
-    X(ADD, add, 0x6A, 2, a + b)                                                                                \
-    X(SUB, sub, 0x6B, 2, a - b)                                                                                \
-    X(MUL, mul, 0x6C, 2, a * b)                                                                                \
-    X(AND, and, 0x71, 2, a & b)                                                                                \
-    X(OR, or, 0x72, 2, a | b)                                                                                  \
-    X(XOR, xor, 0x73, 2, a ^ b)                                                                                \
-    X(SHL, shl, 0x74, 2, a << (b & 31u))                                                                       \
-    X(SHR_S, shr_s, 0x75, 2, (uint32_t)((int32_t)a >> (b & 31u)))                                              \
-    X(SHR_U, shr_u, 0x76, 2, a >> (b & 31u))
-/* Turning the shared lists into the kinds below. */
-#define WM_DEFS_NUM_OF_I32(NAME, name, OP, ARITY, EXPR) WM_WASM_NUM(OP, I32_##NAME, i32_##name, I32, ARITY, I32)
-#define WM_DEFS_REC_OF_I32(NAME, name, OP, ARITY, EXPR) WM_REC_I32(NAME, name)
-#define WM_DEFS_REC_OF_ACCESS(NAME, name, OP, TYPE, KIND) WM_REC_##KIND(NAME, name, TYPE, OP##u)
-#endif
 
 #ifndef WM_WASM
 #define WM_WASM(OP, NAME, name)
@@ -84,27 +26,6 @@
 #endif
 #ifndef WM_WASM_FC
 #define WM_WASM_FC(SUB, NAME, name)
-#endif
-#ifndef WM_RECORD_ACCESS
-#define WM_RECORD_ACCESS(NAME, name, OP, TYPE, KIND)
-#endif
-#ifndef WM_RECORD_I32
-#define WM_RECORD_I32(NAME, name, OP, ARITY, EXPR)
-#endif
-#ifndef WM_REC
-#define WM_REC(NAME, name)
-#endif
-#ifndef WM_REC_LOAD
-#define WM_REC_LOAD(NAME, name, TYPE, OP) WM_REC(NAME, name)
-#endif
-#ifndef WM_REC_STORE
-#define WM_REC_STORE(NAME, name, TYPE, OP) WM_REC(NAME, name)
-#endif
-#ifndef WM_REC_I32
-#define WM_REC_I32(NAME, name) WM_REC(SS_##NAME, ss_##name) WM_REC(SC_##NAME, sc_##name)
-#endif
-#ifndef WM_REC_CMP
-#define WM_REC_CMP(NAME, name) WM_REC(BRIF_SS_##NAME, brif_ss_##name) WM_REC(BRIF_SC_##NAME, brif_sc_##name)
 #endif
 
 /* ---- WebAssembly 2.0 without SIMD ---- */
@@ -164,7 +85,6 @@ WM_WASM_ACCESS(0x3D, I64_STORE16, i64_store16, I64, 1, 1, 0)
 WM_WASM_ACCESS(0x3E, I64_STORE32, i64_store32, I64, 2, 1, 0)
 WM_WASM(0x3F, MEMORY_SIZE, memory_size)
 WM_WASM(0x40, MEMORY_GROW, memory_grow)
-WM_SHARED_ACCESSES(WM_RECORD_ACCESS)
 
 /* Constants */
 WM_WASM(0x41, I32_CONST, i32_const)
@@ -172,9 +92,27 @@ WM_WASM(0x42, I64_CONST, i64_const)
 WM_WASM(0x43, F32_CONST, f32_const)
 WM_WASM(0x44, F64_CONST, f64_const)
 
-/* Numeric: the i32 compares and arithmetic both loops share (WM_SHARED_I32 above), then the rest */
-WM_SHARED_I32(WM_DEFS_NUM_OF_I32)
-WM_SHARED_I32(WM_RECORD_I32)
+/* Numeric. */
+WM_WASM_NUM(0x45, I32_EQZ, i32_eqz, I32, 1, I32)
+WM_WASM_NUM(0x46, I32_EQ, i32_eq, I32, 2, I32)
+WM_WASM_NUM(0x47, I32_NE, i32_ne, I32, 2, I32)
+WM_WASM_NUM(0x48, I32_LT_S, i32_lt_s, I32, 2, I32)
+WM_WASM_NUM(0x49, I32_LT_U, i32_lt_u, I32, 2, I32)
+WM_WASM_NUM(0x4A, I32_GT_S, i32_gt_s, I32, 2, I32)
+WM_WASM_NUM(0x4B, I32_GT_U, i32_gt_u, I32, 2, I32)
+WM_WASM_NUM(0x4C, I32_LE_S, i32_le_s, I32, 2, I32)
+WM_WASM_NUM(0x4D, I32_LE_U, i32_le_u, I32, 2, I32)
+WM_WASM_NUM(0x4E, I32_GE_S, i32_ge_s, I32, 2, I32)
+WM_WASM_NUM(0x4F, I32_GE_U, i32_ge_u, I32, 2, I32)
+WM_WASM_NUM(0x6A, I32_ADD, i32_add, I32, 2, I32)
+WM_WASM_NUM(0x6B, I32_SUB, i32_sub, I32, 2, I32)
+WM_WASM_NUM(0x6C, I32_MUL, i32_mul, I32, 2, I32)
+WM_WASM_NUM(0x71, I32_AND, i32_and, I32, 2, I32)
+WM_WASM_NUM(0x72, I32_OR, i32_or, I32, 2, I32)
+WM_WASM_NUM(0x73, I32_XOR, i32_xor, I32, 2, I32)
+WM_WASM_NUM(0x74, I32_SHL, i32_shl, I32, 2, I32)
+WM_WASM_NUM(0x75, I32_SHR_S, i32_shr_s, I32, 2, I32)
+WM_WASM_NUM(0x76, I32_SHR_U, i32_shr_u, I32, 2, I32)
 WM_WASM_NUM(0x50, I64_EQZ, i64_eqz, I64, 1, I32)
 WM_WASM_NUM(0x51, I64_EQ, i64_eq, I64, 2, I32)
 WM_WASM_NUM(0x52, I64_NE, i64_ne, I64, 2, I32)
@@ -310,71 +248,7 @@ WM_WASM_FC(15, TABLE_GROW, table_grow)
 WM_WASM_FC(16, TABLE_SIZE, table_size)
 WM_WASM_FC(17, TABLE_FILL, table_fill)
 
-/* ---- The register loop's records ---- */
-
-WM_REC(UNREACHABLE, unreachable)
-/* A segment's start: the fuel of all its instructions, its offset in the module and its top. */
-WM_REC(SEG, seg)
-WM_REC(MOV, mov)
-WM_REC(MOVC, movc)
-WM_REC(MOVC64, movc64)
-WM_REC(JUMP, jump)
-/* Branches: the distance in the head when no values move, else in cells with the slots to keep and drop. */
-WM_REC(BR0, br0)
-WM_REC(BR, br)
-WM_REC(BR_IF0, br_if0)
-WM_REC(BR_IF, br_if)
-WM_REC(BR_UNLESS, br_unless)
-WM_REC(BR_TABLE, br_table)
-WM_REC(RETURN, return)
-WM_REC(CALL, call)
-/* A call within the instance (decision 33): the callee's index among the module's own functions. */
-WM_REC(CALL_OWN, call_own)
-WM_REC(CALL_INDIRECT, call_indirect)
-WM_REC(SELECT1, select1)
-WM_REC(SELECT, select)
-WM_REC(LOCAL_GET_W, local_get_w)
-WM_REC(LOCAL_SET_W, local_set_w)
-WM_REC(GLOBAL_GET1, global_get1)
-WM_REC(GLOBAL_SET1, global_set1)
-WM_REC(GLOBAL_GET, global_get)
-WM_REC(GLOBAL_SET, global_set)
-WM_REC(TABLE_GET, table_get)
-WM_REC(TABLE_SET, table_set)
-/* Any other access on the slots below its top: the offset beside the top when it fits 16 bits, else a cell of its own. */
-WM_REC(ACCESS, access)
-WM_REC(ACCESS_FAR, access_far)
-WM_SHARED_ACCESSES(WM_DEFS_REC_OF_ACCESS)
-WM_REC(MEMORY_SIZE, memory_size)
-WM_REC(MEMORY_GROW, memory_grow)
-WM_REC(NUMERIC, numeric)
-WM_REC(SAT, sat)
-WM_REC(MISC, misc)
-WM_REC(REF_NULL, ref_null)
-WM_REC(REF_IS_NULL, ref_is_null)
-WM_REC(REF_FUNC, ref_func)
-WM_SHARED_I32(WM_DEFS_REC_OF_I32)
-/* An i32 compare and a branch taken when it holds, no values moving: slots, or a slot and a constant; the distance in the head. */
-WM_REC_CMP(EQZ, eqz)
-WM_REC_CMP(EQ, eq)
-WM_REC_CMP(NE, ne)
-WM_REC_CMP(LT_S, lt_s)
-WM_REC_CMP(LT_U, lt_u)
-WM_REC_CMP(GT_S, gt_s)
-WM_REC_CMP(GT_U, gt_u)
-WM_REC_CMP(LE_S, le_s)
-WM_REC_CMP(LE_U, le_u)
-WM_REC_CMP(GE_S, ge_s)
-WM_REC_CMP(GE_U, ge_u)
-
 #undef WM_WASM
 #undef WM_WASM_ACCESS
 #undef WM_WASM_NUM
 #undef WM_WASM_FC
-#undef WM_RECORD_ACCESS
-#undef WM_RECORD_I32
-#undef WM_REC
-#undef WM_REC_LOAD
-#undef WM_REC_STORE
-#undef WM_REC_I32
-#undef WM_REC_CMP

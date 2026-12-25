@@ -3,10 +3,10 @@
  * call's result or trap, on the fuel spent by calls that did not trap, and
  * at the end on its exported globals and every byte of its memory.
  *
- *   FAST     predecoded, each call in one slice of fuel
- *   IN_PLACE the loop over the module's bytes
- *   SLICED   predecoded, in small slices; at the first stop of each call a
- *            snapshot is written and read into a fresh runtime, which goes on
+ *   WHOLE   each call in one slice of fuel
+ *   STEPS   an instruction at a time
+ *   SLICED  in small slices; at the first stops of each call a snapshot is
+ *           written and read into a fresh runtime, which goes on
  *
  * A difference aborts: one of them is wrong, whichever is right.
  */
@@ -16,13 +16,14 @@
 
 enum
 {
-    FAST,
-    IN_PLACE,
+    WHOLE,
+    STEPS,
     SLICED,
     WAYS
 };
 
 #define FUZZ_CALLS 32u
+#define SNAPSHOTS 8
 
 typedef struct Call
 {
@@ -125,7 +126,7 @@ static uint64_t globals_hash(WmInstance* inst)
     return h;
 }
 
-/* One call with FUZZ_FUEL in slices of slice (0: one slice), a snapshot at its first stop if asked. */
+/* One call with FUZZ_FUEL in slices of slice (0: one slice), a snapshot at each of its first stops. */
 static void call(WmRuntime** rt, WmInstance* inst, WmFunc* f, uint32_t slice, int snapshot, Call* out)
 {
     uint32_t args[FUZZ_RESULT_SLOTS] = {0};
@@ -141,7 +142,7 @@ static void call(WmRuntime** rt, WmInstance* inst, WmFunc* f, uint32_t slice, in
         {
             Buffer b = {NULL, 0, 0};
             WmRuntime* fresh;
-            snapshot = 0;
+            --snapshot;
             if (!wm_snapshot_write(*rt, inst, buffer_write, &b) && (fresh = wm_runtime_new(test_store(), 64u * 1024u, 1000u)))
             {
                 int read = wm_snapshot_read(fresh, inst, buffer_read, &b);
@@ -176,7 +177,7 @@ static void run(const uint8_t* data, size_t size, int way, uint32_t slice, Outco
     WmInstance* inst;
     WmRuntime* rt;
     memset(o, 0, sizeof(*o));
-    o->instantiated = fuzz_instantiate(data, size, way == IN_PLACE, &imports, &inst);
+    o->instantiated = fuzz_instantiate(data, size, &imports, &inst);
     o->instantiated_why = o->instantiated < 0 ? wm_last_reason() : 0;
     if (o->instantiated)
         return;
@@ -195,7 +196,7 @@ static void run(const uint8_t* data, size_t size, int way, uint32_t slice, Outco
             wm_runtime_free(rt);
             if (!(rt = wm_runtime_new(test_store(), 64u * 1024u, 1000u)))
                 break;
-            call(&rt, inst, f, way == SLICED ? slice : 0, way == SLICED, &o->calls[o->call_count++]);
+            call(&rt, inst, f, way == SLICED ? slice : way == STEPS ? 1u : 0, way == SLICED ? SNAPSHOTS : 0, &o->calls[o->call_count++]);
         }
         if (rt)
             wm_runtime_free(rt);
@@ -210,8 +211,8 @@ static int same_result(int a, uint32_t why_a, int b, uint32_t why_b) { return a 
 
 static void differ(int way, const char* what, uint32_t at)
 {
-    static const char* const names[] = {"predecoded", "in place", "in slices with a snapshot"};
-    fprintf(stderr, "fuzz_diff: %s and %s differ: %s (call %u)\n", names[FAST], names[way], what, at);
+    static const char* const names[] = {"whole", "an instruction at a time", "in slices with a snapshot"};
+    fprintf(stderr, "fuzz_diff: %s and %s differ: %s (call %u)\n", names[WHOLE], names[way], what, at);
     for (int w = 0; w < WAYS; ++w)
     {
         const Outcome* o = &g_outcomes[w];
@@ -231,7 +232,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         run(data, size, way, slice, &g_outcomes[way]);
     for (int way = 1; way < WAYS; ++way)
     {
-        const Outcome* a = &g_outcomes[FAST];
+        const Outcome* a = &g_outcomes[WHOLE];
         const Outcome* b = &g_outcomes[way];
         if (!same_result(a->instantiated, a->instantiated_why, b->instantiated, b->instantiated_why))
             differ(way, "instantiation", 0);
