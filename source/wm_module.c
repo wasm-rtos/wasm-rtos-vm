@@ -289,8 +289,6 @@ static void read_limits(WmReader* r, WmLimits* limits, uint32_t bound, uint32_t 
 typedef struct Loader
 {
     WmModule* m;
-    /* The store charged during loading, NULL when uncharged. */
-    WmStore* store;
     /* Functions that ref.func may name: those in exports, elements and globals. */
     uint8_t* declared;
     uint32_t declared_count;
@@ -298,30 +296,6 @@ typedef struct Loader
     uint8_t has_data_count;
     uint32_t data_count;
 } Loader;
-
-/*
- * What loading allocates: charged to the store; for a module shared in its
- * engine (no store), the module's engine's, uncharged.
- */
-#if WM_STORE_BYTES
-#define LOADER_MALLOC(l, size)                                                                                 \
-    ((l)->store ? wm_store_malloc((l)->store, (size)) : wm_engine_malloc(wm_engine_of_module((l)->m), (size)))
-#define LOADER_CALLOC(l, count, size)                                                                          \
-    ((l)->store ? wm_store_calloc((l)->store, (count), (size))                                                 \
-                : wm_engine_calloc(wm_engine_of_module((l)->m), (count), (size)))
-#else
-#define LOADER_MALLOC(l, size) wm_store_malloc((l)->store, (size))
-#define LOADER_CALLOC(l, count, size) wm_store_calloc((l)->store, (count), (size))
-#endif
-
-static inline void* loader_resize(Loader* l, void* ptr, size_t size)
-{
-#if WM_STORE_BYTES
-    if (!l->store)
-        return wm_engine_realloc(wm_engine_of_module(l->m), ptr, size);
-#endif
-    return wm_store_realloc(l->store, ptr, size);
-}
 
 /* A new zeroed element at the end of *array, or NULL with the error set. */
 static void* append(WmReader* r, Loader* l, void* array, uint32_t* count, size_t size)
@@ -334,7 +308,7 @@ static void* append(WmReader* r, Loader* l, void* array, uint32_t* count, size_t
     /* Room for 4, then twice as much each time it is full: few moves, few holes in a small heap. */
     if (n == 0 || (n >= 4u && (n & (n - 1u)) == 0))
     {
-        grown = (uint8_t*)loader_resize(l, *at, (size_t)(n ? n * 2u : 4u) * size);
+        grown = (uint8_t*)wm_module_realloc(l->m, *at, (size_t)(n ? n * 2u : 4u) * size);
         if (!grown)
         {
             fail(r, WM_REASON_OUT_OF_MEMORY);
@@ -355,7 +329,7 @@ static void declare(Loader* l, WmReader* r, uint32_t func)
     if (!l->declared)
     {
         l->declared_count = l->m->func_count;
-        l->declared = (uint8_t*)LOADER_CALLOC(l, l->declared_count / 8u + 1u, 1);
+        l->declared = (uint8_t*)wm_module_calloc(l->m, l->declared_count / 8u + 1u, 1);
         if (!l->declared)
         {
             fail(r, WM_REASON_OUT_OF_MEMORY);
@@ -731,7 +705,7 @@ static void read_codes(Loader* l, WmReader* r)
     if (read_u32(r) != l->defined_funcs)
         fail(r, WM_REASON_FUNCTION_AND_CODE_LENGTHS);
     if (!r->error)
-        l->m->loop->prepare(l->m, l->store, r, &said);
+        l->m->loop->prepare(l->m, r, &said);
 }
 
 static void read_datas(Loader* l, WmReader* r)
@@ -857,12 +831,13 @@ static int load_module(WmModule** out, WmEngine* engine, WmStore* store, const u
         return WM_FAIL_IN(engine, PROGRAM_TOO_BIG);
     if (!engine->loop)
         return WM_FAIL_IN(engine, NO_LOOP);
-    Loader l = {.store = store};
+    Loader l = {.m = NULL};
 #if WM_STORE_BYTES
     l.m = (WmModule*)(store ? wm_store_calloc(store, 1, sizeof(WmModule)) : wm_engine_calloc(engine, 1, sizeof(WmModule)));
     if (l.m)
     {
         l.m->engine = engine;
+        l.m->owned.store = store; /* who is charged; among the store's modules once it is loaded */
         ++engine->modules;
     }
 #else

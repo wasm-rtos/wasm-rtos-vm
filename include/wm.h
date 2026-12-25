@@ -239,7 +239,7 @@ int wm_module_load_in(WmEngine* engine, WmModule** out, const uint8_t* bytes, ui
 /* The engine a module belongs to: its store's, or the one it is shared in (decision 66). */
 WmEngine* wm_module_engine(const WmModule* module);
 void wm_module_free(WmModule* module);
-/* Bytes the module's code takes besides the module itself: its functions, translated once when it is loaded. */
+/* Bytes the module's code takes besides the module's own: what its loop made of it when it was loaded. */
 uint32_t wm_module_code_bytes(const WmModule* module);
 
 /*
@@ -935,15 +935,17 @@ int wm_memory_block_out(WmMemory* memory);
 int wm_memory_block_in(WmMemory* memory);
 
 /*
- * An execution stack in store (not NULL): stack_bytes for values and locals,
- * max_frames calls deep. It starts small (WM_STACK_START) and grows as calls
- * need, up to these.
+ * An execution stack in store (not NULL): stack_bytes for values and locals
+ * and room for the return addresses of max_frames calls. It is one block,
+ * the values from its start and the addresses from its end: calls that keep
+ * fewer values go deeper, and with max_frames 0 stack_bytes are for both. It
+ * starts small (WM_STACK_START) and grows as calls need, up to that.
  */
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);
 void wm_runtime_free(WmRuntime* runtime);
-/* The value stack as it is now: bytes long, growing up from the start; it moves when it grows. */
+/* The stack as it is now: bytes long, values up from its start, return addresses down from its end; it moves when it grows. */
 uint8_t* wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);
-/* The most bytes of the value stack calls have written so far. */
+/* The most bytes of it calls have written so far, return addresses too. */
 uint32_t wm_runtime_stack_peak(const WmRuntime* runtime);
 
 /*
@@ -969,8 +971,14 @@ void wm_disable_fuel(WmRuntime* runtime);
 uint32_t wm_get_fuel(const WmRuntime* runtime);
 int wm_is_fuel_enabled(const WmRuntime* runtime);
 
-/* From a host function: stop the program once this call returns, its results still to come (WM_STOP_YIELD). */
+/* From a host function: stop the program once this call returns (WM_STOP_YIELD). Its results may still come: wm_answer. */
 int wm_yield(WmRuntime* runtime);
+/*
+ * The slots the results of the host function called last go in, its own while it runs. One that stopped the program before it had them
+ * (wm_yield, the fuel set to 0) has them written here, before the program goes on: also when it went on from a snapshot, in any loop.
+ * Asked for each time: the stack moves when it grows.
+ */
+uint32_t* wm_answer(WmRuntime* runtime);
 /*
  * Asks the call that runs in runtime to stop: from an interrupt, a timer or another core. It stops with WM_STOP_YIELD before the next
  * segment (at most WM_SEGMENT instructions on; within memory in bulk after a piece), and wm_resume goes on. Asked while nothing runs, the

@@ -15,7 +15,7 @@
 #include "loop.h"
 
 /* The host's heap, counted: what the engine holds now. */
-static size_t g_live;
+static size_t g_live, g_blocks;
 static int g_allocate_from_callback;
 static void* g_callback_allocation;
 
@@ -29,7 +29,7 @@ static void* counted(void* pointer, size_t size)
         g_callback_allocation = wm_allocate(NULL, 16);
     }
     if (header)
-        g_live -= header[0];
+        g_live -= header[0], --g_blocks;
     if (size == 0)
     {
         free(header);
@@ -38,11 +38,12 @@ static void* counted(void* pointer, size_t size)
     if (!(moved = (size_t*)realloc(header, size + 2 * sizeof(size_t))))
     {
         if (header)
-            g_live += header[0];
+            g_live += header[0], ++g_blocks;
         return NULL;
     }
     moved[0] = size;
     g_live += size;
+    ++g_blocks;
     return moved + 2;
 }
 
@@ -480,6 +481,8 @@ static WmMemory* memory_of(WmInstance* inst)
 
 /* Whether this build counts a store's bytes (not where WM_STORE_BYTES is 0, as on AVR): byte checks only then. */
 static int g_counts;
+/* What the engine adds to every allocation there. */
+static size_t g_header;
 #define BYTES(test) (!g_counts || (test))
 
 /* The host of test's stores: the capped one may hold g_cap bytes of memories and tables; what was asked, kept. */
@@ -527,8 +530,10 @@ int main(void)
     wm_set_allocator(default_counted);
     store = wm_store_new(NULL);
     {
+        size_t live = g_live;
         void* probe = wm_store_allocate(store, NULL, 8);
         g_counts = wm_store_bytes(store) == 8;
+        g_header = g_live - live - 8;
         wm_store_allocate(store, probe, 0);
     }
     wm_store_free(store);
@@ -586,8 +591,12 @@ int main(void)
               "a module of the engine is charged to no store");
         wm_module_free(engine);
     }
-    check(!wm_module_load(&own, store, prog_bytes, prog_size) && BYTES(wm_store_bytes(store) > 0),
-          "a module loaded for the store is charged to it");
+    {
+        size_t live = g_live, blocks = g_blocks;
+        check(!wm_module_load(&own, store, prog_bytes, prog_size) &&
+                  BYTES(wm_store_bytes(store) == g_live - live - (g_blocks - blocks) * g_header),
+              "a module loaded for the store is charged to it, all it takes: what its loop made of the code too");
+    }
     rt = wm_runtime_new(store, 4096, 16);
     check(rt && !wm_instance_new(&p, store, own, rt, NULL, NULL) && call(rt, p, "bump", 0) == 2,
           "an instance of the store's own module");

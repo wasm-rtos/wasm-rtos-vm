@@ -133,6 +133,8 @@ int wm_yield(WmRuntime* rt)
     return 0;
 }
 
+uint32_t* wm_answer(WmRuntime* rt) { return rt->stack + rt->answer; }
+
 int wm_trap(WmRuntime* rt, int trap)
 {
     if (!rt->host_trap)
@@ -222,6 +224,7 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
     uint16_t room = f->param_slots > f->result_slots ? f->param_slots : f->result_slots;
     /* What the host function that calls has of the stack, and the fiber it was called from: as they were when this is over. */
     uint32_t *const outer_sp = rt->sp, *const outer_top = rt->top;
+    const uint16_t outer_answer = rt->answer;
     WmFiber* const outer = rt->fiber;
     uint32_t *sp = outer_sp, *top = outer_top;
     WmFiber nested;
@@ -260,6 +263,7 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
     {
         rt->sp = sp + room;
         rt->top = top;
+        rt->answer = (uint16_t)(sp - rt->stack);
         rt->host_trap = 0;
         do /* all its pieces: nobody stops between them; no instance calls it, so no memory */
             result = f->host(rt, f->user, sp, NULL);
@@ -289,6 +293,7 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
     --rt->nesting;
     rt->sp = outer_sp;
     rt->top = outer_top;
+    rt->answer = outer_answer;
     rt->fiber = outer;
     if (!result && f->result_slots && results)
         memcpy(results, sp, f->result_slots * 4u);

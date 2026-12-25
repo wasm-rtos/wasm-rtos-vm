@@ -81,7 +81,8 @@ total fuel must match a run in one go.
 `tools/kernel-tests.sh [names...]` builds the wasm-rtos kernel on this
 engine and runs its tests: `KERNEL` (default `~/wasm-rtos/wasm-rtos`) and
 `TESTS_DIR` (default `~/wasm-rtos/wasm-rtos-tests/tests`) say where they
-are, `CFLAGS` adds compiler flags (`-DWM_MEMORY_ALWAYS_PAGED=1` pages every
+are, `LOOP=place` runs the programs in place (the tape without it),
+`CFLAGS` adds compiler flags (`-DWM_MEMORY_ALWAYS_PAGED=1` pages every
 memory).
 
 ## Size and speed

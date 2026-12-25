@@ -6,7 +6,10 @@
   `wm_loop_place`, and no module loads without one (`WM_REASON_NO_LOOP`). A
   program stopped in one goes on in the other; snapshots have a new format.
   New: `wm_ask_stop`, `wm_module_load_over`, `wm_module_set_source`,
-  `WM_MORE`, `WM_HAS_SNAPSHOTS`.
+  `WM_MORE`, `WM_HAS_SNAPSHOTS`, and `wm_answer`: where the results of a host
+  function go that stopped the program before it had them, in any loop. The
+  stack holds return addresses too: `wm_runtime_new` with `max_frames` 0
+  gives values and calls one room. A module's code is charged to its store.
 
 - **Paging keeps only what is in RAM; the pager places frames**
   (decision 71): a paged memory's frames in RAM are in a table of their

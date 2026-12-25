@@ -107,19 +107,22 @@ int main(int argc, char** argv)
     check(load(module) == ~0u, "a byte changed: refused by the CRC");
     memcpy(g_image, image, g_length);
 
-    /* The header is nine words, then the only frame: its function, place and first slot. */
-    change(36, 1);
+    /* The header is ten words, the last where a host function's answer goes, then the only frame: its function, place and first slot. */
+    change(36, 1001);
+    check(load(module) == ~0u, "an answer outside of the frame: refused");
+    memcpy(g_image, image, g_length);
+    change(40, 1);
     check(load(module) == ~0u, "a function there is not: refused");
     memcpy(g_image, image, g_length);
     {
         /* Each loop stops where it does: a place no loop can stand at is among the function's locals. */
         uint32_t place;
-        memcpy(&place, g_image + 40, 4);
-        change(40, 1u - place);
+        memcpy(&place, g_image + 44, 4);
+        change(44, 1u - place);
     }
     check(load(module) == ~0u, "a place that begins no instruction: refused");
     memcpy(g_image, image, g_length);
-    change(44, 1);
+    change(48, 1);
     check(load(module) == ~0u, "a frame one slot higher: refused");
     memcpy(g_image, image, g_length);
     check(load(module) == 12, "the snapshot as written still loads");

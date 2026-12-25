@@ -86,7 +86,7 @@ typedef struct WmTapeCode
 static inline unsigned wm_tape_cost(const WmTape* t, uint32_t at) { return t->costs[at / 2] >> (at & 1 ? 4 : 0) & 15u; }
 
 /* Room for cap words, or no more than that: 0 when there is no memory. */
-int wm_tape_room(WmTape* t, WmStore* store, WmModule* m, uint32_t cap);
+int wm_tape_room(WmTape* t, const WmModule* m, uint32_t cap);
 /*
  * Where a segment of func begins, at place in its bytes: slot, of the frame, holds a
  * function reference. First WM_NONE for the slot: what was told of the
@@ -103,5 +103,5 @@ typedef struct WmMaking
     WmLook* look;
     void* context;
 } WmMaking;
-int wm_tape_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said, const WmMaking* making);
+int wm_tape_translate(WmModule* m, WmReader* r, const WmDeclared* said, const WmMaking* making);
 #endif

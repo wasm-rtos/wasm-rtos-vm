@@ -6,6 +6,7 @@
   (type $p (func (param i32) (result i32)))
   (import "env" "back" (func $back (type $p)))
   (import "env" "hold" (func $hold (param funcref i32) (result funcref)))
+  (import "env" "late" (func $late (type $p)))
   (memory (export "memory") 1 3)
   (table $t (export "table") 6 12 funcref)
   (table $u 4 funcref)
@@ -57,6 +58,22 @@
       (local.set $h (local.get $f))
       (br_if $again (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get 0))))
     (i32.wrap_i64 (i64.xor (local.get $z) (i64.shr_u (local.get $z) (i64.const 32)))))
+  ;; An answer that is there only when the program goes on: above a wide frame, and in it, over an operand.
+  (func (export "asks") (type $p) (call $back (local.get 0)))
+  (func $ask (type $p) (local $k i32)
+    (local.set $k (i32.const 9))
+    (i32.add (local.get $k) (call $late (local.get 0))))
+  (func (export "later") (type $p) (local $s i32) (local $i i32)
+    (local i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64
+           i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64
+           i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64
+           i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64
+           i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+    (loop $again
+      (local.set $s (i32.add (i32.mul (local.get $s) (i32.const 31)) (call $ask (local.get $i))))
+      (local.set $s (i32.xor (local.get $s) (call $late (i32.add (local.get $i) (i32.const 100)))))
+      (br_if $again (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get 0))))
+    (local.get $s))
   (func (export "bulk") (type $p) (local $i i32) (local $s i32)
     (memory.fill (i32.const 100) (i32.const 0xA5) (i32.const 3000))
     (memory.init $d (i32.const 90) (i32.const 3) (i32.const 30))

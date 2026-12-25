@@ -89,6 +89,7 @@ WmWasmObject
 int64_t
 uint32_t
 wm_allocate
+wm_answer
 wm_args_pointer
 wm_args_set_pointer
 wm_ask_stop

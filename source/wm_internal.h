@@ -646,6 +646,8 @@ struct WmRuntime
     /* While a host function runs: the room a call it makes has. */
     uint32_t* sp;
     uint32_t* top;
+    /* The slot of the stack where the results of the host function called last go (wm_answer). */
+    uint16_t answer;
     /* Fuel its last stop left, less than the next operation costs: given back with the next. */
     uint8_t kept;
     uint8_t fuel_on;
@@ -761,7 +763,7 @@ typedef struct WmStand
 typedef struct WmLoop
 {
     /* The code section from its first body on: every function checked, and m->entries and m->made filled. */
-    int (*prepare)(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said);
+    int (*prepare)(WmModule* m, WmReader* r, const WmDeclared* said);
     void (*release)(WmModule* m);
     /* Runs f until it ends, stops, or is in a module of another loop: its status. */
     int (*run)(WmFiber* f);
@@ -991,6 +993,30 @@ static inline WmEngine* wm_engine_of_module(const WmModule* module)
     return &wm_engine;
 #endif
 }
+
+/*
+ * Memory for a module, what its loop makes of its code included: charged to
+ * the store it is of; for one shared in its engine (no store), the engine's,
+ * uncharged. A block keeps whose it is when it is resized.
+ */
+#if WM_STORE_BYTES
+static inline void* wm_module_malloc(const WmModule* m, size_t size)
+{
+    return m->owned.store ? wm_store_malloc(m->owned.store, size) : wm_engine_malloc(m->engine, size);
+}
+static inline void* wm_module_calloc(const WmModule* m, size_t count, size_t size)
+{
+    return m->owned.store ? wm_store_calloc(m->owned.store, count, size) : wm_engine_calloc(m->engine, count, size);
+}
+static inline void* wm_module_realloc(const WmModule* m, void* ptr, size_t size)
+{
+    return ptr ? wm_engine_realloc(m->engine, ptr, size) : wm_module_malloc(m, size);
+}
+#else
+#define wm_module_malloc(m, size) ((void)(m), wm_malloc(size))
+#define wm_module_calloc(m, count, size) ((void)(m), wm_calloc((count), (size)))
+#define wm_module_realloc(m, ptr, size) ((void)(m), wm_realloc((ptr), (size)))
+#endif
 
 /* Uncharged storage directly from the selected engine allocator. */
 void* wm_allocator_resize(WmAllocatorState* allocator, void* ptr, size_t size);

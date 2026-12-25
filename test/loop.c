@@ -11,14 +11,14 @@
 #endif
 
 /* A module takes the next loop as its code section comes. */
-static int mixed_prepare(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said)
+static int mixed_prepare(WmModule* m, WmReader* r, const WmDeclared* said)
 {
     static unsigned turn;
     static WmEngine tape, place;
     (void)wm_loop_tape->attach(&tape, &wm_loop_tape);
     (void)wm_loop_place->attach(&place, &wm_loop_place);
     m->loop = turn++ & 1u ? tape.loop : place.loop;
-    return m->loop->prepare(m, store, r, said);
+    return m->loop->prepare(m, r, said);
 }
 static const WmLoop mixed = {.prepare = mixed_prepare};
 static int mixed_attach(WmEngine* engine, const WmPart* part)

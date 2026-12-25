@@ -48,7 +48,7 @@ int wm_frame_wide(const WmModule* m, uint32_t entry);
 int wm_code_again(WmModule* m, uint32_t func, uint32_t place);
 /* The function a place in the code is in. */
 uint32_t wm_func_at(const WmModule* m, uint32_t at);
-typedef struct WmSink { WmEngine* engine; uint8_t *to, *held; uint32_t n, put, cap, held_cap; uint8_t over; uint8_t* map; uint32_t map_n, map_cap; } WmSink;
+typedef struct WmSink { const WmModule* m; uint8_t *to, *held; uint32_t n, put, cap, held_cap; uint8_t over; uint8_t* map; uint32_t map_n, map_cap; } WmSink;
 int wm_sink_begin(WmSink* k);
 int wm_sink_put(WmSink* k, const uint8_t* read);
 int wm_sink_end(WmSink* k, const uint8_t* end);

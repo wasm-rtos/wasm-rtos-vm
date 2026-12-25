@@ -5,8 +5,8 @@
  * another instance, the first freed, gives the result and the fuel of the
  * call made whole; and that fuel is what the loop over the module's own bytes
  * counted, one instruction at a time, before decision 72. Then the same from
- * loop to loop: at each stop the instance it goes on in is of the other one. The host's functions call back in and yield. With files
- * given, their exports "run" instead.
+ * loop to loop: at each stop the instance it goes on in is of the other one. The host's functions call back in and yield, one before it
+ * has its answer. With files given, their exports "run" instead.
  */
 #include "test.h"
 #include "loop.h"
@@ -25,7 +25,10 @@ static uint32_t g_length, g_at;
 /* The module in the loop of the tests, in the tape and in place. */
 static WmModule *g_module, *g_in[2];
 static WmInstance* g_inst;
-static WmFunc *g_back, *g_hold;
+static WmFunc *g_back, *g_hold, *g_late;
+/* The answer host_late owes. */
+static uint32_t g_answer;
+static int g_owes;
 
 /* square(n), called back in, and then a stop. */
 static int host_back(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
@@ -44,11 +47,25 @@ static int host_hold(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memor
     return wm_yield(rt);
 }
 
+/* Its answer comes when the program goes on, wherever that is; the call back in, which calls the host too, is another's. */
+static int host_late(WmRuntime* rt, void* user, uint32_t* slots, WmMemory* memory)
+{
+    uint32_t square = 0;
+    int r = wm_call(rt, export_func(g_inst, "asks"), slots, &square);
+    (void)user, (void)memory;
+    if (wm_answer(rt) != slots)
+        check(0, "a host function's results go where its arguments are");
+    g_answer = square + 3u * slots[0] + 1u;
+    g_owes = 1;
+    slots[0] = 0xDEADu;
+    return r ? r : wm_yield(rt);
+}
+
 static int resolve(void* c, const char* mo, uint32_t ml, const char* name, uint32_t nl, uint8_t k, WmExtern* out)
 {
     (void)c, (void)mo, (void)ml, (void)nl;
     out->kind = k;
-    out->as.func = name[0] == 'b' ? g_back : g_hold;
+    out->as.func = name[0] == 'b' ? g_back : name[0] == 'h' ? g_hold : g_late;
     return 0;
 }
 
@@ -117,6 +134,8 @@ static Run run(const char* name, uint32_t arg, uint32_t slice, int how)
             if ((r = wm_snapshot_read(rt, g_inst, get, NULL)))
                 break;
         }
+        if (g_owes)
+            *wm_answer(rt) = g_answer, g_owes = 0;
         wm_set_fuel(rt, slice);
         r = wm_resume(rt, &o.result);
     }
@@ -178,10 +197,11 @@ int main(int argc, char** argv)
     {
         const char* name;
         uint32_t arg, fuel;
-    } calls[] = {{"refs", 9, 727}, {"wide", 5, 181}, {"bulk", 20, 327}, {"values", 6, 189}};
+    } calls[] = {{"refs", 9, 727}, {"wide", 5, 181}, {"bulk", 20, 327}, {"values", 6, 189}, {"later", 5, 144}};
     wm_paging_add();
     g_back = wm_host_function_new(i32, 1, i32, 1, host_back, NULL);
     g_hold = wm_host_function_new(held, 2, held, 1, host_hold, NULL);
+    g_late = wm_host_function_new(i32, 1, i32, 1, host_late, NULL);
     if (argc > 1)
     {
         int ok = 1;

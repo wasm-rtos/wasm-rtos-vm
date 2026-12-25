@@ -268,27 +268,30 @@ done
 job <<'EOF'
 test/snapshot.sh >/dev/null && IN=place OUT=tape test/snapshot.sh >/dev/null && echo "snapshots:     ok (between builds and loops)" || { echo "snapshots:     FAIL"; fail=1; }
 EOF
-job <<'EOF'
-out="$(tools/kernel-tests.sh)" || fail=1
-echo "kernel tests:  $(tail -1 <<<"$out")"
-grep '^FAIL' <<<"$out"
+# The kernel's tests in each loop: as they are, every memory paged, and sanitized.
+for loop in tape place; do
+    job <<EOF
+out="\$(LOOP=$loop tools/kernel-tests.sh)" || fail=1
+echo "kernel tests ($loop):  \$(tail -1 <<<"\$out")"
+grep '^FAIL' <<<"\$out"
 EOF
-job <<'EOF'
-out="$(CFLAGS=-DWM_MEMORY_ALWAYS_PAGED=1 tools/kernel-tests.sh)" || fail=1
-echo "kernel tests (paged): $(tail -1 <<<"$out")"
-grep '^FAIL' <<<"$out"
+    job <<EOF
+out="\$(LOOP=$loop CFLAGS=-DWM_MEMORY_ALWAYS_PAGED=1 tools/kernel-tests.sh)" || fail=1
+echo "kernel tests ($loop, paged): \$(tail -1 <<<"\$out")"
+grep '^FAIL' <<<"\$out"
 EOF
-job <<'EOF'
-# Sanitized, all but instance_fail, which reads the heap of the system allocator: ASan replaces it.
+    job <<EOF
+# All but instance_fail, which reads the heap of the system allocator: ASan replaces it.
 sanitized=()
-for dir in "${TESTS_DIR:-$HOME/wasm-rtos/wasm-rtos-tests/tests}"/*/; do
-    name="$(basename "$dir")"
-    [ "$name" = instance_fail ] || sanitized+=("$name")
+for dir in "\${TESTS_DIR:-\$HOME/wasm-rtos/wasm-rtos-tests/tests}"/*/; do
+    name="\$(basename "\$dir")"
+    [ "\$name" = instance_fail ] || sanitized+=("\$name")
 done
-out="$(SANITIZE=1 tools/kernel-tests.sh "${sanitized[@]}")" || fail=1
-echo "kernel tests (ASan+UBSan): $(tail -1 <<<"$out")"
-grep '^FAIL' <<<"$out"
+out="\$(LOOP=$loop SANITIZE=1 tools/kernel-tests.sh "\${sanitized[@]}")" || fail=1
+echo "kernel tests ($loop, ASan+UBSan): \$(tail -1 <<<"\$out")"
+grep '^FAIL' <<<"\$out"
 EOF
+done
 
 # The lines of every job in order, each as soon as it and those before it are done.
 fail=0

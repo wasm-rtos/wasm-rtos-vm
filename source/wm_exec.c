@@ -331,6 +331,7 @@ int wm_call_out(WmFiber* f, const WmFunc* fn, uint32_t base)
     {
         rt->sp = a + (fn->param_slots > fn->result_slots ? fn->param_slots : fn->result_slots);
         rt->top = f->v + f->rp;
+        rt->answer = (uint16_t)(a - rt->stack);
         rt->host_trap = 0;
         rt->yielding = 0;
         do

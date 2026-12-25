@@ -90,7 +90,6 @@ typedef struct Check
 } Check;
 
 static WM_NOINLINE void refuse(Check* c, uint8_t reason) { wm_read_fail(c->r, reason); }
-static WmEngine* engine_of(const Check* c) { return wm_engine_of_module(c->m); }
 static uint32_t number(Check* c) { return wm_read_leb(c->r, 32u, 0); }
 static int is_ref(uint8_t t) { return WM_HAS_REF_TYPES && (t == WM_FUNCREF || t == WM_EXTERNREF); }
 
@@ -102,7 +101,7 @@ static WM_NOINLINE int grown(Check* c, void* array, wm_count_t count, wm_count_t
     wm_count_t want = *room ? (wm_count_t)(*room * 2u) : first;
     if (count < *room)
         return 1;
-    if (!(more = wm_engine_realloc(engine_of(c), *at, (size_t)want * size)))
+    if (!(more = wm_module_realloc(c->m, *at, (size_t)want * size)))
     {
         FAIL(c, OUT_OF_MEMORY);
         return 0;
@@ -784,7 +783,7 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
     c->local_count = (wm_count_t)total;
     if (TYPES)
     {
-        uint8_t* locals = (uint8_t*)wm_engine_realloc(engine_of(c), c->locals, total + 1u);
+        uint8_t* locals = (uint8_t*)wm_module_realloc(c->m, c->locals, total + 1u);
         if (!locals)
         {
             FAIL(c, OUT_OF_MEMORY);
@@ -818,7 +817,7 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
         if (ANY_WIDE && wide)
         {
             uint32_t at = 0;
-            if (!(f->locals = (uint16_t*)wm_engine_malloc(engine_of(c), ((size_t)total + 1u) * sizeof(uint16_t))))
+            if (!(f->locals = (uint16_t*)wm_module_malloc(c->m, ((size_t)total + 1u) * sizeof(uint16_t))))
             {
                 FAIL(c, OUT_OF_MEMORY);
                 return;
@@ -850,8 +849,8 @@ int wm_place_check(WmModule* m, WmReader* r, const WmDeclared* said)
     c.made = WM_PLACE_OF(m);
     if (m->func_count > 0x7FFFu)
         return r->error = wm_fail_with_in(engine, WM_REASON_PROGRAM_TOO_BIG);
-    if (!(m->entries = (wm_place_t*)wm_engine_malloc(engine, (count + 1u) * sizeof(wm_place_t))) ||
-        !(c.made->funcs = (WmPlaceFunc*)wm_engine_calloc(engine, count + 1u, sizeof(WmPlaceFunc))))
+    if (!(m->entries = (wm_place_t*)wm_module_malloc(m, (count + 1u) * sizeof(wm_place_t))) ||
+        !(c.made->funcs = (WmPlaceFunc*)wm_module_calloc(m, count + 1u, sizeof(WmPlaceFunc))))
         return r->error = E_MEMORY_IN(engine);
     for (uint16_t i = 0; i < count && !r->error; ++i)
     {
@@ -873,7 +872,7 @@ int wm_place_check(WmModule* m, WmReader* r, const WmDeclared* said)
     wm_free(c.locals);
     if (!r->error && c.made->side_count)
     {
-        WmSide* fit = (WmSide*)wm_engine_realloc(engine, c.made->side, (size_t)c.made->side_count * sizeof(WmSide));
+        WmSide* fit = (WmSide*)wm_module_realloc(m, c.made->side, (size_t)c.made->side_count * sizeof(WmSide));
         c.made->side = fit ? fit : c.made->side;
     }
     return r->error;

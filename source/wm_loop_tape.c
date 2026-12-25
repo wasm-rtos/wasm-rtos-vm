@@ -412,14 +412,14 @@ stop:
 
 /* ---- The loop as the rest of the engine knows it ---- */
 
-static int prepare(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said)
+static int prepare(WmModule* m, WmReader* r, const WmDeclared* said)
 {
     static const WmMaking all = {0, 0, NULL, NULL};
-    WmTapeCode* made = (WmTapeCode*)wm_engine_calloc(wm_engine_of_module(m), 1, sizeof(*made));
+    WmTapeCode* made = (WmTapeCode*)wm_module_calloc(m, 1, sizeof(*made));
     if (!(m->made = made))
         return r->error = E_MEMORY_IN(wm_engine_of_module(m));
     made->code_over = m->code_gone;
-    return wm_tape_translate(m, store, r, said, &all);
+    return wm_tape_translate(m, r, said, &all);
 }
 
 static void release(WmModule* m)
@@ -497,7 +497,7 @@ static int refs(const WmModule* m, uint32_t func, uint32_t place, WmRefNote* not
     int result = wm_body_open(m, func, &r, &read);
     if (result)
         return result;
-    result = wm_tape_translate(&again, NULL, &r, &said, &making);
+    result = wm_tape_translate(&again, &r, &said, &making);
     wm_free(read);
     return result;
 }

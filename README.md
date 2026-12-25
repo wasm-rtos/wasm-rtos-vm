@@ -353,10 +353,10 @@ int      wm_table_set(WmTable* table, uint32_t index, WmFunc* func);
 
 ```c
 /* stack_bytes and max_frames are what it may grow to: it starts at WM_STACK_START and grows as calls need */
-WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);
+WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);   /* values and locals, and calls' return addresses beside them; 0: among them */
 void       wm_runtime_free(WmRuntime* runtime);
 uint8_t*   wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);   /* the stack now; it moves when it grows */
-uint32_t   wm_runtime_stack_peak(const WmRuntime* runtime);               /* the most bytes of it calls have written */
+uint32_t   wm_runtime_stack_peak(const WmRuntime* runtime);               /* the most bytes of it calls have written, return addresses too */
 
 int      wm_call(WmRuntime* runtime, WmFunc* func, const uint32_t* args, uint32_t* results);
 int      wm_resume(WmRuntime* runtime, uint32_t* results);   /* go on after a stop */
@@ -368,6 +368,7 @@ uint32_t wm_get_fuel(const WmRuntime* runtime);
 int      wm_is_fuel_enabled(const WmRuntime* runtime);
 
 int      wm_yield(WmRuntime* runtime);                       /* from a host function: stop after it */
+uint32_t* wm_answer(WmRuntime* runtime);                     /* where its results go, for one that has them only later */
 int      wm_trap(WmRuntime* runtime, int trap);               /* from a host function: trap after it (a failure, wm_fail) */
 
 

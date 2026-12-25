@@ -5008,6 +5008,19 @@ zeroing of a function's locals.
 **`WM_MORE`.** A host function that takes long does a piece a call; between two
 the program can be stopped, saved and moved.
 
+**`wm_answer`.** A host function may stop the program before it has its results
+(a wait). Where they go was the host's to remember, as an offset in the stack;
+but a frame of over 250 slots has six more in the tape than in place, so a
+program saved waiting in the one and gone on in the other got its answer in
+another value's slot. Now the runtime keeps the slot, and a snapshot carries it
+without the loop's own slots. Found by the kernel's test of a whole system
+going from loop to loop; `test/slices.c` moves a program that waits so, above
+such a frame and in it.
+
+**Whose memory it is.** All that loading a module takes is charged to the
+store it is loaded for, what its loop makes of the code included: of
+CoreMark's 11.4 KB in the tape 9.6 were in nobody's account.
+
 **One NaN.** Every operation that gives a NaN gives the same one, so results
 are the same to the bit on every chip.
 

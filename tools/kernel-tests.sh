@@ -6,6 +6,7 @@
 # KERNEL (default ~/wasm-rtos/wasm-rtos) and TESTS_DIR
 # (default ~/wasm-rtos/wasm-rtos-tests/tests) say where they are; CFLAGS
 # adds compiler flags (-DWM_MEMORY_ALWAYS_PAGED=1 pages every memory),
+# LOOP says the loop the tests' programs run in (tape, the default, or place),
 # SANITIZE=1 builds with AddressSanitizer and UndefinedBehaviorSanitizer. The
 # tests run in a copy, with the .wasm programs already in the repository.
 set -uo pipefail
@@ -17,7 +18,8 @@ CC_BIN="${CC:-cc}"
 EXTRA_CFLAGS="${CFLAGS:-}"
 # A test's limit, for a run that hangs: far above any test's time, on a runner busy with check.sh's other jobs.
 TIMEOUT="${TIMEOUT:-300}"
-out="$VM/build/kernel-tests${CFLAGS:+-paged}${SANITIZE:+-sanitized}"
+LOOP="${LOOP:-tape}"
+out="$VM/build/kernel-tests-$LOOP${CFLAGS:+-paged}${SANITIZE:+-sanitized}"
 rm -rf "$out"
 mkdir -p "$out/tests"
 cp -R "$TESTS_DIR"/. "$out/tests/"
@@ -66,7 +68,7 @@ test_one() {
     local name="$1" dir="$out/tests/$1" objects
     local flags=($(flags_of "$1"))
     objects="$(objects_for ${flags[@]+"${flags[@]}"})"
-    if ! "$CC_BIN" "${common[@]}" ${flags[@]+"${flags[@]}"} "$dir/main.c" "$objects"/*.o -lm -o "$dir/runner" >"$dir/build.txt" 2>&1; then
+    if ! "$CC_BIN" "${common[@]}" ${flags[@]+"${flags[@]}"} -DLOOP="wm_loop_$LOOP" "$dir/main.c" "$objects"/*.o -lm -o "$dir/runner" >"$dir/build.txt" 2>&1; then
         echo "FAIL $name (does not build: $(grep -m1 -E 'error' "$dir/build.txt"))" >"$dir/result"
     elif (cd "$dir" && timeout "$TIMEOUT" ./runner >"$dir/out.txt" 2>&1); then
         echo "ok   $name ($(grep -c '^PASS' "$dir/out.txt") checks)" >"$dir/result"

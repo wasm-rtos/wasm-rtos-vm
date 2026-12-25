@@ -15,7 +15,8 @@
  *   header   magic "WMS1", version, reference slots,
  *            the instances and the hash of each one's module,
  *            the memories and each one's page size and pages, stack slots,
- *            frames, and fuel kept
+ *            frames, fuel kept, and where the results of the host function
+ *            called last go (wm_answer; 0xFFFFFFFF: nowhere in use)
  *   frames   outermost first: function, place, first slot (as if no frame had slots of the loop's own)
  *   stack    the used slots
  *   memories each: runs of (zero bytes, data bytes, data); or, for a state
@@ -508,13 +509,15 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
         put32(&s, g.memories[i]->pages);
     }
     {
+        const Place* p = &places[depth];
         uint32_t own = 0;
         for (uint32_t i = 0; i <= depth; ++i)
             own += places[i].own;
         put32(&s, stack_slots - own);
+        put32(&s, depth + 1u);
+        put32(&s, rt->kept);
+        put32(&s, p->place != NOT_BEGUN && rt->answer >= own_at(p) + p->own && rt->answer < stack_slots ? rt->answer - own : WM_NONE);
     }
-    put32(&s, depth + 1u);
-    put32(&s, rt->kept);
     for (uint32_t i = 0, own = 0; i <= depth; ++i)
     {
         const Place* p = &places[i];
@@ -671,7 +674,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     WmEngine* engine = wm_engine_of_store(rt->owned.store);
     WmFiber* f = &rt->first;
     uint32_t* pages = NULL;
-    uint32_t stack_slots = 0, own, given, count, kept_fuel, need = 0, back = 0, near = 0;
+    uint32_t stack_slots = 0, own, given, count, kept_fuel, answer, need = 0, back = 0, near = 0;
     int result = 0;
     Place* places;
     uint8_t* refs = NULL;
@@ -698,6 +701,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     given = get32(s);
     count = get32(s);
     kept_fuel = get32(s);
+    answer = get32(s);
     if (!result)
         result = s->error;
     if (!result && (!count || count > rt->limit || given > rt->limit || kept_fuel > KEPT_MOST))
@@ -759,7 +763,8 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         const Place* p = &places[count - 1u];
         /* Slots no loop but this one has, or that nothing is in yet, need not be there. */
         stack_slots = p->fp + p->slots;
-        if (given > stack_slots - near || given < p->fp - (near - p->own))
+        if (given > stack_slots - near || given < p->fp - (near - p->own) ||
+            (answer != WM_NONE && (p->place == NOT_BEGUN || answer >= given || (answer += near) < own_at(p) + p->own)))
             result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
         else
             result = wm_stack_room(rt, need);
@@ -828,6 +833,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         f->sp = (uint16_t)(p->fp + p->stand.slots);
         WM_SAY(f->requested, 0);
         rt->kept = (uint8_t)kept_fuel;
+        rt->answer = answer == WM_NONE ? 0 : (uint16_t)answer;
         /* The call's function: its object, as the host called it. */
         rt->entry = wm_instance_func(places[0].inst, places[0].func);
         if (!rt->entry)

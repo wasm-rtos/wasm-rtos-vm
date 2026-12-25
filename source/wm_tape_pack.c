@@ -11,7 +11,7 @@ int wm_sink_put(WmSink* k, const uint8_t* read)
 {
     uint32_t room = k->over ? (uint32_t)(read - k->to) : WM_NONE, ready;
     if (!k->over && k->n + 3u > k->cap) {
-        uint8_t* more = (uint8_t*)wm_engine_realloc(k->engine, k->to, k->n + 3u);
+        uint8_t* more = (uint8_t*)wm_module_realloc(k->m, k->to, k->n + 3u);
         if (!more) return 1;
         k->to = more; k->cap = k->n + 3u;
     }
@@ -27,13 +27,13 @@ int wm_sink_put(WmSink* k, const uint8_t* read)
 int wm_sink_end(WmSink* k, const uint8_t* end)
 {
     if (k->over && k->n + 3u > (uint32_t)(end - k->to)) {
-        uint8_t* all = (uint8_t*)wm_engine_malloc(k->engine, k->n + 3u);
+        uint8_t* all = (uint8_t*)wm_module_malloc(k->m, k->n + 3u);
         if (!all) return 1;
         memcpy(all, k->to, k->put); memcpy(all + k->put, k->held, k->n - k->put);
         k->to = all; k->over = 0; k->put = k->n;
     } else {
         if (wm_sink_put(k, end)) return 1;
-        if (!k->over) { uint8_t* less = (uint8_t*)wm_engine_realloc(k->engine, k->to, k->n + 3u); if (less) k->to = less; }
+        if (!k->over) { uint8_t* less = (uint8_t*)wm_module_realloc(k->m, k->to, k->n + 3u); if (less) k->to = less; }
     }
     return 0;
 }
@@ -41,7 +41,7 @@ static uint8_t* sink_room(WmSink* k, uint32_t len)
 {
     uint32_t need = k->n - k->put + len;
     if (need > k->held_cap) {
-        uint8_t* more = (uint8_t*)wm_engine_realloc(k->engine, k->held, need);
+        uint8_t* more = (uint8_t*)wm_module_realloc(k->m, k->held, need);
         if (!more) return NULL;
         k->held = more; k->held_cap = need;
     }
@@ -51,7 +51,7 @@ static uint8_t* sink_room(WmSink* k, uint32_t len)
 static int told(WmSink* k, uint32_t far)
 {
     if (k->map_n + 3u > k->map_cap) {
-        uint8_t* more = (uint8_t*)wm_engine_realloc(k->engine, k->map, k->map_cap + k->map_cap / 2u + 32u);
+        uint8_t* more = (uint8_t*)wm_module_realloc(k->m, k->map, k->map_cap + k->map_cap / 2u + 32u);
         if (!more) return 0;
         k->map = more; k->map_cap += k->map_cap / 2u + 32u;
     }
@@ -77,7 +77,7 @@ static uint32_t spare(const WmTape* t, uint32_t at)
 int wm_pack(const WmTape* t, uint32_t from, WmSink* sink)
 {
     uint32_t n = t->n, len = 0, was = 0, bad = 0;
-    uint16_t* map = (uint16_t*)wm_engine_malloc(sink->engine, (size_t)(n + 1u) * 3u); uint8_t* near = (uint8_t*)(map + n + 1u);
+    uint16_t* map = (uint16_t*)wm_module_malloc(sink->m, (size_t)(n + 1u) * 3u); uint8_t* near = (uint8_t*)(map + n + 1u);
     Out o = {NULL, 0};
     if (!map) return 1;
     memset(map, 0, (size_t)(n + 1u) * 3u);

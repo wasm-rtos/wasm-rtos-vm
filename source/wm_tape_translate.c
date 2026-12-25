@@ -26,7 +26,6 @@ typedef struct {
 typedef struct {
     WmReader r;
     WmModule* m;
-    WmStore* store;        /* charged with the tape */
     WmTape* t;
     const WmDeclared* said;
     const WmMaking* making;
@@ -90,7 +89,7 @@ static void cost(Tr* T, U at, unsigned c)
 static void put1(Tr* T, uint32_t w, unsigned c)
 {
     if (T->t->n + 4ul * WM_LINE > WM_PLACE_MOST) FAIL(PROGRAM_TOO_BIG);
-    if (T->t->n == T->t->cap && !wm_tape_room(T->t, T->store, T->m, (uint32_t)T->t->cap + T->t->cap / 2 + 4 * WM_LINE)) FAIL(OUT_OF_MEMORY);
+    if (T->t->n == T->t->cap && !wm_tape_room(T->t, T->m, (uint32_t)T->t->cap + T->t->cap / 2 + 4 * WM_LINE)) FAIL(OUT_OF_MEMORY);
     *word(T, T->t->n) = w;
     cost(T, T->t->n++, c);
 }
@@ -924,31 +923,17 @@ static void body(Tr* T, U f)
 /* ---- a module ---- */
 
 /* Rounded up to whole lines: a slice short of a segment's cost looks at one line at a time. */
-int wm_tape_room(WmTape* t, WmStore* store, WmModule* m, uint32_t cap)
+int wm_tape_room(WmTape* t, const WmModule* m, uint32_t cap)
 {
     uint32_t* words;
     uint8_t* costs;
     cap = (cap + WM_LINE - 1u) / WM_LINE * WM_LINE;
     if (cap > WM_PLACE_MOST / WM_LINE * WM_LINE)
         cap = WM_PLACE_MOST / WM_LINE * WM_LINE;
-#if WM_STORE_BYTES
-    if (!store)
-    {
-        WmEngine* engine = wm_engine_of_module(m);
-        if ((words = (uint32_t*)wm_engine_realloc(engine, t->words, (size_t)cap * sizeof(uint32_t))))
-            t->words = words;
-        if ((costs = (uint8_t*)wm_engine_realloc(engine, t->costs, cap / 2u)))
-            t->costs = costs;
-    }
-    else
-#endif
-    {
-        (void)m;
-        if ((words = (uint32_t*)wm_store_realloc(store, t->words, (size_t)cap * sizeof(uint32_t))))
-            t->words = words;
-        if ((costs = (uint8_t*)wm_store_realloc(store, t->costs, cap / 2u)))
-            t->costs = costs;
-    }
+    if ((words = (uint32_t*)wm_module_realloc(m, t->words, (size_t)cap * sizeof(uint32_t))))
+        t->words = words;
+    if ((costs = (uint8_t*)wm_module_realloc(m, t->costs, cap / 2u)))
+        t->costs = costs;
     if (!words || !costs)
         return 0;
     for (uint32_t i = t->n; i < cap; ++i)
@@ -972,12 +957,12 @@ int wm_code_again(WmModule* m, uint32_t func, uint32_t place)
     struct WmAgain* again;
     uint32_t size = made->code_size, places = made->places_size;
     int result;
-    if (!(again = (struct WmAgain*)wm_engine_realloc(engine, made->again, (size_t)(made->again_count + 1u) * sizeof(*again))))
+    if (!(again = (struct WmAgain*)wm_module_realloc(m, made->again, (size_t)(made->again_count + 1u) * sizeof(*again))))
         return E_MEMORY_IN(engine);
     made->again = again;
     if ((result = wm_body_open(m, func, &r, &read)))
         return result;
-    result = wm_tape_translate(m, NULL, &r, &said, &making);
+    result = wm_tape_translate(m, &r, &said, &making);
     wm_free(read);
     if (result)
         return result;
@@ -993,7 +978,7 @@ int wm_code_again(WmModule* m, uint32_t func, uint32_t place)
  * The functions of M put on its tape, from the code section's first body on. The tape: a word for each of the module's own
  * functions, where it is; the way back to another instance (WM_BACK); the functions.
  */
-int wm_tape_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said, const WmMaking* making)
+int wm_tape_translate(WmModule* m, WmReader* r, const WmDeclared* said, const WmMaking* making)
 {
     Tr tr, *T = &tr;
     WmEngine* engine = wm_engine_of_module(m);
@@ -1003,9 +988,9 @@ int wm_tape_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared
     volatile U f = making->only ? making->only - 1u : 0; /* one alone: R is at it */
     int how;
     memset(T, 0, sizeof *T);
-    T->r = *r; T->m = m; T->store = store; T->t = &T->tape; T->said = said; T->making = making;
+    T->r = *r; T->m = m; T->t = &T->tape; T->said = said; T->making = making;
     T->room = 512;
-    T->s = (Val*)wm_engine_malloc(engine, T->room);
+    T->s = (Val*)wm_module_malloc(m, T->room);
     if (!T->s) { r->error = E_MEMORY_IN(engine); return r->error; }
     if ((how = setjmp(T->fail)) == FAILED) goto done;
     if (how) {
@@ -1013,23 +998,23 @@ int wm_tape_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared
         T->t->n = T->from; T->r.p = T->body; T->seg = 0;
         if (how == WIDER) T->wide = 1;
         else {
-            Val* more = T->room < ((U)-1 >> 1) / sizeof(Val) ? (Val*)wm_engine_realloc(engine, T->s, T->room * 2) : NULL;
+            Val* more = T->room < ((U)-1 >> 1) / sizeof(Val) ? (Val*)wm_module_realloc(m, T->s, T->room * 2) : NULL;
             if (!more) { T->r.error = E_MEMORY_IN(engine); goto done; }
             T->s = more; T->room *= 2;
         }
         body(T, m->func_imports + f);
         goto made;
     }
-    sink->engine = engine;
+    sink->m = m;
     if (making->only && !making->look) {
         /* After the others: over the module's bytes too, while there is room. */
         sink->over = made->code_over;
         sink->to = made->code; sink->n = sink->put = sink->cap = made->code_size; sink->map = made->places; sink->map_n = sink->map_cap = made->places_size;
     } else if (!making->look) {
         sink->over = made->code_over;
-        if (count && !(m->entries = (wm_place_t*)wm_engine_malloc(engine, count * sizeof(wm_place_t)))) FAIL(OUT_OF_MEMORY);
+        if (count && !(m->entries = (wm_place_t*)wm_module_malloc(m, count * sizeof(wm_place_t)))) FAIL(OUT_OF_MEMORY);
         if (sink->over) sink->to = (uint8_t*)(uintptr_t)r->p;
-        else if (!(sink->to = (uint8_t*)wm_engine_malloc(engine, sink->cap = (uint32_t)(r->end - r->p) + 8u))) FAIL(OUT_OF_MEMORY);
+        else if (!(sink->to = (uint8_t*)wm_module_malloc(m, sink->cap = (uint32_t)(r->end - r->p) + 8u))) FAIL(OUT_OF_MEMORY);
         made->code = sink->to;
         if (wm_sink_begin(sink)) FAIL(OUT_OF_MEMORY);
     }
@@ -1060,7 +1045,7 @@ int wm_tape_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared
 done:
     wm_free(T->s); wm_free(sink->held); wm_free(T->tape.words); wm_free(T->tape.costs);
     if (!making->look) {
-        uint8_t* less = sink->map && sink->map_cap > sink->map_n ? (uint8_t*)wm_engine_realloc(engine, sink->map, sink->map_n) : NULL;
+        uint8_t* less = sink->map && sink->map_cap > sink->map_n ? (uint8_t*)wm_module_realloc(m, sink->map, sink->map_n) : NULL;
         made->places = less ? less : sink->map; made->places_size = sink->map_n;
     }
     r->p = T->r.p; r->error = T->r.error;

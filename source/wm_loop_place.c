@@ -756,10 +756,9 @@ save:
 
 /* ---- The loop as the rest of the engine knows it ---- */
 
-static int prepare(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* said)
+static int prepare(WmModule* m, WmReader* r, const WmDeclared* said)
 {
-    (void)store;
-    if (!(m->made = wm_engine_calloc(wm_engine_of_module(m), 1, sizeof(WmPlaceCode))))
+    if (!(m->made = wm_module_calloc(m, 1, sizeof(WmPlaceCode))))
         return r->error = E_MEMORY_IN(wm_engine_of_module(m));
     m->code_gone = 0; /* the bytes stay as they are */
     return wm_place_check(m, r, said);
