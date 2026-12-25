@@ -112,7 +112,7 @@ jobs:
           while read -r flags; do
             for compiler in clang gcc; do
               if "$compiler" -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -Wcast-qual -Werror $flags \
-                   source/*.c tools/wm-spec.c -lm -o /tmp/wm-config; then
+                   source/*.c test/loop.c tools/wm-spec.c -lm -o /tmp/wm-config; then
                 echo "ok   $compiler [$flags]"
               else
                 echo "FAIL $compiler [$flags]"
@@ -130,15 +130,16 @@ jobs:
           -DWM_HAS_VALIDATION=0
           -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0
           -DWM_HAS_FLOAT=0
+          -DWM_HAS_SNAPSHOTS=0
           -DWM_FRAME_SIZE=0 -DWM_UNROLL=0 -DWM_STACK_START=0
           EOF
           exit $fail
 
       - name: The spec tests built by GCC
         run: |
-          gcc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc
+          gcc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c test/loop.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc
           python3 tools/spec.py /tmp/wm-spec-gcc "$SPEC"
-          gcc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_PAGER=3 source/*.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc-swap
+          gcc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_PAGER=3 source/*.c test/loop.c tools/wm-spec.c -lm -o /tmp/wm-spec-gcc-swap
           python3 tools/spec.py /tmp/wm-spec-gcc-swap "$SPEC"
 
       # A board's C stack can be small: STM32duino leaves 1 KiB of it above
@@ -203,14 +204,15 @@ jobs:
       # it finds is kept as an artifact (test/fuzz/, decision 10).
       - name: Fuzz
         run: |
-          tools/fuzz.sh load 60
-          tools/fuzz.sh run 60
-          tools/fuzz.sh diff 60
-          tools/fuzz.sh snapshot 60
-          tools/fuzz.sh image 60
-          tools/fuzz.sh run 30 unfused
-          tools/fuzz.sh diff 30 unfused
-          tools/fuzz.sh run 30 paged
+          for loop in tape place; do
+            tools/fuzz.sh load 45 plain $loop
+            tools/fuzz.sh run 45 plain $loop
+            tools/fuzz.sh snapshot 45 plain $loop
+          done
+          tools/fuzz.sh diff 60 # in both loops at once
+          tools/fuzz.sh run 30 small
+          tools/fuzz.sh diff 30 small
+          tools/fuzz.sh run 30 paged place
           tools/fuzz.sh diff 30 paged
 
       - name: Keep what the fuzzers found

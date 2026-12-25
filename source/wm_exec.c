@@ -76,13 +76,12 @@ static WM_ALWAYS_INLINE uint8_t* tlb_host(const WmTlb* tlb, uint32_t ea, uint32_
     return (store ? e->wtag : e->tag) == want ? (uint8_t*)((uintptr_t)ea + e->addend) : NULL;
 }
 
-#endif
-
 /*
  * What R, of a memory function, means to the program: short of heap for a
  * frame it waits and tries again (decision 26), its call being the outermost.
  */
 static int wait_for_heap(const WmFiber* f, int r) { return r == -WM_ENOMEM && f == &f->rt->first ? WM_STOP_MEMORY : r; }
+#endif
 
 /* An access the loop does not make itself: SIZE bytes at ADDR + OFF, from V or to it. 0, a stop before any effect, or a trap. */
 int wm_access(WmFiber* f, uint32_t addr, uint32_t off, unsigned size, int write, uint32_t* v)
