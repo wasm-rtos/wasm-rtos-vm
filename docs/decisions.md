@@ -4967,3 +4967,68 @@ first counted twice, which those programs, having none, could not show;
 
 **Open.** The boards, the kernel (it uses the API that is gone), an Uno, a
 tape in flash, segments cut by time.
+
+## 73. Two loops, each a part
+
+**Decided.** The loop programs run in is a part a host lists: `wm_loop_tape`
+or `wm_loop_place`; one not listed is not linked. A module keeps the loop it
+was loaded with; with both listed, modules of both run in one engine and call
+one another. Results, fuel and snapshots are the same in both, and a program
+stopped in one goes on in the other, on any chip.
+
+- **The tape** (decision 72, its words now written as bytes: `wm_tape_code.h`)
+  is shorter than the WebAssembly it is made of, so it can lie over it
+  (`wm_module_load_over`). It is for boards with flash and RAM to spare.
+- **In place** the module's own bytes run, from flash or wherever they lie.
+  Beside them there are a few numbers a function and a table of where branches
+  go. It is for an Uno and other small boards.
+
+`WmLoop` is what a loop gives the rest of the engine: a function to prepare a
+module, one to run a fiber, and what only it knows of a place. Everything
+else is there once: the stack of calls, fuel, calls out of an instance, traps,
+memory, 64-bit numbers and floats, host functions, snapshots.
+
+**Why.** Neither loop alone is right everywhere: the tape's translator does
+not fit an Uno, and in place a program runs four to five times slower. Two
+engines side by side meant every change twice.
+
+**A place** in a snapshot is an offset in a function's bytes, the instruction
+it goes on with. The tape can stand only where a segment begins; a function
+another loop stopped elsewhere is made once more with a segment there. When
+the code lies over the module's bytes these are read again from where the
+host says (`wm_module_set_source`), a function at a time.
+
+**A stop from outside.** `wm_ask_stop` may be called from an interrupt or
+another core. The tape sees it at the next segment, for nothing: the table its
+operations are found by is exchanged. In place it is seen between two bites of
+fuel. Both within 32 instructions; memory in bulk stops between pieces of 256
+bytes. Not stopped inside of: `memory.grow`, the table instructions, the
+zeroing of a function's locals.
+
+**`WM_MORE`.** A host function that takes long does a piece a call; between two
+the program can be stopped, saved and moved.
+
+**One NaN.** Every operation that gives a NaN gives the same one, so results
+are the same to the bit on every chip.
+
+**Measured.** An emulated Cortex-M4, `-O2`, estimated cycles, nine programs;
+geometric mean of speed against decision 72's tape in words:
+
+| | Speed | Engine's flash, `-O2` / `-Os` | Heap, CoreMark, less its memory |
+|---|---:|---:|---:|
+| Tape | 1.38 | 63.9 / 51.9 KB | 11.9 KB, 2.9 KB over the module's bytes |
+| In place | 0.30 | 38.1 / 31.7 KB | 7.2 KB |
+| Both listed | | 77.8 / 63.0 KB | |
+
+An Uno, in place, without validation, i64, reference types and snapshots
+(`WM_HAS_SNAPSHOTS 0`): 30,510 bytes of 30,720, 127 bytes of static RAM.
+
+**Checked.** The spec suite, 27,724 of 27,724, and the engine's tests in the
+tape, in place, and with modules in both by turns (`tools/loops.sh`).
+`test/slices.c` moves every call at every instruction from loop to loop;
+`test/group.c` a program and its library through all sixteen mixes. The
+fuzzer runs random modules in both loops and compares them.
+
+**Open.** How deep calls may go differs: a call takes one word of the stack
+in the tape and two in place. The kernel is not built on this yet. The boards
+are not measured with this engine.

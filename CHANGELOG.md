@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Two loops, each a part** (decision 73): a host lists `wm_loop_tape` or
+  `wm_loop_place`, and no module loads without one (`WM_REASON_NO_LOOP`). A
+  program stopped in one goes on in the other; snapshots have a new format.
+  New: `wm_ask_stop`, `wm_module_load_over`, `wm_module_set_source`,
+  `WM_MORE`, `WM_HAS_SNAPSHOTS`.
+
 - **Paging keeps only what is in RAM; the pager places frames**
   (decision 71): a paged memory's frames in RAM are in a table of their
   own, not arrays as long as the memory. `WmPager`'s `write`, `read`,

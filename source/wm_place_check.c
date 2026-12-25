@@ -8,10 +8,10 @@
 
 #define UNKNOWN 0x00
 /*
- * Where the program is trusted and every value takes one slot, types say nothing: only how high the stack is counts. Then no types are
- * kept, every type popped is UNKNOWN, and val_count and height stay unused.
+ * Where the program is trusted, every value takes one slot and no snapshot asks which are references, types say nothing: only how high the
+ * stack is counts. Then no types are kept, every type popped is UNKNOWN, and val_count and height stay unused.
  */
-#define TYPES (WM_HAS_VALIDATION || ANY_WIDE)
+#define TYPES (WM_HAS_VALIDATION || ANY_WIDE || (WM_HAS_REF_TYPES && WM_HAS_SNAPSHOTS))
 
 /* An invalid program: refused with validation, trusted without it. */
 #if WM_HAS_VALIDATION
@@ -133,6 +133,7 @@ static WM_NOINLINE uint8_t pop(Check* c)
 {
     const Block* b = c->top;
     uint8_t type = UNKNOWN;
+    WM_ASSERT(b); /* a function is a block itself */
     if (TYPES ? c->val_count == b->height : c->slots == b->slots)
     {
         if (!b->dead)
@@ -168,6 +169,7 @@ static void push_all(Check* c, const uint8_t* types, uint32_t count)
 static WM_NOINLINE void die(Check* c)
 {
     Block* b = c->top;
+    WM_ASSERT(b);
     c->val_count = b->height;
     c->slots = b->slots;
     b->dead = 1;
@@ -438,13 +440,12 @@ static void branches(Check* c)
     {
         Block* to = label(c, number(c));
         uint32_t n;
-        const uint8_t* types;
         if (!to)
             break;
         branch(c, to, slots_now);
-        types = label_types(to, &n);
         if (WM_HAS_VALIDATION)
         {
+            const uint8_t* types = label_types(to, &n);
             /* Checked against the stack, which stays as it was: what lies above a block's floor, any type below it where no code comes. */
             const Block* b = c->top;
             if (arity != WM_NONE && n != arity)
@@ -822,6 +823,7 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
                 FAIL(c, OUT_OF_MEMORY);
                 return;
             }
+            WM_ASSERT(c->locals);
             for (k = 0; k < total; at += SLOTS_OF(c->locals[k++]))
                 f->locals[k] = (uint16_t)at;
             f->locals[total] = (uint16_t)at;
@@ -903,9 +905,10 @@ int wm_place_stand(const WmModule* m, uint32_t func, uint32_t pc, WmPlaceStand* 
         result = WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
     if (!result && out)
         out->st = c.st, out->slots = c.frame + c.slots;
-    if (!result && refs)
+    if (TYPES && !result && refs)
     {
         uint32_t slot = 0;
+        WM_ASSERT(c.locals && (c.vals || !c.val_count));
         refs(context, WM_NONE);
         for (uint32_t i = 0; i < c.local_count + c.val_count; ++i)
         {

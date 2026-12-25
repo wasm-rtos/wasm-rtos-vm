@@ -26,7 +26,7 @@ per_instruction() {
     local bench=tools/wm-bench.c
     [ -f "$1/tools/wm-bench.c" ] && bench="$1/tools/wm-bench.c"
     # The bench reads a clock (POSIX); a base's own bench may be older than its asking for it.
-    cc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 $2 "$1"/source/*.c "$bench" -lm -o "$bin"
+    cc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 $2 "$1"/source/*.c test/loop.c "$bench" -lm -o "$bin"
     WM_BENCH_CLOCK_STEP=5000 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null \
         "$bin" "$wasm" 10000 > "$out/run.txt" 2> "$out/grind.txt"
     local machine wasm_count

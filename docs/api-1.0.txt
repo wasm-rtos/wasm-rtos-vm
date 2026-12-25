@@ -40,6 +40,7 @@ WM_F64
 WM_FUNCREF
 WM_I32
 WM_I64
+WM_MORE
 WM_OBJECT_METHODS
 WM_POINTER_CELLS
 WM_REASON
@@ -67,6 +68,7 @@ WmMemory
 WmMethod
 WmMethodCall
 WmModule
+WmModuleRead
 WmObject
 WmPager
 WmPart
@@ -89,6 +91,7 @@ uint32_t
 wm_allocate
 wm_args_pointer
 wm_args_set_pointer
+wm_ask_stop
 wm_call
 wm_call_depth
 wm_disable_fuel
@@ -159,8 +162,10 @@ wm_module_imports
 wm_module_instance_count
 wm_module_load
 wm_module_load_in
+wm_module_load_over
 wm_module_memories
 wm_module_on_unused
+wm_module_set_source
 wm_module_stack_need
 wm_module_tables
 wm_object_call

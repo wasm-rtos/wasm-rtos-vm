@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Snapshots between builds: each program stopped by fuel in one build and
 # finished in the other must give the result and the total fuel of a run in
-# one go. With emcc and node, the other build has 32-bit pointers; without,
-# it is the same build.
+# one go. The other build runs in the other loop; with emcc and node it has
+# 32-bit pointers too.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 CLANG="${WASM_CC:-/opt/homebrew/opt/llvm/bin/clang}"
 mkdir -p build
-cc -std=c11 -O2 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot || exit 1
-other=(build/wm-snapshot)
+# From the tape to the loop in place, or with IN=place OUT=tape the other way.
+IN="${IN:-tape}"; OUT="${OUT:-place}"
+cc -std=c11 -O2 -DLOOP="wm_loop_$IN" source/*.c test/loop.c tools/wm-snapshot.c -lm -o build/wm-snapshot || exit 1
+cc -std=c11 -O2 -DLOOP="wm_loop_$OUT" source/*.c test/loop.c tools/wm-snapshot.c -lm -o build/wm-snapshot-other || exit 1
+other=(build/wm-snapshot-other)
 if command -v emcc >/dev/null && command -v node >/dev/null; then
-    emcc -std=c11 -O2 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 source/*.c tools/wm-snapshot.c \
+    emcc -std=c11 -O2 -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -DLOOP="wm_loop_$OUT" source/*.c test/loop.c tools/wm-snapshot.c \
         -o build/wm-snapshot32.js 2>/dev/null && other=(node build/wm-snapshot32.js)
 fi
 "$CLANG" --target=wasm32 -nostdlib -O2 -Wl,--no-entry -o build/sort.wasm test/sort.c || exit 1
@@ -33,12 +36,12 @@ check() # program function argument fuel
 check test/fuel.wasm fib 25 777777
 check build/sort.wasm run 20 1234567
 # Between the two forms of the loop.
-cc -std=c11 -O2 -DWM_UNROLL=0 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot-small || exit 1
+cc -std=c11 -O2 -DWM_UNROLL=0 -DLOOP="wm_loop_$OUT" source/*.c test/loop.c tools/wm-snapshot.c -lm -o build/wm-snapshot-small || exit 1
 other=(build/wm-snapshot-small)
 check test/fuel.wasm fib 25 333333
 check build/sort.wasm run 20 4567890
 # Between a memory in one block and a paged one.
-cc -std=c11 -O2 -DWM_MEMORY_ALWAYS_PAGED=1 source/*.c tools/wm-snapshot.c -lm -o build/wm-snapshot-paged || exit 1
+cc -std=c11 -O2 -DWM_MEMORY_ALWAYS_PAGED=1 -DLOOP="wm_loop_$OUT" source/*.c test/loop.c tools/wm-snapshot.c -lm -o build/wm-snapshot-paged || exit 1
 other=(build/wm-snapshot-paged)
 check test/fuel.wasm fib 25 555555
 check build/sort.wasm run 20 3456789

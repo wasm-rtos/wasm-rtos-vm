@@ -26,10 +26,13 @@ is a host's to include.
 | `wm_store.c` | stores: the owner of what a process makes, and the engine's allocations charged to it |
 | `wm_memory.c` | linear memory: made, grown, read and written; one block, or through paging |
 | `wm_paging.c` | paged memory: frames, the TLB, the pager, taking frames out of RAM (linked when `wm_paging` is listed) |
-| `wm_tape.h` | the tape: its words, segments and frames |
-| `wm_translate.c` | a module checked and translated into its tape |
-| `wm_run.c`, `wm_num.c` | the loop that runs the tape; the 64-bit and float operations |
-| `wm_exec.c` | what the loop calls for: memory accesses across frames, memory and tables in bulk, calls out of the module |
+| `wm_loop_tape.c` | the tape's loop, and the loop as a part (decision 73) |
+| `wm_tape_translate.c`, `wm_tape_pack.c`, `wm_tape_code.c` | a function checked and translated into words, these written as bytes, and the bytes read back |
+| `wm_tape.h`, `wm_tape_code.h` | the words, segments and frames; the bytes |
+| `wm_loop_place.c` | the loop in place, and the loop as a part |
+| `wm_place_check.c`, `wm_place.h` | a function checked, and the table of where its branches go |
+| `wm_num.c`, `wm_num.h` | integer and float operations, for every loop |
+| `wm_exec.c` | what the loops call for: memory accesses across frames, memory and tables in bulk, calls out of the module |
 | `wm_snapshot.c` | snapshots of a suspended call |
 | `wm_heap.c`, `include/wm_heap.h` | a heap of the engine's own (TLSF) |
 | `wm_wasi.c`, `include/wm_wasi.h` | WASI without files |
@@ -82,7 +85,12 @@ engine's own arrays in bounds stay.
 
 ## The tape
 
-One loop runs every program on every board (decision 72). The tape
+A module runs in the loop it was loaded for (`WmLoop`, decision 73): the
+tape, below, or in place, where the module's own bytes are the code, the
+operand stack is in memory with a stack pointer, and `WmSide` says for each
+branch where it goes and which values stay.
+
+The tape
 (`source/wm_tape.h`) is an array of 32-bit words, an operation and the
 slots of its operands and result: parameters and locals first, then the
 operand stack at slots fixed by its depth. There is no stack pointer.
@@ -124,14 +132,13 @@ One unit of fuel is one WebAssembly instruction of the module. The
 interpreter counts it itself: programs are not rewritten or instrumented,
 so any `.wasm` from any compiler is counted the same way.
 
-Fuel is paid by segments: one check on entry. With too little for a whole
-one, exactly the operations that fit are copied to a short window that ends
-in `EDGE`, and the same loop runs them. What is left over when the next
-operation takes more than there is (`kept`) is given back with the next
-slice. So the fuel used is the same in every build and for every slicing.
+The tape pays by segments: one check on entry. One that cannot be paid is not
+begun, and what is left (`kept`) is given back with the next slice. In place
+fuel is taken 32 at a time and counted down by the instruction. So the fuel
+used is the same in every build and for every slicing.
 
-A stop asked for from outside (`stop_requested`) is seen at the next
-segment. A segment is limited in instructions, not in time: on a Black Pill
+A stop asked for from outside (`wm_ask_stop`) is seen at the next
+segment, or between two bites of fuel. A segment is limited in instructions, not in time: on a Black Pill
 that wait is up to 11.5 us in CoreMark, 185 us in a segment full of
 software `f64.sqrt` and `f64.div`.
 
@@ -141,16 +148,16 @@ be suspended.
 
 ## Snapshots
 
-A frame is written as its function's number, the place in its body where its
-segment begins and the words since; no host address is in a snapshot. The
-header holds the format's version, `WM_SEGMENT`, the width of references
-and the modules' hashes: a snapshot loads into any build that agrees on
-them, on any chip.
+A frame is written as its function's number, the offset in its bytes of the
+instruction it goes on with, and its first slot; no host address and nothing
+of a loop is in a snapshot. The header holds the format's version, the width
+of references and the modules' hashes: a snapshot loads into any build that
+agrees on them, on any chip, in any loop.
 
-Reading one, each frame is checked against the tape (a place it can stop
-at, a call that leads to the next frame) before memory, globals or tables
-change. Where a module can have references on its stack, it is translated
-once more, into a tape that is thrown away, to learn which slots hold them;
+Reading one, each frame's loop is asked where it goes on from that offset and
+which call stands before it, before memory, globals or tables change. Where a
+module can have references on its stack, the loop reads the function once more
+to learn which slots hold them;
 a function reference is written as its index. A CRC-32 ends the stream;
 fuzzing builds (`FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION`) skip comparing
 it.

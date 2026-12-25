@@ -372,6 +372,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             if (WM_LIKELY(ea >= offset && n <= mem_size && ea <= mem_size - n))
             {
                 uint8_t* at = mem + ea;
+                WM_ASSERT(mem); /* without one in a block mem_size is 0 */
                 if (op >= WM_OP_I32_STORE)
                     bytes_to(at, (const uint8_t*)v, n);
                 else

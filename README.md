@@ -24,10 +24,12 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
   frames (4 KiB by default) and a pager of the host's moves them to an SD
   card, SPI RAM, FRAM or flash and back, in the background if it can. A
   program sees nothing but time.
-- **One loop, everywhere.** A module is checked and translated once, when it
-  loads, into a compact form one loop runs on every board; nothing is
-  translated while a program runs, so a first call takes as long as the
-  next. It takes RAM: 15 KB for CoreMark's 10 KB of code.
+- **Two loops to choose from, one behaviour.** A host lists the loop its
+  programs run in: `wm_loop_tape` translates a module as it loads, the
+  fastest; `wm_loop_place` runs the module's bytes as they are, from flash,
+  the smallest (an Uno). Results, fuel and snapshots are the same: a program
+  stopped in one goes on in the other, on another board. One not listed is
+  not linked.
 - **Built from parts.** A host lists what it is made of: paging, tables of host functions, lists inside lists (a board, a set of
   libraries); what no list names is not linked. Host functions are listed
   by module, name and signature and made once for every module.
@@ -85,6 +87,7 @@ checks build it).
 | `WM_HAS_I64` | 1 | 64-bit integers |
 | `WM_HAS_REF_TYPES` | 1 | reference types and table instructions (`call_indirect` stays) |
 | `WM_HAS_VALIDATION` | 1 | check modules as the standard requires; 0 trusts them (smaller, faster to load) |
+| `WM_HAS_SNAPSHOTS` | 1 | snapshots and `wm_module_stack_need`; 0 leaves out what loops carry for them |
 | `WM_SMALL_PROGRAMS` | 0 | 1: programs below 64 KiB, places and counts in 16 bits |
 | `WM_COMPUTED_GOTO` | as `WM_UNROLL` where the compiler speaks GNU C | dispatch by computed goto; 0: a `switch`, smaller |
 | `WM_UNROLL` | 1 | a handler for each form of an operation; 0: one for all of them, smaller, about 3 times slower |
@@ -233,7 +236,7 @@ WmMemory* wm_instance_memory(const WmInstance* instance);
 ```c
 static const WmHostImport functions[] = { { "led", "v(i)", led }, { "millis", "i()", millis } };
 static const WmHostImports env = { &wm_host_imports, "env", functions, WM_COUNT(functions), NULL };
-static const WmPart* const parts[] = { &wm_paging, &env.part };
+static const WmPart* const parts[] = { &wm_loop_tape, &wm_paging, &env.part };
 
 wm_parts_attach(parts, WM_COUNT(parts));   /* in order, allocators first; an error undoes the call's parts */
 wm_instance_new(&inst, store, module, rt, wm_host_imports_resolve, module);
@@ -265,6 +268,7 @@ int            wm_part_attach_in(WmEngine* engine, const WmPart* part);
 int            wm_part_detach_in(WmEngine* engine, const WmPart* part);
 const WmPart*  wm_part_failed_in(const WmEngine* engine);
 
+extern const WmPart wm_loop_tape, wm_loop_place;       /* the loop modules are loaded for: one is needed */
 extern const WmPart wm_paging;                        /* paging: a kind alone */
 typedef struct WmPartList { WmPart part; const WmPart* const* parts; uint32_t count; } WmPartList;   /* wm_part_list */
 typedef struct WmAllocatorPart { WmPart part; WmAllocator allocator; } WmAllocatorPart;  /* wm_allocator */

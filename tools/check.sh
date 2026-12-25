@@ -33,7 +33,7 @@ job() {
 }
 
 job <<'EOF'
-cc -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c tools/wm-spec.c -lm -o $B/wm-spec || exit 1
+cc -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c test/loop.c tools/wm-spec.c -lm -o $B/wm-spec || exit 1
 out="$(python3 tools/spec.py $B/wm-spec "$SPEC")" || fail=1
 echo "spec:          $(tail -1 <<<"$out")"
 [ $fail = 0 ] || grep -E '^(FAIL|     )' <<<"$out"
@@ -41,9 +41,9 @@ EOF
 job <<'EOF'
 # Standard C alone: no builtin, attribute or computed goto, as a compiler without them builds the engine.
 std="-std=c11 -pedantic-errors -DWM_COMPUTED_GOTO=0 -DWM_HAS_BUILTIN(name)=0 -DWM_HAS_ATTRIBUTE(name)=0"
-cc $std -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c tools/wm-spec.c -lm -o $B/wm-spec-std || exit 1
+cc $std -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c test/loop.c tools/wm-spec.c -lm -o $B/wm-spec-std || exit 1
 python3 tools/spec.py $B/wm-spec-std "$SPEC" >/dev/null && echo "spec (standard C): ok" || { echo "spec (standard C): FAIL"; fail=1; }
-cc $std -O1 -g -fsanitize=address,undefined source/*.c test/heap.c -lm -o $B/heap-std || exit 1
+cc $std -O1 -g -fsanitize=address,undefined source/*.c test/loop.c test/heap.c -lm -o $B/heap-std || exit 1
 $B/heap-std >/dev/null && echo "heap (standard C): ok" || { echo "heap (standard C): FAIL"; fail=1; }
 EOF
 job <<'EOF'
@@ -51,22 +51,22 @@ out="$(tools/analyze.sh)" && echo "analyzer:      ok" || { echo "analyzer:      
 EOF
 job <<'EOF'
 # A host that does not add paging (decision 30): memories in one block.
-cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_BARE=1 source/*.c tools/wm-spec.c -lm -o $B/wm-spec-bare || exit 1
+cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_BARE=1 source/*.c test/loop.c tools/wm-spec.c -lm -o $B/wm-spec-bare || exit 1
 python3 tools/spec.py $B/wm-spec-bare "$SPEC" >/dev/null && echo "spec (no paging): ok" || { echo "spec (no paging): FAIL"; fail=1; }
 EOF
 job <<'EOF'
-cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_PAGER=3 source/*.c tools/wm-spec.c -lm -o $B/wm-spec-fast-swap || exit 1
+cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_SPEC_PAGER=3 source/*.c test/loop.c tools/wm-spec.c -lm -o $B/wm-spec-fast-swap || exit 1
 python3 tools/spec.py $B/wm-spec-fast-swap "$SPEC" >/dev/null 2>&1 && echo "spec (swapped): ok" || { echo "spec (swapped): FAIL"; fail=1; }
 EOF
 job <<'EOF'
 # The engine's heap (decision 20).
-cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined source/*.c test/heap.c -lm -o $B/heap || exit 1
+cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined source/*.c test/loop.c test/heap.c -lm -o $B/heap || exit 1
 $B/heap >/dev/null && echo "heap:          ok" || { echo "heap:          FAIL"; $B/heap | grep FAIL; fail=1; }
 EOF
 job <<'EOF'
 # Calls stopped anywhere, on one runtime and moved to another at each stop by a snapshot (test/slices.c).
 for mode in "" "-DWM_UNROLL=0" "-DWM_MEMORY_ALWAYS_PAGED=1" "-DWM_COMPUTED_GOTO=0 -DWM_STACK_START=0" "-DWM_SEGMENT=5"; do
-    cc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 $mode source/*.c test/slices.c -lm -o $B/slices || exit 1
+    cc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 $mode source/*.c test/loop.c test/slices.c -lm -o $B/slices || exit 1
     $B/slices >/dev/null && echo "slices:        ok $mode" || { echo "slices:        FAIL $mode"; $B/slices | grep FAIL; fail=1; }
 done
 python3 test/programs.py $B/programs 1000 >/dev/null
@@ -74,53 +74,53 @@ find $B/programs -name '*.wasm' -print0 | xargs -0 $B/slices >/dev/null && echo 
 EOF
 job <<'EOF'
 for mode in "" -DWM_UNROLL=0; do
-    cc -std=c11 -O1 -g -fsanitize=address $mode source/*.c test/refs.c -lm -o $B/refs || exit 1
+    cc -std=c11 -O1 -g -fsanitize=address $mode source/*.c test/loop.c test/refs.c -lm -o $B/refs || exit 1
     $B/refs >/dev/null && echo "snapshot refs and checks: ok $mode" || { echo "snapshot refs and checks: FAIL $mode"; $B/refs | grep FAIL; fail=1; }
 done
-cc -std=c11 -O1 -g -fsanitize=address,undefined source/*.c test/host_objects.c -lm -o $B/host_objects || exit 1
+cc -std=c11 -O1 -g -fsanitize=address,undefined source/*.c test/loop.c test/host_objects.c -lm -o $B/host_objects || exit 1
 $B/host_objects >/dev/null && echo "host globals and tables: ok" || { echo "host globals and tables: FAIL"; $B/host_objects | grep FAIL; fail=1; }
 # Profiling (decision 34): counted host functions, the frames of a suspended call.
 for flags in "" "-DWM_UNROLL=0"; do
-    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/profile.c -lm -o $B/profile || exit 1
+    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/loop.c test/profile.c -lm -o $B/profile || exit 1
     $B/profile >/dev/null && echo "profiling: ok $flags" || { echo "profiling: FAIL $flags"; $B/profile | grep FAIL; fail=1; }
 done
 # Parts (decision 35): lists attached in order and undone on an error, host import tables a module links by.
 for flags in "" "-DWM_UNROLL=0" "-DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0"; do
-    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/parts.c -lm -o $B/parts || exit 1
+    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/loop.c test/parts.c -lm -o $B/parts || exit 1
     $B/parts >/dev/null && echo "parts: ok $flags" || { echo "parts: FAIL $flags"; $B/parts | grep FAIL; fail=1; }
 done
 # Objects (decision 68): one kind native and of a .wasm module's exports, the same client, refusals.
 for flags in "" "-DWM_UNROLL=0" "-DWM_STORE_BYTES=1"; do
-    cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined $flags source/*.c test/objects.c -lm -o $B/objects || exit 1
+    cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined $flags source/*.c test/loop.c test/objects.c -lm -o $B/objects || exit 1
     $B/objects >/dev/null && echo "objects: ok $flags" || { echo "objects: FAIL $flags"; $B/objects | grep FAIL; fail=1; }
 done
 # Stack need (decision 41): exact for wm_runtime_new, no bound through recursion or a table the host fills.
 for flags in "" "-DWM_UNROLL=0" "-DWM_HAS_VALIDATION=0"; do
-    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/stack.c -lm -o $B/stack || exit 1
+    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/loop.c test/stack.c -lm -o $B/stack || exit 1
     $B/stack >/dev/null && echo "stack need: ok $flags" || { echo "stack need: FAIL $flags"; $B/stack | grep FAIL; fail=1; }
 done
 # Function objects (decision 33): one for each function of an instance, made when it is first a value.
 for flags in "" "-DWM_UNROLL=0"; do
-    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/funcs.c -lm -o $B/funcs || exit 1
+    cc -std=c11 -O1 -g -fsanitize=address,undefined $flags source/*.c test/loop.c test/funcs.c -lm -o $B/funcs || exit 1
     $B/funcs >/dev/null && echo "function objects: ok $flags" || { echo "function objects: FAIL $flags"; $B/funcs | grep FAIL; fail=1; }
 done
 EOF
 job <<'EOF'
 # Reading and linking modules through wm.h (decision 23), in both forms of the loop and without validation.
 for mode in "-fsanitize=address,undefined" "-fsanitize=address" "-fsanitize=address -DWM_UNROLL=0" "-fsanitize=address -DWM_HAS_VALIDATION=0" "-O2 -DWM_STORE_BYTES=1" "-fsanitize=address -DWM_STORE_BYTES=1 -DWM_UNROLL=0"; do
-    cc -std=c11 -O1 -g -DWM_CHECKS=1 $mode source/*.c test/link.c -lm -o $B/link || exit 1
+    cc -std=c11 -O1 -g -DWM_CHECKS=1 $mode source/*.c test/loop.c test/link.c -lm -o $B/link || exit 1
     $B/link >/dev/null && echo "linking modules: ok $mode" || { echo "linking modules: FAIL $mode"; $B/link | grep FAIL; fail=1; }
 done
 EOF
 job <<'EOF'
 # Without stores (WM_HAS_STORES=0, as an Uno builds): the functions of 1.0 alone.
-cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_HAS_STORES=0 source/*.c tools/wm-spec.c -lm -o $B/wm-spec-nostore || exit 1
+cc -std=c11 -O1 -g -fsanitize=address -DWM_CHECKS=1 -DWM_HAS_STORES=0 source/*.c test/loop.c tools/wm-spec.c -lm -o $B/wm-spec-nostore || exit 1
 python3 tools/spec.py $B/wm-spec-nostore "$SPEC" >/dev/null && echo "spec (no stores): ok" || { echo "spec (no stores): FAIL"; fail=1; }
 EOF
 job <<'EOF'
 # A kept memory the module imports (decision 24): a library rebuilt on a program's memory, nothing written over.
 for mode in "-fsanitize=address,undefined" "-fsanitize=address -DWM_UNROLL=0" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1"; do
-    cc -std=c11 -O1 -g -DWM_CHECKS=1 $mode source/*.c test/kept.c -lm -o $B/kept || exit 1
+    cc -std=c11 -O1 -g -DWM_CHECKS=1 $mode source/*.c test/loop.c test/kept.c -lm -o $B/kept || exit 1
     $B/kept >/dev/null && echo "kept imported memory: ok $mode" || { echo "kept imported memory: FAIL $mode"; $B/kept | grep FAIL; fail=1; }
 done
 EOF
@@ -128,53 +128,53 @@ job <<'EOF'
 # Stores (decision 25): what a process makes freed in one call, its growth asked of the host, released to its
 # memory; with every byte counted too (WM_STORE_BYTES=1).
 for mode in "-fsanitize=address,undefined" "-fsanitize=address -DWM_UNROLL=0" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1" "-fsanitize=address -DWM_STORE_BYTES=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1" "-O2 -DWM_STORE_BYTES=1"; do
-    cc -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -DWM_CHECKS=1 $mode source/*.c test/store.c -lm -o $B/store || exit 1
+    cc -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -DWM_CHECKS=1 $mode source/*.c test/loop.c test/store.c -lm -o $B/store || exit 1
     $B/store >/dev/null && echo "stores:        ok $mode" || { echo "stores:        FAIL $mode"; $B/store | grep FAIL; fail=1; }
 done
 EOF
 job <<'EOF'
 # Engines made and freed through the public API (decision 67): two engines, one freed, the other going on.
 for mode in "-fsanitize=address,undefined" "-fsanitize=address,undefined -DWM_STORE_BYTES=1" "-fsanitize=address -DWM_STORE_BYTES=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_UNROLL=0" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1" "-O2 -DWM_STORE_BYTES=1"; do
-    cc -std=c11 -O1 -g -Wall -Wextra -DWM_CHECKS=1 $mode source/*.c test/engines.c -lm -o $B/engines || exit 1
+    cc -std=c11 -O1 -g -Wall -Wextra -DWM_CHECKS=1 $mode source/*.c test/loop.c test/engines.c -lm -o $B/engines || exit 1
     $B/engines >/dev/null && echo "engines:       ok $mode" || { echo "engines:       FAIL $mode"; $B/engines | grep FAIL; fail=1; }
 done
 EOF
 job <<'EOF'
 # Errors (decision 37): each engine keeps its own reason; nested calls, host results and a rolled back attach.
 for mode in "-fsanitize=address,undefined" "-fsanitize=address,undefined -DWM_STORE_BYTES=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_UNROLL=0" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1" "-O2 -DWM_STORE_BYTES=1"; do
-    cc -std=c11 -O1 -g -Wall -Wextra -DWM_CHECKS=1 $mode source/*.c test/errors.c -lm -o $B/errors || exit 1
+    cc -std=c11 -O1 -g -Wall -Wextra -DWM_CHECKS=1 $mode source/*.c test/loop.c test/errors.c -lm -o $B/errors || exit 1
     $B/errors >/dev/null && echo "errors:        ok $mode" || { echo "errors:        FAIL $mode"; $B/errors | grep FAIL; fail=1; }
 done
 EOF
 job <<'EOF'
 # Snapshots of linked instances (decision 23): frames in both modules, shared memory and global, a host function in a table.
 for mode in "-fsanitize=address,undefined" "-fsanitize=address" "-fsanitize=address -DWM_UNROLL=0" "-fsanitize=address -DWM_HAS_VALIDATION=0" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1" "-O2 -DWM_STORE_BYTES=1 -DWM_MEMORY_ALWAYS_PAGED=1" "-fsanitize=address,undefined -DWM_STORE_BYTES=1 -DWM_UNROLL=0"; do
-    cc -std=c11 -O1 -g -DWM_CHECKS=1 $mode source/*.c test/group.c -lm -o $B/group || exit 1
+    cc -std=c11 -O1 -g -DWM_CHECKS=1 $mode source/*.c test/loop.c test/group.c -lm -o $B/group || exit 1
     $B/group >/dev/null && echo "linked snapshots: ok $mode" || { echo "linked snapshots: FAIL $mode"; $B/group | grep FAIL; fail=1; }
 done
 EOF
 job <<'EOF'
-cc -std=c11 -O1 -g -fsanitize=address source/*.c test/pool.c -lm -o $B/pool || exit 1
+cc -std=c11 -O1 -g -fsanitize=address source/*.c test/loop.c test/pool.c -lm -o $B/pool || exit 1
 $B/pool >/dev/null && echo "frame pool:    ok" || { echo "frame pool:    FAIL"; $B/pool | grep FAIL; fail=1; }
-cc -std=c11 -O1 -g -fsanitize=address,undefined source/*.c test/unstore.c -lm -o $B/unstore || exit 1
+cc -std=c11 -O1 -g -fsanitize=address,undefined source/*.c test/loop.c test/unstore.c -lm -o $B/unstore || exit 1
 $B/unstore >/dev/null && echo "frame unstore: ok" || { echo "frame unstore: FAIL"; $B/unstore | grep FAIL; fail=1; }
 EOF
 job <<'EOF'
 for size in 4096 256; do
-    cc -std=c11 -O1 -g -fsanitize=address -DWM_FRAME_SIZE=$size source/*.c test/block.c -lm -o $B/block || exit 1
+    cc -std=c11 -O1 -g -fsanitize=address -DWM_FRAME_SIZE=$size source/*.c test/loop.c test/block.c -lm -o $B/block || exit 1
     $B/block >/dev/null && echo "block memory:  ok (frames $size)" || { echo "block memory:  FAIL (frames $size)"; $B/block | grep FAIL; fail=1; }
 done
 EOF
 job <<'EOF'
 for mode in "-DWM_FRAME_SIZE=4096" "-DWM_FRAME_SIZE=256" "-DWM_UNROLL=0"; do
-    cc -std=c11 -O1 -g $mode -fsanitize=address,undefined source/*.c test/clean.c -lm -o $B/clean || exit 1
+    cc -std=c11 -O1 -g $mode -fsanitize=address,undefined source/*.c test/loop.c test/clean.c -lm -o $B/clean || exit 1
     $B/clean >/dev/null && echo "written ahead: ok ($mode)" || { echo "written ahead: FAIL ($mode)"; $B/clean | grep FAIL; fail=1; }
 done
 EOF
 # The spec suite in other builds, each with UBSan: label, then flags.
 while IFS='|' read -r label flags; do
     job <<EOF
-cc -std=c11 -O1 -g $flags -fsanitize=address,undefined source/*.c tools/wm-spec.c -lm -o \$B/wm-spec || exit 1
+cc -std=c11 -O1 -g $flags -fsanitize=address,undefined source/*.c test/loop.c tools/wm-spec.c -lm -o \$B/wm-spec || exit 1
 python3 tools/spec.py \$B/wm-spec "\$SPEC" >/dev/null 2>&1 && echo "spec ($label): ok" || { echo "spec ($label): FAIL"; fail=1; }
 EOF
 done <<'EOF'
@@ -188,41 +188,41 @@ swapped, 3 frames of RAM|-DWM_SPEC_PAGER=3
 EOF
 job <<'EOF'
 for form in 0 1; do
-    cc -std=c11 -O1 -g -DWM_UNROLL=$form -fsanitize=address,undefined source/*.c test/fuel.c -lm -o $B/fuel || exit 1
+    cc -std=c11 -O1 -g -DWM_UNROLL=$form -fsanitize=address,undefined source/*.c test/loop.c test/fuel.c -lm -o $B/fuel || exit 1
     $B/fuel >/dev/null && echo "fuel (unroll $form): ok" || { echo "fuel (unroll $form): FAIL"; fail=1; }
 done
-cc -std=c11 -O1 -DWM_MEMORY_ALWAYS_PAGED=1 -fsanitize=address,undefined source/*.c test/fuel.c -lm -o $B/fuel || exit 1
+cc -std=c11 -O1 -DWM_MEMORY_ALWAYS_PAGED=1 -fsanitize=address,undefined source/*.c test/loop.c test/fuel.c -lm -o $B/fuel || exit 1
 $B/fuel >/dev/null && echo "fuel (paged):  ok" || { echo "fuel (paged):  FAIL"; fail=1; }
 EOF
 job <<'EOF'
 for mode in "" "-DWM_MEMORY_ALWAYS_PAGED=1" "-DWM_STORE_BYTES=1"; do
-    cc -std=c11 -O1 -g $mode -fsanitize=address,undefined source/*.c test/wasi.c -lm -o $B/wasi || exit 1
+    cc -std=c11 -O1 -g $mode -fsanitize=address,undefined source/*.c test/loop.c test/wasi.c -lm -o $B/wasi || exit 1
     $B/wasi >/dev/null && echo "wasi:          ok ${mode:-(one block)}" || { echo "wasi:          FAIL $mode"; fail=1; }
 done
 EOF
 job <<'EOF'
 for mode in "" "-DWM_UNROLL=0"; do
-    cc -std=c11 -O1 -g $mode -fsanitize=address,undefined source/*.c test/paged.c -lm -o $B/paged || exit 1
+    cc -std=c11 -O1 -g $mode -fsanitize=address,undefined source/*.c test/loop.c test/paged.c -lm -o $B/paged || exit 1
     $B/paged >/dev/null && echo "paged memory:  ok $mode" || { echo "paged memory:  FAIL $mode"; fail=1; }
 done
 EOF
 # The longest runs: a job each.
 for mode in "-fsanitize=address" "-fsanitize=address,undefined"; do
     job <<EOF
-cc -std=c11 -O1 -g $mode source/*.c test/swap.c -lm -o \$B/swap || exit 1
+cc -std=c11 -O1 -g $mode source/*.c test/loop.c test/swap.c -lm -o \$B/swap || exit 1
 \$B/swap >/dev/null && echo "swapping:      ok ($mode)" || { echo "swapping:      FAIL $mode"; fail=1; }
 EOF
 done
 job <<'EOF'
 # A call short of heap for a frame (decision 26): it waits where it stood and goes on as if it never stopped.
 for mode in "-fsanitize=address" "-fsanitize=address -DWM_UNROLL=0" "-fsanitize=address,undefined"; do
-    cc -std=c11 -O1 -g $mode source/*.c test/short.c -lm -o $B/short || exit 1
+    cc -std=c11 -O1 -g $mode source/*.c test/loop.c test/short.c -lm -o $B/short || exit 1
     $B/short >/dev/null && echo "short of heap: ok ($mode)" || { echo "short of heap: FAIL $mode"; fail=1; }
 done
 EOF
 for mode in "-fsanitize=address" "-fsanitize=address,undefined" "-fsanitize=address -DWM_MEMORY_ALWAYS_PAGED=1"; do
     job <<EOF
-cc -std=c11 -O1 -g $mode source/*.c test/state.c -lm -o \$B/state || exit 1
+cc -std=c11 -O1 -g $mode source/*.c test/loop.c test/state.c -lm -o \$B/state || exit 1
 \$B/state >/dev/null && echo "state snapshot: ok ($mode)" || { echo "state snapshot: FAIL $mode"; fail=1; }
 EOF
 done
@@ -230,10 +230,10 @@ done
 for size in 256 1024 65536; do
     job <<EOF
 size=$size
-cc -std=c11 -O1 -g -fsanitize=address -DWM_FRAME_SIZE=\$size -DWM_SPEC_PAGER=3 source/*.c tools/wm-spec.c -lm -o \$B/wm-spec-frames || exit 1
+cc -std=c11 -O1 -g -fsanitize=address -DWM_FRAME_SIZE=\$size -DWM_SPEC_PAGER=3 source/*.c test/loop.c tools/wm-spec.c -lm -o \$B/wm-spec-frames || exit 1
 python3 tools/spec.py \$B/wm-spec-frames "\$SPEC" >/dev/null 2>&1 || { echo "frames \$size: FAIL spec swapped"; exit 1; }
 for t in paged swap state; do
-    cc -std=c11 -O1 -g -fsanitize=address -DWM_FRAME_SIZE=\$size source/*.c test/\$t.c -lm -o \$B/frames-\$t || exit 1
+    cc -std=c11 -O1 -g -fsanitize=address -DWM_FRAME_SIZE=\$size source/*.c test/loop.c test/\$t.c -lm -o \$B/frames-\$t || exit 1
     \$B/frames-\$t >/dev/null || { echo "frames \$size: FAIL \$t"; fail=1; }
 done
 [ \$fail = 0 ] && echo "frames \$size:  ok (spec swapped, paged, swap, state)"
@@ -244,20 +244,29 @@ for t in load run diff snapshot; do
     ls test/fuzz/regress/$t/* >/dev/null 2>&1 || continue
     job <<EOF
 xxd -i test/fuzz/snapshot.wasm > \$B/snapshot_wasm.h
-cc -std=c11 -O1 -g -fsanitize=address,undefined -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -I\$B source/*.c test/fuzz/fuzz_$t.c test/fuzz/replay.c -lm \\
+cc -std=c11 -O1 -g -fsanitize=address,undefined -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION -I\$B source/*.c test/loop.c test/fuzz/fuzz_$t.c test/fuzz/replay.c -lm \\
     -o \$B/replay-$t || exit 1
 \$B/replay-$t test/fuzz/regress/$t/* 2>/dev/null && echo "fuzz finds ($t): ok" || { echo "fuzz finds ($t): FAIL"; fail=1; }
 EOF
 done
-# The Uno's budget: the AVR set without validation, i64 and reference types, with the size test's host, fits 30 KiB, leaving the bootloader and a host program room.
+# The Uno's budget: the loop in place, the AVR set without validation, i64, reference types and snapshots, with the size test's host, fits 30 KiB, leaving the bootloader and a host program room.
 if [ -x "${AVR_BIN:-$HOME/.platformio/packages/toolchain-atmelavr/bin}/avr-gcc" ]; then
     job <<'EOF'
-tiny=$(tools/avr-size.sh atmega328p -DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0 | awk '{print $2}')
+tiny=$(tools/avr-size.sh atmega328p -DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0 -DWM_HAS_SNAPSHOTS=0 | awk '{print $2}')
 [ "$tiny" -le 30720 ] && echo "Uno budget:    ok ($tiny of 30720 bytes)" || { echo "Uno budget:    FAIL ($tiny > 30720 bytes)"; fail=1; }
 EOF
 fi
+# The spec suite and the engine's tests in the loop in place, and with modules in both loops by turns (the jobs above run the tape).
+for loop in place mixed; do
+    job <<EOF
+out="\$(tools/loops.sh $loop)"
+case "\$out" in *" 0 failed"*) ;; *) fail=1;; esac
+[ \$(wc -l <<<"\$out") = 2 ] || fail=1
+[ \$fail = 0 ] && echo "loop $loop:   ok (spec, tests)" || { echo "loop $loop:   FAIL"; echo "\$out"; }
+EOF
+done
 job <<'EOF'
-test/snapshot.sh >/dev/null && echo "snapshots:     ok (between builds)" || { echo "snapshots:     FAIL"; fail=1; }
+test/snapshot.sh >/dev/null && IN=place OUT=tape test/snapshot.sh >/dev/null && echo "snapshots:     ok (between builds and loops)" || { echo "snapshots:     FAIL"; fail=1; }
 EOF
 job <<'EOF'
 out="$(tools/kernel-tests.sh)" || fail=1
