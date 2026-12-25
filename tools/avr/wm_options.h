@@ -12,6 +12,8 @@
 #define WM_FRAME_SIZE 0
 #define WM_STACK_START 0u
 #define WM_UNROLL 0
+/* No snapshots: a loop carries its part of them where they are built. */
+#define WM_HAS_SNAPSHOTS 0
 /* Tables in flash, read as flash is. */
 #define WM_ROM PROGMEM
 #define WM_ROM8(p) pgm_read_byte(p)

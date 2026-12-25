@@ -12,12 +12,20 @@ JSON in `~/wasm-rtos/third-party/spec-2.0/json` (`SPEC` sets another place)
 and the wasm-rtos kernel and tests next to this repository (see
 [wasm-rtos tests](#wasm-rtos-tests)).
 
+## Both loops
+
+A test gets its loop from `test/loop.c`: the tape, or what `-DLOOP=` names
+(`wm_loop_place`, or `test_mixed`, where modules take the two by turns).
+`tools/loops.sh tape|place|mixed` runs the spec suite and every test in one of
+the three; `test/slices.c` and `test/group.c` move calls between the loops,
+and `fuzz.sh diff` compares them.
+
 ## Spec tests
 
 The official WebAssembly test suite (tag `wg-2.0`), 27437 checks:
 
 ```sh
-cc -std=c11 -O1 source/*.c tools/wm-spec.c -lm -o build/wm-spec
+cc -std=c11 -O1 source/*.c test/loop.c tools/wm-spec.c -lm -o build/wm-spec   # -DLOOP=wm_loop_place: in place
 wast2json test.wast -o json/test.json     # for every .wast of the suite
 tools/spec.py build/wm-spec json/
 ```
@@ -40,7 +48,7 @@ trap after many resumes:
 
 ```sh
 wat2wasm test/fuel.wat -o test/fuel.wasm   # only after changing the .wat
-cc -std=c11 -O1 source/*.c test/fuel.c -lm -o build/fuel && build/fuel
+cc -std=c11 -O1 source/*.c test/loop.c test/fuel.c -lm -o build/fuel && build/fuel
 ```
 
 `test/slices.c` runs functions with references, far slots, bulk memory and
@@ -68,6 +76,10 @@ for it.
   between two slices; a block grows in place or goes out; the whole pool
   as one block once freed.
 - `test/short.c`: a call short of heap waits (`WM_STOP_MEMORY`) and goes on.
+- `test/nomem.c`: the heap refuses the first request, then the second, and so
+  on, while every module of the tests is loaded, and while a stopped call is
+  written down and read into the other loop: the answer is always
+  `-WM_ENOMEM`, nothing is left behind, and with room again it is done.
 
 ## Snapshots between builds
 
@@ -93,7 +105,7 @@ memory).
   none). Noise is a few percent: compare builds by turns.
 
 ```sh
-cc -std=c11 -O3 source/*.c tools/wm-bench.c -lm -o build/wm-bench
+cc -std=c11 -O3 source/*.c test/loop.c tools/wm-bench.c -lm -o build/wm-bench
 build/wm-bench build/coremark.wasm 0
 ```
 
@@ -109,8 +121,8 @@ call: a short run, the same every time, for counting.
 
 ## Fuzzing
 
-`tools/fuzz.sh load|run|diff|snapshot [seconds] [plain|small|paged]` runs a
-libFuzzer target of `test/fuzz/` (decision 10); crashes land in
+`tools/fuzz.sh load|run|diff|snapshot [seconds] [plain|small|paged] [tape|place]`
+runs a libFuzzer target of `test/fuzz/` (decision 10); crashes land in
 `build/fuzz/`. An input that found a bug goes to `test/fuzz/regress/<target>/`,
 which `check.sh` runs every time.
 

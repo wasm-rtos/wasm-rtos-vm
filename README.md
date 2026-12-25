@@ -205,6 +205,11 @@ typedef struct WmStoreLimit { WmPart part; WmStoreGrowing growing; } WmStoreLimi
 int      wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
 /* Shared in engine: any store of that engine instantiates it, another engine's refuses (decision 66). */
 int      wm_module_load_in(WmEngine* engine, WmModule** out, const uint8_t* bytes, uint32_t size);
+/* Of bytes that may be written: the tape goes over the functions, so it takes next to no RAM of its own. */
+int      wm_module_load_over(WmModule** out, WmStore* store, uint8_t* bytes, uint32_t size);
+/* Where such a module's bytes can be read again (its file), for a snapshot another loop made; without it that is refused. */
+typedef int WmModuleRead(void* context, uint32_t offset, void* to, uint32_t size);
+void     wm_module_set_source(WmModule* module, WmModuleRead* read, void* context);
 WmEngine* wm_module_engine(const WmModule* module);   /* its store's, or the one it is shared in */
 void     wm_module_free(WmModule* module);
 /* The type a function import declares, for a resolver that makes the function: 0 when it is not one. */
@@ -367,10 +372,12 @@ void     wm_disable_fuel(WmRuntime* runtime);
 uint32_t wm_get_fuel(const WmRuntime* runtime);
 int      wm_is_fuel_enabled(const WmRuntime* runtime);
 
+void     wm_ask_stop(WmRuntime* runtime);                    /* from an interrupt, a timer, another core: WM_STOP_YIELD within 32 instructions */
 int      wm_yield(WmRuntime* runtime);                       /* from a host function: stop after it */
 uint32_t* wm_answer(WmRuntime* runtime);                     /* where its results go, for one that has them only later */
 int      wm_trap(WmRuntime* runtime, int trap);               /* from a host function: trap after it (a failure, wm_fail) */
-
+/* What a long host function returns while it has more to do: it is called again with its slots as it left them, and may be stopped between. */
+#define WM_MORE 5
 
 uint32_t    wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);   /* after a trap: module, index */
 const char* wm_func_name(const WmModule* module, uint32_t index, uint32_t* length);

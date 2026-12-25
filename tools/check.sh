@@ -13,19 +13,21 @@ export SPEC="${SPEC:-$HOME/wasm-rtos/third-party/spec-2.0/json}"
 # Undefined behavior stops a sanitized build's run, so it fails its check.
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
+# A directory of this run's own: jobs left over from a run that was stopped write where nothing is any more.
+jobs="build/jobs/$$"
 rm -rf build/jobs
-mkdir -p build/jobs
-mkfifo build/jobs/slots
-exec 3<>build/jobs/slots
+mkdir -p "$jobs"
+mkfifo "$jobs/slots"
+exec 3<>"$jobs/slots"
 for ((i = 0; i < JOBS; ++i)); do echo >&3; done
 count=0
 
-# A job: its script from stdin, run in build/jobs/NNN with fail=0 at its
+# A job: its script from stdin, run in $jobs/NNN with fail=0 at its
 # start; it fails when it exits non-zero or sets fail=1.
 job() {
     count=$((count + 1))
     local dir
-    dir="build/jobs/$(printf %03d "$count")"
+    dir="$jobs/$(printf %03d "$count")"
     mkdir -p "$dir"
     { echo 'fail=0'; cat; echo 'exit $fail'; } >"$dir/job.sh"
     read -r -u 3
@@ -259,7 +261,7 @@ done
 # The Uno's budget: the loop in place, the AVR set without validation, i64, reference types and snapshots, with the size test's host, fits 30 KiB, leaving the bootloader and a host program room.
 if [ -x "${AVR_BIN:-$HOME/.platformio/packages/toolchain-atmelavr/bin}/avr-gcc" ]; then
     job <<'EOF'
-tiny=$(tools/avr-size.sh atmega328p -DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0 -DWM_HAS_SNAPSHOTS=0 | awk '{print $2}')
+tiny=$(tools/avr-size.sh atmega328p -DWM_HAS_VALIDATION=0 -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0 | awk '{print $2}')
 [ "$tiny" -le 30720 ] && echo "Uno budget:    ok ($tiny of 30720 bytes)" || { echo "Uno budget:    FAIL ($tiny > 30720 bytes)"; fail=1; }
 EOF
 fi
@@ -303,7 +305,7 @@ done
 # The lines of every job in order, each as soon as it and those before it are done.
 fail=0
 for ((i = 1; i <= count; ++i)); do
-    dir="build/jobs/$(printf %03d "$i")"
+    dir="$jobs/$(printf %03d "$i")"
     while [ ! -f "$dir/rc" ]; do sleep 0.2; done
     cat "$dir/out"
     [ "$(cat "$dir/rc")" = 0 ] || fail=1

@@ -5034,7 +5034,13 @@ geometric mean of speed against decision 72's tape in words:
 | Both listed | | 77.8 / 63.0 KB | |
 
 An Uno, in place, without validation, i64, reference types and snapshots
-(`WM_HAS_SNAPSHOTS 0`): 30,510 bytes of 30,720, 127 bytes of static RAM.
+(`WM_HAS_SNAPSHOTS 0`): 30,548 bytes of 30,720, 127 bytes of static RAM. An
+AVR's full set but for snapshots is larger than with decision 71's loop in
+place, 40,960 bytes against 38,836: stops asked for, memory in bulk in pieces,
+calls out of an instance that every loop shares.
+
+On a computer (arm64), CoreMark in slices of 10,000: 5.62 machine instructions
+each on the tape, 7.39 with the register loop before.
 
 **Checked.** The spec suite, 27,724 of 27,724, and the engine's tests in the
 tape, in place, and with modules in both by turns (`tools/loops.sh`).

@@ -3,7 +3,7 @@
 # Checkpoints): the engine built with warnings as errors, the spec suite
 # in both forms of the loop, paged and swapped, calls in slices, the inputs
 # the fuzzers once found bugs with.
-# With SHA=1 also whether the loop's machine code differs from the last
+# With SHA=1 also whether the loops' machine code differs from the last
 # commit's (Mac -O2, and Xtensa -O2 where its GCC is installed): a change
 # for readability must not change it (decision 13).
 set -uo pipefail
@@ -38,8 +38,9 @@ if [ "${SHA:-0}" = 1 ]; then
     code() { # tree compiler objdump flags...
         local tree=$1 cc=$2 dump=$3
         shift 3
-        for f in wm_run wm_translate; do
-            $cc -std=c11 "$@" -c "$tree/source/$f.c" -o build/quick-$f.o && $dump -d build/quick-$f.o | tail -n +4
+        for f in wm_loop_tape wm_tape_translate wm_tape_pack wm_loop_place wm_place_check; do
+            $cc -std=c11 "$@" -c "$tree/source/$f.c" -o build/quick-$f.o || { echo "no $f in $tree $RANDOM"; continue; }
+            $dump -d build/quick-$f.o | tail -n +4
         done | shasum | cut -c1-12
     }
     same() { [ "$(code "$base" "$@")" = "$(code . "$@")" ] && echo "same" || echo "CHANGED"; }
