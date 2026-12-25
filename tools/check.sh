@@ -213,6 +213,13 @@ cc -std=c11 -O1 -g $mode source/*.c test/loop.c test/swap.c -lm -o \$B/swap || e
 \$B/swap >/dev/null && echo "swapping:      ok ($mode)" || { echo "swapping:      FAIL $mode"; fail=1; }
 EOF
 done
+# Loading and snapshots with the heap refusing every request in turn (test/nomem.c): told as that and as nothing else.
+job <<'EOF'
+for loop in tape place; do for mode in "" "-DWM_STORE_BYTES=1"; do
+    cc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 -DLOOP=wm_loop_$loop $mode source/*.c test/loop.c test/nomem.c -lm -o $B/nomem || exit 1
+    $B/nomem >$B/nomem.txt 2>&1 && echo "no heap:       ok ($loop $mode)" || { echo "no heap:       FAIL ($loop $mode)"; grep -m3 -E 'FAIL|rror' $B/nomem.txt; fail=1; }
+done; done
+EOF
 job <<'EOF'
 # A call short of heap for a frame (decision 26): it waits where it stood and goes on as if it never stopped.
 for mode in "-fsanitize=address" "-fsanitize=address -DWM_UNROLL=0" "-fsanitize=address,undefined"; do

@@ -76,10 +76,11 @@ static uint32_t spare(const WmTape* t, uint32_t at)
 /* One function, words FROM on. 0, or 1: no memory, 2: too big. */
 int wm_pack(const WmTape* t, uint32_t from, WmSink* sink)
 {
-    uint32_t n = t->n, len = 0, was = 0, bad = 0;
-    uint16_t* map = (uint16_t*)wm_module_malloc(sink->m, (size_t)(n + 1u) * 3u); uint8_t* near = (uint8_t*)(map + n + 1u);
+    uint32_t n = t->n, len = 0, was = 0, bad = 0, no_heap = 0;
+    uint16_t* map = (uint16_t*)wm_module_malloc(sink->m, (size_t)(n + 1u) * 3u); uint8_t* near;
     Out o = {NULL, 0};
     if (!map) return 1;
+    near = (uint8_t*)(map + n + 1u);
     memset(map, 0, (size_t)(n + 1u) * 3u);
     /* First as if every way were long, then with what is near said in a byte, until nothing gets shorter; then written. */
     for (int pass = 0, more = 1; more; pass = pass == 2 ? 3 : pass == 0 ? 1 : was == len ? 2 : 1, more = pass != 3) {
@@ -121,7 +122,7 @@ int wm_pack(const WmTape* t, uint32_t from, WmSink* sink)
                 uint32_t cost = w >> 8 & WM_SEG_COST;
                 if (!wm_op_ends(prev) || prev == OP_SEG) b1(&o, OP_SEG);
                 map[at] = (uint16_t)o.n;
-                if (pass == 2 && w >> WM_SEG_AT && cost) { if ((w >> WM_SEG_AT) < place || !told(sink, (w >> WM_SEG_AT) - place)) bad = 1; place = w >> WM_SEG_AT; }
+                if (pass == 2 && w >> WM_SEG_AT && cost) { if ((w >> WM_SEG_AT) < place) bad = 1; else if (!told(sink, (w >> WM_SEG_AT) - place)) no_heap = 1; place = w >> WM_SEG_AT; }
                 if (w >> WM_SEG_AT || !cost) { uint32_t to_come = spare(t, at + 1u); b1(&o, cost); if (cost && to_come) b1(&o, OP_SPARE), b1(&o, to_come); } else b1(&o, 0), b1(&o, OP_PAY), b1(&o, cost); break; }
             case OP_NOP: was_nop = 1; break;
             case OP_JMP: if (NEAR_BY(w >> 8, 1)) { b1(&o, OP_JMP8); b1(&o, map[w >> 8] - o.n); break; } b1(&o, op); WAY(w >> 8); break;
@@ -160,6 +161,7 @@ int wm_pack(const WmTape* t, uint32_t from, WmSink* sink)
         len = o.n;
     }
     wm_free(map);
+    if (no_heap) return 1; /* before the other: a host short of heap makes room and tries again */
     if (bad || len > 65535) return 2;
     sink->n += len;
     return 0;

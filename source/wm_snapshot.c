@@ -271,6 +271,8 @@ typedef struct Place
     /* Its slots that may be in use, and how many of them, from slot own_at on, are its loop's own: no snapshot has those. */
     uint32_t slots;
     uint32_t own;
+    /* Called from another instance, to come back to (read). */
+    int crossed;
     /* As its loop goes on from there (read). */
     WmStand stand;
 } Place;
@@ -303,16 +305,17 @@ static int before(void* context, const WmCalling* call)
     return call->after == b->at;
 }
 
-/* It went into callee, whose frame begins base slots above the caller's own; crossed: with an instance to come back to. */
-static int called(const Place* caller, const Place* callee, uint32_t base, int* crossed)
+/* 1: it went into callee, whose frame begins base slots above the caller's own (callee->crossed is set); 0: it did not; or a failure. */
+static int called(const Place* caller, Place* callee, uint32_t base)
 {
     WmInstance* in = caller->inst;
     const WmModule* m = in->module;
     const WmModule* of = callee->inst->module;
     Before b = {caller->at, {0, 0, 0, 0}};
-    if (m->loop->calls(m, caller->at, before, &b) != 1 || b.call.base != base)
-        return 0;
-    *crossed = callee->inst != in;
+    int found = m->loop->calls(m, caller->at, before, &b);
+    if (found != 1 || b.call.base != base)
+        return found < 0 ? found : 0;
+    callee->crossed = callee->inst != in;
     if (b.call.func == WM_NONE)
     {
         const WmType* t = &m->types[b.call.type];
@@ -323,10 +326,10 @@ static int called(const Place* caller, const Place* callee, uint32_t base, int* 
     if (b.call.func < m->func_imports)
     {
         const WmFunc* f = in->funcs[b.call.func];
-        *crossed = 1;
+        callee->crossed = 1;
         return !f->host && f->instance == callee->inst && f->index == callee->func;
     }
-    return !*crossed && b.call.func == callee->func;
+    return !callee->crossed && b.call.func == callee->func;
 }
 
 /* ---- Function references on the stack ---- */
@@ -724,7 +727,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         Place* p = &places[i];
         uint32_t number = get32(s), k = 0, room;
         WmModule* m;
-        int crossed = 0;
+        int right;
         p->place = get32(s);
         p->fp = get32(s);
         if ((result = s->error))
@@ -746,11 +749,15 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                 break;
             p->at = p->stand.pos;
         }
-        result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-        if ((i + 1u < count && p->place == NOT_BEGUN) || (i ? p->fp < p[-1].fp || !called(p - 1, p, p->fp - p[-1].fp, &crossed) : p->fp != 0))
+        p->crossed = 0;
+        right = i ? (p->fp < p[-1].fp ? 0 : called(p - 1, p, p->fp - p[-1].fp)) : !p->fp;
+        if (right <= 0 || (i + 1u < count && p->place == NOT_BEGUN))
+        {
+            result = right < 0 ? right : WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
             break;
+        }
         /* The room its call made sure of as it began: its frame, and return addresses down to it. */
-        back += i ? (crossed ? WM_CROSSED : 1u) + (p[-1].inst->module->loop->beside ? 1u + (uint32_t)crossed : 0) : 0;
+        back += i ? (p->crossed ? WM_CROSSED : 1u) + (p[-1].inst->module->loop->beside ? 1u + (uint32_t)p->crossed : 0) : 0;
         frame_of(p);
         room = p->fp + m->loop->frame(m, p->at, &own) + WM_CROSSED + (m->loop->beside ? 2u : 0) + back;
         if (room > need)
@@ -807,8 +814,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         {
             const Place* to = &places[i];
             uint32_t base = to->fp - to[-1].fp;
-            int crossed = 0;
-            called(to - 1, to, base, &crossed);
+            const int crossed = to->crossed;
             if (to[-1].inst->module->loop->beside)
             {
                 if (crossed)

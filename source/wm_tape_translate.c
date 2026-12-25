@@ -964,14 +964,18 @@ int wm_code_again(WmModule* m, uint32_t func, uint32_t place)
         return result;
     result = wm_tape_translate(m, &r, &said, &making);
     wm_free(read);
-    if (result)
-        return result;
-    again[made->again_count].at = size;
-    again[made->again_count++].func = func;
-    if (wm_seg_of(m, func, place))
-        return 0;
-    --made->again_count, made->code_size = size, made->places_size = places;
-    return wm_fail_with_in(engine, WM_REASON_SNAPSHOT_MISMATCH);
+    if (!result)
+    {
+        again[made->again_count].at = size;
+        again[made->again_count++].func = func;
+        if (wm_seg_of(m, func, place))
+            return 0;
+        --made->again_count;
+        result = wm_fail_with_in(engine, WM_REASON_SNAPSHOT_MISMATCH);
+    }
+    /* What it got to is taken back: places of segments that are not there would be told for others. */
+    made->code_size = size, made->places_size = places;
+    return result;
 }
 
 /*
