@@ -165,10 +165,8 @@ typedef uint32_t wm_count_t;
 /* A place in what a loop runs, as entries, return addresses and fibers have it: 16 bits with WM_SMALL_PROGRAMS. */
 #if WM_SMALL_PROGRAMS
 typedef uint16_t wm_place_t;
-#define WM_PLACE_MOST 0xFFFFul
 #else
 typedef uint32_t wm_place_t;
-#define WM_PLACE_MOST (1ul << 20) /* a return address: 20 bits */
 #endif
 
 #define WM_PROGRAM_MAX ((wm_count_t)~(wm_count_t)0)
@@ -562,22 +560,24 @@ int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length
 /*
  * One coroutine: frames grow up from v, return addresses down from its end.
  *
- * A call takes WM_CALLED words there: a return address, which is a place and
- * the slots between the frames (WM_RETURN), and a word beside it for a loop
- * that has to know more of the caller than its place (WmLoop.beside). Into
- * another instance it takes WM_CROSSED: an address that leads to that one's
- * WM_BACK, the return address, the caller's instance, the word beside, and
- * how many slots of the caller's frame are in use once the call is back. A
- * call that a host function makes has a fiber above its caller's, and under
- * it WM_FROM_HOST words: the caller's place, with WM_HOSTED, and instance.
+ * A call takes WM_CALLED words there: where its caller goes on, and the slots
+ * between the two frames, as the loop says it (wm_way). Into another instance
+ * it takes WM_CROSSED: WM_BACK, to which the called one's loop comes as to
+ * any place, the slots between the frames, the caller's instance, and what
+ * its fiber has when it goes on: pos, beside and the slots in use. A call
+ * that a host function makes has a fiber above its caller's, and under it
+ * WM_FROM_HOST words: WM_HOSTED, the caller's place and its instance.
  *
  * That is so in every loop and with every size of pointer: who needs less
  * leaves words empty. So calls go as deep in one loop as in another, and on
  * one chip as on another.
  */
-enum { WM_CALLED = 2, WM_CROSSED = 6, WM_FROM_HOST = 3 };
-/* The word beside in a fiber whose function has not begun: this and its index. */
-#define WM_TO_BEGIN 0x80000000u
+enum { WM_CALLED = 2, WM_CROSSED = 7, WM_FROM_HOST = 4 };
+/* The first of these words where it is not the caller's place: no place is so low. */
+#define WM_HOSTED 0u
+#define WM_BACK 1u
+/* In a fiber's sp: its function, whose index is beside, has not begun. */
+#define WM_TO_BEGIN 0xFFFFu
 /*
  * A frame too is the same in every loop: the parameters, the locals, as many
  * operands as the function ever has. One of over WM_FRAME_NEAR slots has
@@ -592,8 +592,8 @@ typedef struct WmFiber
     uint32_t* v;
     uint16_t cap, fp, rp;
     wm_place_t pos;  /* next operation */
-    uint8_t at_seg;  /* set by whoever comes back into it from another instance; more by its loop: the tape's, that pos is a segment's cost, not paid */
-    /* Of a loop with a word beside a place: that word where the fiber stopped, and the slots in use, from v. */
+    uint8_t at_seg;  /* set by whoever comes back into it from another instance; more by the tape: pos is a segment's cost, not paid */
+    /* Of a loop with a word beside a place (WmLoop): that word where the fiber stopped, and the slots in use, from v. */
     uint32_t beside;
     uint16_t sp;
     uint32_t bank; /* fuel not used */
@@ -603,12 +603,7 @@ typedef struct WmFiber
     WM_SHARED(uint8_t) requested; /* stop at the next segment: set by a timer, cleared outside of the loop */
 } WmFiber;
 /* What a loop answers: WM_STOP_..., WM_RAN, WM_TRAPS + a reason, a failure's code, or WM_OTHER: it goes on in a module of another loop. */
-enum { WM_OTHER = 14, WM_RAN = 15, WM_TRAPS = 16, WM_HOSTED = 0xFFF };
-/* A return address: 12 bits are for the slots, or half of it where a place is of 16 bits (WM_SMALL_PROGRAMS), which a small chip takes apart for nothing. */
-#define WM_RETURN_BITS (WM_SMALL_PROGRAMS ? 16u : 12u)
-#define WM_RETURN(pos, base) ((uint32_t)(pos) << WM_RETURN_BITS | (uint32_t)(base))
-#define WM_RETURN_POS(word) ((word) >> WM_RETURN_BITS)
-#define WM_RETURN_BASE(word) ((uint16_t)((word) & (((uint32_t)1 << WM_RETURN_BITS) - 1u)))
+enum { WM_OTHER = 14, WM_RAN = 15, WM_TRAPS = 16 };
 #define WM_TRAP_OF(name) (WM_TRAPS + (int)WM_REASON_##name)
 
 /* ---- Instances and runtimes, and running them (wm_instance.c, wm_runtime.c, wm_exec.c) --------------------------- */
@@ -680,6 +675,7 @@ int wm_access(WmFiber* f, uint32_t addr, uint32_t off, unsigned size, int write,
 int wm_cold(WmFiber* f, unsigned op, uint32_t* a, uint32_t imm);
 int wm_call_out(WmFiber* f, const WmFunc* fn, uint32_t base);
 void wm_cross_back(WmFiber* f);
+void wm_begin(WmFiber* f, const WmFunc* fn);
 /* What an integer operation computes, in every loop: 32 or 64 bits (wm_num.c). */
 enum {
     K_ADD, K_SUB, K_MUL, K_AND, K_OR, K_XOR, K_SHL, K_SHRS, K_SHRU, K_ROTL, K_ROTR, K_CLZ, K_CTZ, K_POPCNT, K_EXT8, K_EXT16,
@@ -697,8 +693,9 @@ typedef struct WmWalk
 {
     const WmRuntime* rt;
     WmInstance* in;
-    /* Where it stands, or goes on when the call it made returns. */
+    /* Where it stands, or goes on when the call it made returns; the slots from its frame to that of the one before. */
     uint32_t pos;
+    uint32_t base;
     const uint32_t* rp;
 } WmWalk;
 /* The stack of a runtime that does nothing, at least so many slots: 0 or a failure. */
@@ -708,8 +705,6 @@ int wm_walk_out(WmWalk* w);
 
 /* ---- Loops: what checks a module's functions, makes ready what runs and runs it ----------------------------------- */
 
-/* The place that is no function's, where a call into another instance comes back to: the way there. */
-#define WM_BACK(m) 1u
 /* Function index of the module, its own: where it begins in what its loop runs. */
 #define WM_ENTRY(m, index) ((m)->entries[(index) - (m)->func_imports])
 /* The hash of its bytes, by which a snapshot knows it. */
@@ -738,6 +733,8 @@ void wm_read_fail(WmReader* r, uint32_t reason);
 uint8_t wm_read_u8(WmReader* r);
 uint32_t wm_read_leb(WmReader* r, uint8_t bits, uint8_t is_signed);
 uint8_t wm_read_value_type(WmReader* r);
+/* The size of the function body R is at, read; r->error for one past the end, or over WM_BODY_MOST. */
+uint32_t wm_read_body_size(WmReader* r);
 /* R at the body of func, its size first; where the code lies over the module's bytes, read from its source to READ, which the caller frees. */
 int wm_body_open(const WmModule* m, uint32_t func, WmReader* r, uint8_t** read);
 
@@ -779,7 +776,10 @@ typedef struct WmLoop
     int (*run)(WmFiber* f);
     /* The function pos is in; NULL: as m->entries say, which lie in order. */
     uint32_t (*func_at)(const WmModule* m, uint32_t pos);
-    /* It has a word beside every return address and in a fiber that stopped (WmFiber). */
+    /*
+     * It has to know more of a caller than its place: a word beside that, in calls (wm_way) and in a fiber that stopped. In its upper
+     * half is the function's number among the module's own.
+     */
     uint8_t beside;
 #if WM_HAS_SNAPSHOTS
     /* The bytes of RAM a module takes in it. */
@@ -798,6 +798,21 @@ typedef struct WmLoop
 } WmLoop;
 /* The function a place is in. */
 uint32_t wm_func_of(const WmModule* m, uint32_t pos);
+/*
+ * The words of a call: where the caller goes on, and the slots between the frames. A loop with a word beside has that as the second; the
+ * first then holds both, the place from its function's start.
+ */
+#define WM_WAY_BITS (WM_SMALL_PROGRAMS ? 16u : 12u) /* for the slots; half of the word is taken apart for nothing on a small chip */
+#define WM_WAY(place, slots) ((uint32_t)(place) << WM_WAY_BITS | (uint32_t)(slots))
+#define WM_WAY_PLACE(word) ((word) >> WM_WAY_BITS)
+#define WM_WAY_SLOTS(word) ((uint16_t)((word) & (((uint32_t)1 << WM_WAY_BITS) - 1u)))
+/* So a function is up to 1 MB, in every loop: what one takes the others do too. */
+#define WM_BODY_MOST WM_WAY_PLACE(~(uint32_t)0)
+static inline uint32_t wm_way(const WmModule* m, const uint32_t* a, uint32_t* slots)
+{
+    *slots = m->loop->beside ? WM_WAY_SLOTS(a[0]) : a[1];
+    return m->loop->beside ? m->entries[a[1] >> 16] + WM_WAY_PLACE(a[0]) : a[0];
+}
 #if WM_HAS_SNAPSHOTS
 #define WM_ASKED_BY_SNAPSHOTS(...) __VA_ARGS__
 #else

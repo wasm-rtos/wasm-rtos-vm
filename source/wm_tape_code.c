@@ -26,8 +26,10 @@ static uint32_t length(const uint8_t* p)
         case OP_ENTER_FAR: case OP_LIT32: case OP_FN: return 6u;
         case OP_WIDE: case OP_LDW: case OP_CALLI: case OP_COLD: case OP_MEMX: return 8u;
         case OP_WIDE_BR: return 9u;
+        case OP_JMP_FAR: return 5u;
         case OP_LIT2: return 10u;
         case OP_BRTAB: return 4u + 2u * (rd16(p + 2) + 1u);
+        case OP_BRTAB_FAR: return 4u + 4u * (rd16(p + 2) + 1u);
         default: return 4u;
     }
 }
@@ -36,7 +38,7 @@ static int ends(uint8_t op)
 {
     switch (op)
     {
-        case OP_SEG: case OP_JMP: case OP_JMP8: case OP_BRTAB: case OP_CALL: case OP_CALL8: case OP_CALL_FAR: case OP_CALLI: case OP_PORT:
+        case OP_SEG: case OP_JMP: case OP_JMP8: case OP_JMP_FAR: case OP_BRTAB: case OP_BRTAB_FAR: case OP_CALL: case OP_CALL8: case OP_CALL_FAR: case OP_CALLI: case OP_PORT:
         case OP_ENTER: case OP_ENTER_FAR: case OP_RET: case OP_RET_FAR: case OP_TRAP: case OP_WIDE_BR:
         case OP_IF_ZERO: case OP_IF_NONZERO: case OP_IF_ZERO8: case OP_IF_NONZERO8: return 1;
         default: return op >= F_BR && op < OP_ALU2 && (op & 31u) >= K_EQ && (op & 31u) <= K_LEU;

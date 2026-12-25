@@ -90,9 +90,9 @@ int main(void)
     {
         const char* name;
         uint32_t deep[2];
-    } calls[] = {{"small", {287, 511}}, {"pairs", {127, 226}}, {"turns", {208, 371}}, {"large", {3, 6}}, {"table", {287, 511}}, {"over", {143, 255}},
+    } calls[] = {{"small", {287, 511}}, {"pairs", {127, 226}}, {"turns", {208, 371}}, {"large", {3, 6}}, {"table", {287, 511}}, {"over", {127, 227}},
                  /* Within the stack as the ones before made it grow, and WM_NESTED_CALLS. */
-                 {"host", {191, 254}}};
+                 {"host", {164, 254}}};
     WmModule* module = NULL;
     WmInstance* other = NULL;
     uint32_t size = read_bytes("test/depth.wasm"), funcs = 0, modules = 0, differ = 0;

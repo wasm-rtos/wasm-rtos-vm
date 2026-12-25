@@ -5,6 +5,8 @@
  *   A B C          slots of the frame, a byte each: C = op(A, B)
  *   lo hi          a number or a jump's way, signed, 16 bits; a jump's from where it is written
  *
+ * A way too far for that is a JMP_FAR's, of 32 bits: a comparison then jumps past one when it does not hold.
+ *
  * The code is made of segments of up to WM_SEGMENT instructions with one way in. Where a segment begins there is its
  * cost in fuel (0: not a place of the program's, a PAY has it), after a SEG when the operation before may fall into it.
  */
@@ -20,6 +22,7 @@ enum {
     OP_ALU2I = 200 /* A number C, 64 bits: K_ADD to K_SHL, then K_SHRU */,
     OP_IF_ZERO8 = 97 /* A, way in 8 bits */, OP_IF_NONZERO8, OP_JMP8, OP_ADDI2 = 100 /* A number: A = A + number */, OP_CALL8 = OP_NOP /* base, function in 8 bits */,
     OP_SPARE = OP_EDGE /* fuel: so much must be left, for a PAY to come */,
+    OP_JMP_FAR = 218 /* way in 32 bits */, OP_BRTAB_FAR /* as BRTAB, its ways in 32 bits */,
     OP_PAY = 96
 };
 #define WM_ALU2I(K) ((K) == K_SHRU ? 7 : (K))

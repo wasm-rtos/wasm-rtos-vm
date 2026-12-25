@@ -5013,16 +5013,15 @@ the program can be stopped, saved and moved.
 but a frame of over 250 slots had six more in the tape than in place, so a
 program saved waiting in the one and gone on in the other got its answer in
 another value's slot. Now the runtime keeps the slot, and a snapshot carries
-it. Found by the kernel's test of a whole system
-going from loop to loop; `test/slices.c` moves a program that waits so, above
-such a frame and in it.
+it. Found by the kernel's test of a whole system going from loop to loop;
+`test/slices.c` moves a program that waits so, above such a frame and in it.
 
 **The same depth.** Calls went deeper on the tape than in place, 575 against
 383 of a small function in 4 KB: a program could work on one board and exhaust
 its stack on the next. Now every loop lays the stack out alike. A frame is the
 parameters, the locals and the most operands the function has, and in a frame
 of over 250 slots six more, which the tape needs; a call takes two words, one
-into another instance six, on every chip, whatever its loop has to say there.
+into another instance seven, on every chip, whatever its loop has to say there.
 It costs the tape 4 bytes of stack a call and no time, and snapshots lost what
 they did to leave a loop's own slots out. `test/depth.c` has the numbers, the
 same in both loops, with modules in both, and with pointers of 32 and 64 bits.
@@ -5031,6 +5030,30 @@ and another number where frames of both loops are on one stack.
 
 How often a host's functions may call back in, one inside of another, is
 `WM_NESTED_CALLS`, 255: the count of them is a byte.
+
+**Programs of any size.** What loads in one loop loads in the other, else it
+could not go there; and nothing the loops before ran may be lost. Of 51
+programs of 300 KB to 26 MB they loaded (compilers, language runtimes,
+parsers), the tape refused 23 and in place 7: a call said in 20 bits where to
+come back to, so there was no code past 1 MB; and a jump on the tape is told
+in 16, so a function's code was at most 32 to 64 KB there. Now a call on the
+tape has a word for the place, as it takes two anyway, and in place a caller's
+place is from its function's start. A way too far for 16 bits goes by a jump
+of 32: a comparison becomes its opposite and leaps over that. All 51 load in
+both. The limits are the same for both, and checked in one place: 65,535
+functions, and as many imports; a function of 1 MB, of 250 slots of parameters
+and a frame of 4,000.
+
+It costs nothing: CoreMark takes 102.1 M cycles on an emulated Cortex-M4 where
+it took 102.5, and other programs' code is the same to the byte. Finding how
+short each jump can be is a loop of its own over the lengths now, where every
+operation was looked at again each time, so a module loads 7% faster, with a
+quarter less memory for it. `test/large.c` runs such programs, one with a
+function whose jumps of every kind are far, whole, in slices and from loop to
+loop; with every jump made far on purpose the spec suite, the tests and the
+fuzzers passed too. Considered: far jumps said in 16 bits by way of a piece in
+between, which has to be found a place; and the place in a program divided by
+four, which is 4 MB and code with holes.
 
 **Whose memory it is.** All that loading a module takes is charged to the
 store it is loaded for, what its loop makes of the code included: of
@@ -5049,9 +5072,9 @@ geometric mean of speed against decision 72's tape in words:
 | Both listed | | 77.8 / 63.0 KB | |
 
 An Uno, in place, without validation, i64, reference types and snapshots
-(`WM_HAS_SNAPSHOTS 0`): 30,548 bytes of 30,720, 127 bytes of static RAM. An
+(`WM_HAS_SNAPSHOTS 0`): 30,548 bytes of 30,720, 126 bytes of static RAM. An
 AVR's full set but for snapshots is larger than with decision 71's loop in
-place, 40,960 bytes against 38,836: stops asked for, memory in bulk in pieces,
+place, 41,084 bytes against 38,836: stops asked for, memory in bulk in pieces,
 calls out of an instance that every loop shares.
 
 On a computer (arm64), CoreMark in slices of 10,000: 5.62 machine instructions
@@ -5067,11 +5090,10 @@ went 73 times from a system with the one to a system with the other.
 
 **Open.** A snapshot from the tape holds the whole frame of the innermost
 function, slots nothing is in too, so the same state is not the same bytes in
-both. Code past 1 MB is refused in both, as a return address has 20 bits for
-the place, and by the tape a function whose code there is over 64 KB; the
-loops before ran such programs. References on the stack are as wide as a pointer, so with
-them calls go less deep on 64 bits. A call a host's function makes back in has
-only the room the stack has grown to.
+both. In place a function has at most 65,534 branches, of a table each. On 64
+bits a reference on the stack is as wide as a pointer, so with them calls go
+less deep there. A call a host's function makes back in has only the room the
+stack has grown to.
 
 **On boards.** A Black Pill (STM32F411, 100 MHz), under the kernel, `-O2`:
 CoreMark 12.25 on the tape and 3.08 in place, 11.00 with the register loop

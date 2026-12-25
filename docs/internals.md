@@ -110,9 +110,9 @@ functions, where that function begins.
 Memory in bulk and calls of imports begin segments of their own. Long ones
 go in pieces, what is left kept in their operands' slots.
 
-What a tape cannot hold is refused when the module loads: a function of
-over 4,000 slots of locals, 250 slots of parameters or 256 KB, a tape of
-over a million words.
+What a module may not have is the same in every loop, so what loads on one
+board loads on another: over 65,535 functions, or as many imports; a function
+of over 1 MB, 250 slots of parameters or a frame of 4,000 slots.
 
 `WM_UNROLL=0` builds one handler for all forms of an operation in place of
 one for each: a smaller loop, about three times slower on a Cortex-M4.

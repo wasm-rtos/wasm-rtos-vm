@@ -11,7 +11,9 @@
   stack holds return addresses too: `wm_runtime_new` with `max_frames` 0
   gives values and calls one room, and calls go as deep in every loop and on
   every chip. A module's code is charged to its store. `WM_NESTED_CALLS`: how
-  often a host's functions may call back in, one inside of another.
+  often a host's functions may call back in, one inside of another. Limits,
+  the same in both loops: 65,535 functions, and as many imports; a function
+  of 1 MB, 250 slots of parameters and a frame of 4,000.
 
 - **Paging keeps only what is in RAM; the pager places frames**
   (decision 71): a paged memory's frames in RAM are in a table of their

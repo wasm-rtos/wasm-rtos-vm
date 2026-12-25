@@ -854,18 +854,13 @@ int wm_place_check(WmModule* m, WmReader* r, const WmDeclared* said)
     c.m = m;
     c.said = said;
     c.made = WM_PLACE_OF(m);
-    /* A return address says where in the module's bytes. */
-    if (m->func_count > 0x7FFFu || (!WM_SMALL_PROGRAMS && (size_t)(r->end - m->bytes) > WM_PLACE_MOST))
-        return r->error = wm_fail_with_in(engine, WM_REASON_PROGRAM_TOO_BIG);
     if (!(m->entries = (wm_place_t*)wm_module_malloc(m, (count + 1u) * sizeof(wm_place_t))) ||
         !(c.made->funcs = (WmPlaceFunc*)wm_module_calloc(m, count + 1u, sizeof(WmPlaceFunc))))
         return r->error = E_MEMORY_IN(engine);
     for (uint16_t i = 0; i < count && !r->error; ++i)
     {
-        uint32_t size = wm_read_leb(r, 32u, 0);
+        uint32_t size = wm_read_body_size(r);
         WmReader one = *r;
-        if (!r->error && size > (uint32_t)(r->end - r->p))
-            wm_read_fail(r, WM_REASON_UNEXPECTED_END);
         if (r->error)
             break;
         one.end = r->p + size;

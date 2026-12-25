@@ -194,26 +194,16 @@ again: /* what the loop holds, of the fiber and the instance it is in */
     pc = bytes + f->pos;
     HOLD_MEMORY();
     fuel = bite(f);
+    f->at_seg = 0;
+    if (f->sp == WM_TO_BEGIN)
     {
-        uint32_t beside = f->beside;
-        if (f->at_seg)
-        {
-            /* Back from another instance: the last two words of the way back, just left. */
-            f->at_seg = 0;
-            beside = f->v[f->rp - 2];
-            sp = fp + f->v[f->rp - 1];
-        }
-        else if (beside & WM_TO_BEGIN)
-        {
-            fn = funcs + ((beside & ~WM_TO_BEGIN) - m->func_imports);
-            sp = fp + fn->param_slots;
-            goto enter;
-        }
-        else
-            sp = f->v + f->sp;
-        fn = funcs + (beside >> 16);
-        st = FIRST() + (beside & 0xFFFFu);
+        fn = funcs + (f->beside - m->func_imports);
+        sp = fp + fn->param_slots;
+        goto enter;
     }
+    fn = funcs + (f->beside >> 16);
+    sp = f->v + f->sp;
+    st = FIRST() + (f->beside & 0xFFFFu);
 
     for (;;)
     {
@@ -459,7 +449,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             case WM_OP_RETURN:
             {
                 uint16_t n = fn->result_slots;
-                uint32_t back;
+                const uint32_t* way;
                 copy(fp, sp - n, n);
                 sp = fp + n;
                 if (f->rp == f->cap)
@@ -467,20 +457,19 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                     r = WM_RAN;
                     goto stop;
                 }
-                back = f->v[f->rp];
+                way = f->v + f->rp;
                 f->rp = (uint16_t)(f->rp + WM_CALLED);
-                if (WM_RETURN_POS(back) == WM_BACK(m))
+                if (way[0] == WM_BACK)
                 {
-                    f->fp = (uint16_t)(fp - f->v);
+                    f->fp = (uint16_t)(fp - f->v - way[1]);
                     f->bank += fuel;
                     wm_cross_back(f);
                     goto again;
                 }
-                pc = bytes + WM_RETURN_POS(back);
-                fp -= WM_RETURN_BASE(back);
-                back = f->v[f->rp - 1];
-                fn = funcs + (back >> 16);
-                st = FIRST() + (back & 0xFFFFu);
+                fp -= WM_WAY_SLOTS(way[0]);
+                pc = bytes + m->entries[way[1] >> 16] + WM_WAY_PLACE(way[0]);
+                fn = funcs + (way[1] >> 16);
+                st = FIRST() + (way[1] & 0xFFFFu);
                 continue;
             }
             case WM_OP_CALL:
@@ -517,25 +506,25 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                     {
                         func = callee->index - m->func_imports;
                     own:
-                        /* Within the instance: a return address, and the callee's frame where its arguments are. */
-                        f->v[--f->rp] = BESIDE();
+                    {
+                        /* Within the instance: where to go on, and the callee's frame where its arguments are. */
+                        uint32_t *way = f->v + (f->rp = (uint16_t)(f->rp - WM_CALLED)), at;
+                        way[1] = BESIDE();
+                        at = AT(pc) - m->entries[way[1] >> 16];
                         fn = funcs + func;
                         sp -= fn->param_slots;
-                        f->v[--f->rp] = WM_RETURN(AT(pc), (uint16_t)(sp - fp));
+                        way[0] = WM_WAY(at, (uint16_t)(sp - fp));
                         fp = sp;
                         sp += fn->param_slots;
                         goto enter;
+                    }
                     }
                 }
                 {
                     uint16_t base = (uint16_t)(sp - fp - callee->param_slots);
                     f->pos = AT(pc);
                     f->fp = (uint16_t)(fp - f->v);
-                    if (!callee->host)
-                    {
-                        f->v[f->rp - 1] = base + callee->result_slots;
-                        f->v[f->rp - 2] = BESIDE();
-                    }
+                    f->beside = BESIDE();
                     f->bank += fuel;
                     fuel = 0;
                     r = wm_call_out(f, callee, base);
@@ -726,7 +715,8 @@ again: /* what the loop holds, of the fiber and the instance it is in */
         {
             /* It stands at the function's start, nothing done. */
             pc = bytes + m->entries[fn - funcs];
-            f->beside = WM_TO_BEGIN | (uint32_t)(fn - funcs + m->func_imports);
+            f->beside = (uint32_t)(fn - funcs) + m->func_imports;
+            f->sp = WM_TO_BEGIN;
             TRAP(CALL_STACK_EXHAUSTED);
         }
         for (uint16_t n = fn->local_slots; n; --n)

@@ -354,24 +354,35 @@ int wm_call_out(WmFiber* f, const WmFunc* fn, uint32_t base)
         return WM_TRAP_OF(CALL_ENGINE_MISMATCH);
     f->rp = (uint16_t)(f->rp - WM_CROSSED);
     a = f->v + f->rp;
-    a[0] = WM_RETURN(WM_BACK(fn->instance->module), 0);
-    a[1] = WM_RETURN(f->pos, base);
+    a[0] = WM_BACK;
+    a[1] = base;
     memcpy(a + 2, &f->in, sizeof(f->in));
+    a[4] = f->pos;
+    a[5] = f->beside;
+    a[6] = base + fn->result_slots;
     f->fp = (uint16_t)(f->fp + base);
-    f->pos = (wm_place_t)fn->entry;
-    f->beside = WM_TO_BEGIN | fn->index;
-    f->at_seg = 0;
-    f->in = fn->instance;
+    wm_begin(f, fn);
     return WM_INTO;
 }
 
-/* The way back, WM_CALLED of its words taken as by any return. */
+/* The loop has taken the first WM_CALLED words, as at any return: f stands at WM_BACK in its caller's frame. */
 void wm_cross_back(WmFiber* f)
 {
-    const uint32_t* a = f->v + f->rp - WM_CALLED;
-    f->rp = (uint16_t)(f->rp + WM_CROSSED - WM_CALLED);
-    f->fp = (uint16_t)(f->fp - WM_RETURN_BASE(a[1]));
-    f->pos = (wm_place_t)WM_RETURN_POS(a[1]);
+    const uint32_t* a = f->v + f->rp;
+    memcpy(&f->in, a, sizeof(f->in));
+    f->pos = (wm_place_t)a[2];
+    f->beside = a[3];
+    f->sp = (uint16_t)(f->fp + a[4]);
     f->at_seg = 1;
-    memcpy(&f->in, a + 2, sizeof(f->in));
+    f->rp = (uint16_t)(f->rp + WM_CROSSED - WM_CALLED);
+}
+
+/* f is to begin function fn, of an instance, in the frame it is at. */
+void wm_begin(WmFiber* f, const WmFunc* fn)
+{
+    f->in = fn->instance;
+    f->pos = (wm_place_t)fn->entry;
+    f->beside = fn->index;
+    f->sp = WM_TO_BEGIN;
+    f->at_seg = 0;
 }

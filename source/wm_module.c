@@ -704,6 +704,9 @@ static void read_codes(Loader* l, WmReader* r)
     WmDeclared said = {l->declared, l->has_data_count, l->data_count};
     if (read_u32(r) != l->defined_funcs)
         fail(r, WM_REASON_FUNCTION_AND_CODE_LENGTHS);
+    /* A call says which in 16 bits, whether one of its own or an import. */
+    if (!WM_SMALL_PROGRAMS && (l->defined_funcs > 0xFFFFu || l->m->func_imports > 0xFFFFu))
+        fail(r, WM_REASON_PROGRAM_TOO_BIG);
     if (!r->error)
         l->m->loop->prepare(l->m, r, &said);
 }
@@ -1304,6 +1307,16 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
     return WM_FAIL_IN(wm_engine_of_module(m), NO_SNAPSHOTS);
 }
 #endif
+
+uint32_t wm_read_body_size(WmReader* r)
+{
+    uint32_t size = wm_read_leb(r, 32u, 0);
+    if (!r->error && size > (uint32_t)(r->end - r->p))
+        wm_read_fail(r, WM_REASON_UNEXPECTED_END);
+    if (!r->error && !WM_SMALL_PROGRAMS && size > WM_BODY_MOST)
+        wm_read_fail(r, WM_REASON_FUNCTION_TOO_LARGE);
+    return size;
+}
 
 /*
  * R at FUNC's body, its size first: in the module's own bytes; where the code lies over them, read from its source to READ, which the

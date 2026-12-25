@@ -251,8 +251,9 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
     {
         /* A host function's caller goes on from there: what a walk over the frames finds between the two. */
         top -= WM_FROM_HOST;
-        top[0] = WM_RETURN(outer->pos, WM_HOSTED);
-        memcpy(top + 1, &outer->in, sizeof(WmInstance*));
+        top[0] = WM_HOSTED;
+        top[1] = outer->pos;
+        memcpy(top + 2, &outer->in, sizeof(WmInstance*));
     }
     if ((size_t)(top - sp) < (size_t)room + WM_CROSSED || rt->nesting == WM_NESTED_CALLS)
         return WM_FAIL_IN(engine, CALL_STACK_EXHAUSTED);
@@ -274,14 +275,11 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
     }
     else
     {
-        fiber->in = f->instance;
         fiber->rt = rt;
         fiber->v = sp;
         fiber->cap = fiber->rp = (uint16_t)(top - sp);
         fiber->fp = 0;
-        fiber->pos = (wm_place_t)f->entry;
-        fiber->beside = WM_TO_BEGIN | f->index;
-        fiber->at_seg = 0;
+        wm_begin(fiber, f);
         if (fiber == &rt->first)
         {
             rt->entry = f;
@@ -314,7 +312,7 @@ int wm_resume(WmRuntime* rt, uint32_t* results)
 
 WmWalk wm_walk(const WmRuntime* rt, const WmFiber* from)
 {
-    WmWalk w = {rt, from->in, from->pos, from->v + from->rp};
+    WmWalk w = {rt, from->in, from->pos, 0, from->v + from->rp};
     return w;
 }
 
@@ -323,23 +321,17 @@ int wm_walk_out(WmWalk* w)
     const uint32_t* rp = w->rp;
     if (rp >= w->rt->stack + w->rt->slots)
         return 0;
-    if (WM_RETURN_BASE(*rp) == WM_HOSTED)
+    if (*rp > WM_BACK)
     {
-        w->pos = WM_RETURN_POS(*rp);
-        memcpy(&w->in, rp + 1, sizeof(w->in));
-        w->rp = rp + WM_FROM_HOST;
-    }
-    else if (WM_RETURN_POS(*rp) == WM_BACK(w->in->module))
-    {
-        w->pos = WM_RETURN_POS(rp[1]);
-        memcpy(&w->in, rp + 2, sizeof(w->in));
-        w->rp = rp + WM_CROSSED;
-    }
-    else
-    {
-        w->pos = WM_RETURN_POS(*rp);
+        w->pos = wm_way(w->in->module, rp, &w->base);
         w->rp = rp + WM_CALLED;
+        return 1;
     }
+    /* From another instance, or a host's function. */
+    memcpy(&w->in, rp + 2, sizeof(w->in));
+    w->base = rp[1];
+    w->pos = *rp == WM_BACK ? rp[4] : rp[1];
+    w->rp = rp + (*rp == WM_BACK ? WM_CROSSED : WM_FROM_HOST);
     return 1;
 }
 

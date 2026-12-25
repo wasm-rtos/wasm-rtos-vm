@@ -450,7 +450,6 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
         for (;;)
         {
             Place* p = &places[i];
-            const uint32_t* rp = w.rp;
             uint32_t k = 0;
             while (k < g.count && g.insts[k] != w.in)
                 ++k;
@@ -474,9 +473,8 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             }
             if (!i--)
                 break;
-            /* Two return addresses when it was called from another instance: the second has the slots. */
-            fp -= WM_RETURN_BASE(rp[WM_RETURN_POS(*rp) == WM_BACK(w.in->module)]);
             wm_walk_out(&w);
+            fp -= w.base;
         }
     }
     /* A loop that knows how much is in use says so. */
@@ -797,19 +795,18 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         uint32_t rp = rt->slots;
         for (uint32_t i = 1; i < count; ++i)
         {
-            const Place* to = &places[i];
-            uint32_t base = to->fp - to[-1].fp;
+            const Place *to = &places[i], *by = to - 1;
+            uint32_t base = to->fp - by->fp;
             uint32_t* a = rt->stack + (rp -= to->crossed ? WM_CROSSED : WM_CALLED);
+            a[0] = to->crossed ? WM_BACK : by->at;
+            a[1] = base;
             if (to->crossed)
             {
-                *a++ = WM_RETURN(WM_BACK(to->inst->module), 0);
-                memcpy(a + 1, &to[-1].inst, sizeof(WmInstance*));
-                a[3] = to[-1].stand.beside;
-                a[4] = to[-1].stand.slots;
+                memcpy(a + 2, &by->inst, sizeof(WmInstance*));
+                a[4] = by->at, a[5] = by->stand.beside, a[6] = by->stand.slots;
             }
-            else
-                a[1] = to[-1].stand.beside;
-            a[0] = WM_RETURN(to[-1].at, base);
+            else if (by->inst->module->loop->beside)
+                a[0] = WM_WAY(by->at - WM_ENTRY(by->inst->module, by->func), base), a[1] = by->stand.beside;
         }
         f->in = p->inst;
         f->rt = rt;
@@ -819,8 +816,8 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         f->fp = (uint16_t)p->fp;
         f->pos = (wm_place_t)p->at;
         f->at_seg = p->place != NOT_BEGUN && !p->inst->module->loop->beside;
-        f->beside = p->place == NOT_BEGUN ? WM_TO_BEGIN | p->func : p->stand.beside;
-        f->sp = (uint16_t)(p->fp + p->stand.slots);
+        f->beside = p->place == NOT_BEGUN ? p->func : p->stand.beside;
+        f->sp = (uint16_t)(p->place == NOT_BEGUN ? WM_TO_BEGIN : p->fp + p->stand.slots);
         WM_SAY(f->requested, 0);
         rt->kept = (uint8_t)kept_fuel;
         rt->answer = answer == WM_NONE ? 0 : (uint16_t)answer;

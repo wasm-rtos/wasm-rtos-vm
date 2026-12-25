@@ -76,8 +76,9 @@ for it.
   between two slices; a block grows in place or goes out; the whole pool
   as one block once freed.
 - `test/short.c`: a call short of heap waits (`WM_STOP_MEMORY`) and goes on.
-- `test/large.c`: a program just under 1 MB of code runs, one past it is
-  refused, in both loops.
+- `test/large.c`: megabytes of code, 40,000 functions, and one function whose
+  jumps of every kind are further than 16 bits say, run in both loops and from
+  one to the other; what is too large for one is refused by both.
 - `test/nomem.c`: the heap refuses the first request, then the second, and so
   on, while every module of the tests is loaded, and while a stopped call is
   written down and read into the other loop: the answer is always

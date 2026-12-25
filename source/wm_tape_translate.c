@@ -34,13 +34,14 @@ typedef struct {
     Val* s; U n;           /* operands up, controls down in one area of ROOM bytes */
     U room;
     U acc;                 /* instructions since the last operation */
-    U seg, segcost, segat; /* the open segment's SEG, its cost so far and its place */
+    U seg, segcost, segat, segwas; /* the open segment's SEG, its cost so far and its place; the place of the one before */
     U last, lastdst;       /* the last operation, its result in lastdst: may be changed; 0: none */
     U depth, nlocal_slots, nparam_slots, max;
     const WmType* type;    /* the function's; its bytes, and its groups of locals */
     const uint8_t *body, *locals;
     U from;                /* where it is on the tape */
     uint8_t wide, near;    /* a frame that has near slots (WM_FRAME_NEAR), and which of them is next */
+    uint8_t longer;        /* it has more than WM_WORDS_NEAR words */
     U now;                 /* the instruction at hand, from the body */
     U looked;              /* the last segment told of */
     U func;                /* its number in the module */
@@ -48,8 +49,8 @@ typedef struct {
     jmp_buf fail;
 } Tr;
 
-/* Out of the whole module; or out of a function, to make it again as wide, or with more room. */
-enum { FAILED = 1, WIDER, DEEPER };
+/* Out of the whole module; or out of a function, to make it again as wide, as longer, or with more room. */
+enum { FAILED = 1, WIDER, LONGER, DEEPER };
 static WM_COLD void fail(Tr* T, uint32_t reason)
 {
     if (!T->r.error) T->r.error = wm_fail_with_in(wm_engine_of_module(T->m), reason);
@@ -88,7 +89,10 @@ static void cost(Tr* T, U at, unsigned c)
 }
 static void put1(Tr* T, uint32_t w, unsigned c)
 {
-    if (T->t->n + 4ul * WM_LINE > WM_PLACE_MOST) FAIL(PROGRAM_TOO_BIG);
+    if (T->t->n + 4ul * WM_LINE > (T->longer ? WM_WORDS_MOST : WM_WORDS_NEAR)) {
+        if (T->longer || WM_WORDS_NEAR == WM_WORDS_MOST) FAIL(FUNCTION_TOO_LARGE);
+        longjmp(T->fail, LONGER);
+    }
     if (T->t->n == T->t->cap && !wm_tape_room(T->t, T->m, (uint32_t)T->t->cap + T->t->cap / 2 + 4 * WM_LINE)) FAIL(OUT_OF_MEMORY);
     *word(T, T->t->n) = w;
     cost(T, T->t->n++, c);
@@ -142,8 +146,10 @@ static void seg_open(Tr* T) { seg_open_at(T, (U)(T->r.p - T->body)); }
 static void seg_close(Tr* T)
 {
     if (T->seg) {
-        if (T->segcost > WM_SEG_COST || (uint32_t)T->segat >> (32 - WM_SEG_AT)) FAIL(FUNCTION_TOO_LARGE);
-        *word(T, T->seg) = OP_SEG | (uint32_t)T->segcost << 8 | (uint32_t)T->segat << WM_SEG_AT;
+        uint32_t far = 0;
+        if (T->segat) { far = (uint32_t)T->segat - T->segwas + 1u; T->segwas = T->segat; }
+        if (T->segcost > WM_SEG_COST || far >> (32 - WM_SEG_AT)) FAIL(FUNCTION_TOO_LARGE);
+        *word(T, T->seg) = OP_SEG | (uint32_t)T->segcost << 8 | far << WM_SEG_AT;
     }
     T->seg = 0;
 }
@@ -182,7 +188,7 @@ static U point_link(uint32_t *p, U target)
 static U guard(Tr* T, uint32_t j, uint32_t v)
 {
     uint8_t op = (uint8_t)j;
-    if ((j >> 8) < 16 && (op == (F_BR | F_IMM | K_EQ) || op == (F_BR | F_IMM | K_NE)) && T->acc <= 14) {
+    if ((j >> 8) < 16 && (op == (F_BR | F_IMM | K_EQ) || op == (F_BR | F_IMM | K_NE)) && T->acc <= 14 && !T->longer) {
         pad(T, 2);
         return emit(T, 1, (j & 0xF00) | ((op & 1) ? OP_IF_NONZERO : OP_IF_ZERO), 0, 0);
     }
@@ -648,7 +654,7 @@ static void body(Tr* T, U f)
           if (T->nlocal_slots > WM_FRAME_MOST) FAIL(TOO_MANY_LOCALS);
       } }
     if (T->nlocal_slots > WM_FRAME_NEAR && !T->wide) longjmp(T->fail, WIDER);
-    T->func = f; T->n = 0; T->depth = 1; T->max = T->nlocal_slots; T->acc = 0; T->last = 0; T->near = 0; T->looked = 0;
+    T->func = f; T->n = 0; T->depth = 1; T->max = T->nlocal_slots; T->acc = 0; T->last = 0; T->near = 0; T->looked = 0; T->segwas = 0;
     T->c = (Ctl*)(void*)((uint8_t*)T->s + T->room) - 1;
     *T->c = (Ctl){0, 0, 0, (int32_t)ftype, 0, 0};
     enter = T->t->n;
@@ -935,8 +941,8 @@ int wm_tape_room(WmTape* t, const WmModule* m, uint32_t cap)
     uint32_t* words;
     uint8_t* costs;
     cap = (cap + WM_LINE - 1u) / WM_LINE * WM_LINE;
-    if (cap > WM_PLACE_MOST / WM_LINE * WM_LINE)
-        cap = WM_PLACE_MOST / WM_LINE * WM_LINE;
+    if (cap > WM_WORDS_MOST)
+        cap = WM_WORDS_MOST;
     if ((words = (uint32_t*)wm_module_realloc(m, t->words, (size_t)cap * sizeof(uint32_t))))
         t->words = words;
     if ((costs = (uint8_t*)wm_module_realloc(m, t->costs, cap / 2u)))
@@ -1008,6 +1014,7 @@ int wm_tape_translate(WmModule* m, WmReader* r, const WmDeclared* said, const Wm
         /* What was made of the function is taken back. */
         T->t->n = T->from; T->r.p = T->body; T->seg = 0;
         if (how == WIDER) T->wide = 1;
+        else if (how == LONGER) T->longer = 1;
         else {
             Val* more = T->room < ((U)-1 >> 1) / sizeof(Val) ? (Val*)wm_module_realloc(m, T->s, T->room * 2) : NULL;
             if (!more) { T->r.error = E_MEMORY_IN(engine); goto done; }
@@ -1034,10 +1041,10 @@ int wm_tape_translate(WmModule* m, WmReader* r, const WmDeclared* said, const Wm
         U size;
         int bad;
         T->r.end = r->end;
-        size = num(T);
-        if (size > (U)(r->end - T->r.p)) FAIL(UNEXPECTED_END);
+        size = (U)wm_read_body_size(&T->r);
+        if (T->r.error) goto done;
         T->body = T->r.p; T->r.end = T->r.p + size;
-        T->wide = 0;
+        T->wide = T->longer = 0;
         T->t->n = T->from = 2;
         body(T, m->func_imports + f);
     made:
@@ -1045,7 +1052,7 @@ int wm_tape_translate(WmModule* m, WmReader* r, const WmDeclared* said, const Wm
         if (!making->only) m->entries[f] = (wm_place_t)sink->n;
         if ((bad = wm_pack(T->t, T->from, sink)) == 2) FAIL(FUNCTION_TOO_LARGE);
         if (bad) FAIL(OUT_OF_MEMORY);
-        if (sink->n > WM_PLACE_MOST) FAIL(PROGRAM_TOO_BIG); /* a return address says where in all the code */
+        if ((wm_place_t)sink->n != sink->n) FAIL(PROGRAM_TOO_BIG);
         if (making->only) break;
         if (wm_sink_put(sink, T->r.p)) FAIL(OUT_OF_MEMORY);
         made->code = sink->to;

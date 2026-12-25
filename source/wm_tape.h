@@ -29,9 +29,12 @@
 #ifndef WM_SEGMENT
 #define WM_SEGMENT 32
 #endif
-/* A SEG: its cost in 6 bits, then its place. */
+/* A SEG: its cost in 6 bits, then its place, as how far it is from the one before that has one, and 1 more. */
 enum { WM_SEG_COST = 63, WM_SEG_AT = 14 };
 enum { WM_LINE = 16 }; /* words; no operation crosses from one line to the next */
+/* The words of one function: a jump says which in 24 bits, an OP_IF_ZERO in 20, so one of more than WM_WORDS_NEAR has none of those. */
+#define WM_WORDS_MOST (WM_SMALL_PROGRAMS ? 0xFFF0ul : 0xFFFFF0ul)
+#define WM_WORDS_NEAR (WM_SMALL_PROGRAMS ? 0xFFF0ul : 0xFFFF0ul)
 
 typedef struct WmTape
 {
@@ -50,7 +53,7 @@ enum {
     OP_MASK8 = 116, OP_EXTU8, OP_EXTU16,
     OP_IF_ZERO = 122, OP_IF_NONZERO,
     OP_LOAD_WRITE = 96, /* the load's kind in the low bits; the move after it can still be entered alone */
-    OP_SEG = 128, /* cost << 8 | the instruction it begins with, from its function's body << 14; 0 there: in the middle of a jump */
+    OP_SEG = 128, /* cost << 8 | the instruction it begins with (WM_SEG_AT) << 14; 0 there: in the middle of a jump */
     OP_NOP, OP_JMP /* target << 8 */, OP_BRTAB /* A: index, B|C: count; its JMPs follow */,
     OP_CALL /* argbase << 8, entry */, OP_CALLI /* A: index, B|C: type; argbase | table << 12 */,
     OP_ENTER /* A: params, B|C: slots to zero; frame | type + 1 << 16; then SEG */, OP_RET /* A: slots, B|C: from */, OP_BACK,

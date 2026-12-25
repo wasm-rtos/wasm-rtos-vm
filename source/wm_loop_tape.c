@@ -93,7 +93,7 @@ WM_HOT static int run(WmFiber* f)
         [OP_WIDE] = &&L_OP_WIDE, [OP_WIDE_BR] = &&L_OP_WIDE_BR, [OP_LIT32] = &&L_OP_LIT32,
         [OP_MASK8] = &&L_OP_MASK8, [OP_EXTU8] = &&L_OP_EXTU8, [OP_EXTU16] = &&L_OP_EXTU16,
         [OP_IF_ZERO] = &&L_OP_IF_ZERO, [OP_IF_NONZERO] = &&L_OP_IF_NONZERO,
-        [OP_SEG] = &&L_OP_SEG, [OP_PAY] = &&L_OP_PAY, [OP_SPARE] = &&L_OP_SPARE, [OP_IF_ZERO8] = &&L_OP_IF_ZERO8, [OP_IF_NONZERO8] = &&L_OP_IF_NONZERO8, [OP_JMP8] = &&L_OP_JMP8, [OP_ADDI2] = &&L_OP_ADDI2, [OP_CALL8] = &&L_OP_CALL8, [OP_JMP] = &&L_OP_JMP, [OP_BRTAB] = &&L_OP_BRTAB, [OP_CALL] = &&L_OP_CALL, [OP_CALL_FAR] = &&L_OP_CALL_FAR,
+        [OP_SEG] = &&L_OP_SEG, [OP_PAY] = &&L_OP_PAY, [OP_SPARE] = &&L_OP_SPARE, [OP_IF_ZERO8] = &&L_OP_IF_ZERO8, [OP_IF_NONZERO8] = &&L_OP_IF_NONZERO8, [OP_JMP8] = &&L_OP_JMP8, [OP_ADDI2] = &&L_OP_ADDI2, [OP_CALL8] = &&L_OP_CALL8, [OP_JMP] = &&L_OP_JMP, [OP_JMP_FAR] = &&L_OP_JMP_FAR, [OP_BRTAB] = &&L_OP_BRTAB, [OP_BRTAB_FAR] = &&L_OP_BRTAB_FAR, [OP_CALL] = &&L_OP_CALL, [OP_CALL_FAR] = &&L_OP_CALL_FAR,
         [OP_CALLI] = &&L_OP_CALLI, [OP_ENTER] = &&L_OP_ENTER, [OP_ENTER_FAR] = &&L_OP_ENTER_FAR, [OP_RET] = &&L_OP_RET, [OP_RET_FAR] = &&L_OP_RET_FAR, [OP_TRAP] = &&L_OP_TRAP,
         [OP_PORT] = &&L_OP_PORT, [OP_BACK] = &&L_OP_BACK,
         [OP_GGET] = &&L_OP_GGET, [OP_GSET] = &&L_OP_GSET, [OP_SEL] = &&L_OP_SEL, [OP_COLD] = &&L_OP_COLD, [OP_FAR ... OP_FAR + 7] = &&L_OP_FAR,
@@ -222,6 +222,9 @@ enter: ENTER_SEG(); NEXT(0);
     OP(OP_JMP): ++ip; goto taken;
     OP(OP_SEG): ++ip; goto enter;
     OP(OP_BRTAB): x = fp[A]; y = rd16(ip + 2); ip += 4 + 2 * (x < y ? x : y); goto taken;
+    OP(OP_JMP_FAR): ++ip;
+    far_way: ip += (int32_t)rd32(ip); goto enter;
+    OP(OP_BRTAB_FAR): x = fp[A]; y = rd16(ip + 2); ip += 4 + 4 * (x < y ? x : y); goto far_way;
     OP(OP_CALLI): {
         uint32_t z = rd32(ip + 4);
         const WmTable* tb = f->in->tables[z >> 12];
@@ -241,11 +244,13 @@ enter: ENTER_SEG(); NEXT(0);
         y = A;
         x = f->in->module->entries[rd16(ip + 2)];
         ip += 4;
-    call:
-        f->v[f->rp = (uint16_t)(f->rp - WM_CALLED)] = WM_RETURN(AT(ip), y);
+    call: {
+        uint32_t* way = f->v + (f->rp = (uint16_t)(f->rp - WM_CALLED));
+        way[0] = AT(ip), way[1] = y;
         fp += y;
         ip = f->code + x;
         NEXT(0);
+    }
     OP(OP_ENTER_FAR): x = rd16(ip + 2); y = rd16(ip + 4); n = 6; goto entered;
     OP(OP_ENTER): x = B; y = C; n = 4;
     entered: {
@@ -261,10 +266,10 @@ enter: ENTER_SEG(); NEXT(0);
         uint32_t *s = fp + y, *d = fp;
         for (x = A; x; --x) *d++ = *s++;
         if (f->rp == f->cap) { f->pos = AT(ip); r = WM_RAN; goto stop; }
-        x = f->v[f->rp];
+        s = f->v + f->rp;
         f->rp = (uint16_t)(f->rp + WM_CALLED);
-        fp -= WM_RETURN_BASE(x);
-        ip = f->code + WM_RETURN_POS(x);
+        ip = f->code + s[0];
+        fp -= s[1];
         goto enter;
     }
     OP(OP_BACK): /* to the caller, in another instance */
