@@ -3,6 +3,9 @@
 #define TEST_LOOP_H
 #include "../include/wm.h"
 extern const WmPart* const test_loop;
+/* Modules of one engine run in both loops, one after the other. */
+extern const WmPart test_mixed;
+static inline int test_is_mixed(void) { return test_loop == &test_mixed; }
 static inline void test_give_loop(WmEngine* engine) { (void)(*test_loop)->attach(engine, test_loop); }
 static inline WmEngine* test_engine_new(void)
 {

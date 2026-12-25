@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# loops.sh LOOP [flags...]: the spec suite and the engine's own tests in one loop (tape or place), under ASan and UBSan.
+# loops.sh LOOP [flags...]: the spec suite and the engine's own tests in one loop (tape or place) or with modules in both (mixed), under ASan and UBSan.
 #   SPEC: the suite as JSON; OUT: where to build
 set -uo pipefail
 cd "$(dirname "$0")/.."
-loop="wm_loop_${1:?usage: tools/loops.sh tape|place [flags...]}"; shift
+case "${1:?usage: tools/loops.sh tape|place|mixed [flags...]}" in mixed) loop=test_mixed;; *) loop="wm_loop_$1";; esac; shift
 SPEC="${SPEC:-$HOME/wasm-rtos/third-party/spec-2.0/json}"; OUT="${OUT:-build/loops-$loop}"
 mkdir -p "$OUT/o" build
 CF="-std=gnu11 -O1 -g -w -fsanitize=address,undefined -DWM_CHECKS=1 -DLOOP=$loop -Iinclude -Isource -Ibuild $*"

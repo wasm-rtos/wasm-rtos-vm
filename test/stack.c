@@ -5,6 +5,7 @@
  * fill, have no bound (-WM_ELIMIT).
  */
 #include "test.h"
+#include "loop.h"
 
 static WmFunc* g_h;
 
@@ -62,6 +63,9 @@ static void bounded(WmModule* module, const char* name, uint32_t want_frames)
         return;
     snprintf(what, sizeof(what), "%s: runs in exactly that", name);
     check(run(module, name, stack_bytes, frames) == 0, what);
+    /* With both loops at once a runtime has room for the one that needs more: the other's need is not exact then. */
+    if (test_is_mixed())
+        return;
     snprintf(what, sizeof(what), "%s: 4 bytes less traps", name);
     check(run(module, name, stack_bytes - 4, frames) < 0, what);
     if (frames)
