@@ -125,14 +125,17 @@ static uint64_t get64(Stream* s)
 }
 
 /* FNV-1a of the module's bytes: a snapshot loads only into the module it came from. */
-uint32_t wm_module_hash(const WmModule* m)
+uint32_t wm_module_hash(WmModule* m)
 {
-    uint32_t hash = 2166136261u;
-    if (m->hash)
-        return m->hash; /* its bytes have code over them now */
-    for (uint32_t i = 0; i < m->size; ++i)
-        hash = (hash ^ WM_RD8(m->bytes + i)) * 16777619u;
-    return hash;
+    /* Found once and kept: every swap asks for it, and the bytes may have code over them later. */
+    if (!m->hash)
+    {
+        uint32_t hash = 2166136261u;
+        for (uint32_t i = 0; i < m->size; ++i)
+            hash = (hash ^ WM_RD8(m->bytes + i)) * 16777619u;
+        m->hash = hash;
+    }
+    return m->hash;
 }
 
 /* A function object of this instance by its index, or WM_NONE: one of its own (decision 33), or an import's. */

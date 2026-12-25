@@ -710,7 +710,7 @@ int wm_walk_out(WmWalk* w);
 /* Function index of the module, its own: where it begins in what its loop runs. */
 #define WM_ENTRY(m, index) ((m)->entries[(index) - (m)->func_imports])
 /* The hash of its bytes, by which a snapshot knows it. */
-uint32_t wm_module_hash(const WmModule* m);
+uint32_t wm_module_hash(WmModule* m);
 
 /* What the sections before the code say that it needs. */
 typedef struct WmDeclared

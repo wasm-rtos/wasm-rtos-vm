@@ -853,7 +853,7 @@ static int load_module(WmModule** out, WmEngine* engine, WmStore* store, const u
     l.m->code_gone = engine->load_over;
     l.m->size = size;
     if (WM_HAS_SNAPSHOTS && l.m->code_gone)
-        l.m->hash = wm_module_hash(l.m);
+        (void)wm_module_hash(l.m);
     l.m->start = WM_NONE;
     result = load(&l);
     wm_free(l.declared);
