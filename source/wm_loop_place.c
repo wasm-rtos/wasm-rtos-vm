@@ -48,7 +48,7 @@ static WM_NOINLINE uint32_t* numeric(uint8_t op, uint32_t* sp, int* trap)
         k = WM_ROM8(COMPARES + k - 1u);
     }
     else if (op >= WM_OP_I32_CLZ && op <= (WM_HAS_I64 ? WM_OP_I64_ROTR : WM_OP_I32_ROTR))
-        k = WM_ROM8(ARITHMETIC + (op - (two ? WM_OP_I64_CLZ : WM_OP_I32_CLZ)));
+        k = WM_ROM8(ARITHMETIC + (op - (WM_HAS_I64 && two ? WM_OP_I64_CLZ : WM_OP_I32_CLZ)));
     else if (op >= WM_OP_I32_EXTEND8_S)
         k = (uint8_t)(!WM_HAS_I64 || op <= WM_OP_I32_EXTEND16_S ? K_EXT8 + (op - WM_OP_I32_EXTEND8_S)
                       : op == WM_OP_I64_EXTEND32_S ? K_EXT32 : K_EXT8 + (op - WM_OP_I64_EXTEND8_S));
