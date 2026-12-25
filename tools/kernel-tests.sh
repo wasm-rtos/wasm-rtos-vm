@@ -39,8 +39,8 @@ objects_for() {
     if [ ! -f "$at/done" ]; then
         mkdir -p "$at"
         {
-            for f in "$KERNEL"/source/*.c test/loop.c; do echo "$f $at/k_$(basename "$f" .c).o"; done
-            for f in "$KERNEL"/hw/source/*.c test/loop.c; do echo "$f $at/h_$(basename "$f" .c).o"; done
+            for f in "$KERNEL"/source/*.c; do echo "$f $at/k_$(basename "$f" .c).o"; done
+            for f in "$KERNEL"/hw/source/*.c; do echo "$f $at/h_$(basename "$f" .c).o"; done
             for f in "$VM"/source/wm_*.c; do echo "$f $at/v_$(basename "$f" .c).o"; done
         } >"$at/list"
         # The compiler and its flags first; xargs adds a source and its object last.
