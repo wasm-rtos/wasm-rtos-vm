@@ -17,7 +17,7 @@
  *            the memories and each one's page size and pages, stack slots,
  *            frames, fuel kept, and where the results of the host function
  *            called last go (wm_answer; 0xFFFFFFFF: nowhere in use)
- *   frames   outermost first: function, place, first slot (as if no frame had slots of the loop's own)
+ *   frames   outermost first: function, place, first slot
  *   stack    the used slots
  *   memories each: runs of (zero bytes, data bytes, data); or, for a state
  *            snapshot that leaves the memory where it is, one run of
@@ -268,9 +268,8 @@ typedef struct Place
     uint32_t place;
     uint32_t at;
     uint32_t fp;
-    /* Its slots that may be in use, and how many of them, from slot own_at on, are its loop's own: no snapshot has those. */
+    /* Its slots that may be in use. */
     uint32_t slots;
-    uint32_t own;
     /* Called from another instance, to come back to (read). */
     int crossed;
     /* As its loop goes on from there (read). */
@@ -282,14 +281,13 @@ typedef struct Place
 /* The most fuel a stop leaves unspent: less than a loop's next step costs. */
 #define KEPT_MOST 63u
 
+static uint32_t params_of(const Place* p) { return WM_TYPE(p->inst->module, p->inst->module->func_types[p->func])->param_slots; }
 /* What a frame has, once it is known where it stands. */
 static void frame_of(Place* p)
 {
     const WmModule* m = p->inst->module;
-    p->own = 0;
-    p->slots = p->place == NOT_BEGUN ? WM_TYPE(m, m->func_types[p->func])->param_slots : m->loop->frame(m, p->at, &p->own);
+    p->slots = p->place == NOT_BEGUN ? params_of(p) : m->loop->frame(m, p->at);
 }
-static uint32_t own_at(const Place* p) { return p->fp + WM_TYPE(p->inst->module, p->inst->module->func_types[p->func])->param_slots; }
 
 /* The call a caller stands after, as its loop tells it. */
 typedef struct Before
@@ -468,7 +466,12 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             else if (!result && ((i == depth && !f->at_seg && !w.in->module->loop->beside) || !w.in->module->loop->tell(w.in->module, w.pos, &p->place)))
                 result = WM_FAIL_IN(engine, SNAPSHOT_NOT_SUSPENDED);
             if (!result)
+            {
                 frame_of(p);
+                /* What a loop had on its way there is nothing of the program's. */
+                if (p->slots > WM_FRAME_NEAR)
+                    memset(rt->stack + fp + params_of(p), 0, WM_NEAR * sizeof(uint32_t));
+            }
             if (!i--)
                 break;
             /* Two return addresses when it was called from another instance: the second has the slots. */
@@ -513,15 +516,12 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
     }
     {
         const Place* p = &places[depth];
-        uint32_t own = 0;
-        for (uint32_t i = 0; i <= depth; ++i)
-            own += places[i].own;
-        put32(&s, stack_slots - own);
+        put32(&s, stack_slots);
         put32(&s, depth + 1u);
         put32(&s, rt->kept);
-        put32(&s, p->place != NOT_BEGUN && rt->answer >= own_at(p) + p->own && rt->answer < stack_slots ? rt->answer - own : WM_NONE);
+        put32(&s, p->place != NOT_BEGUN && rt->answer >= p->fp && rt->answer < stack_slots ? rt->answer : WM_NONE);
     }
-    for (uint32_t i = 0, own = 0; i <= depth; ++i)
+    for (uint32_t i = 0; i <= depth; ++i)
     {
         const Place* p = &places[i];
         uint32_t k = 0;
@@ -529,18 +529,10 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             ++k;
         put32(&s, g.bases[k] + p->func);
         put32(&s, p->place);
-        put32(&s, p->fp - own);
-        own += p->own;
+        put32(&s, p->fp);
     }
-    for (uint32_t i = 0, k = 0; i < stack_slots; ++i)
+    for (uint32_t i = 0; i < stack_slots; ++i)
     {
-        while (k <= depth && (!places[k].own || own_at(&places[k]) < i))
-            ++k;
-        if (k <= depth && own_at(&places[k]) == i)
-        {
-            i += places[k].own - 1u;
-            continue;
-        }
         if (refs && refs[i])
         {
             uintptr_t ref = 0;
@@ -677,7 +669,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     WmEngine* engine = wm_engine_of_store(rt->owned.store);
     WmFiber* f = &rt->first;
     uint32_t* pages = NULL;
-    uint32_t stack_slots = 0, own, given, count, kept_fuel, answer, need = 0, back = 0, near = 0;
+    uint32_t stack_slots = 0, given, count, kept_fuel, answer, need = 0, back = 0;
     int result = 0;
     Place* places;
     uint8_t* refs = NULL;
@@ -737,7 +729,6 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
         if (k == g->count || number - g->bases[k] < g->insts[k]->module->func_imports || p->fp > given)
             break;
-        p->fp += near;
         p->inst = g->insts[k];
         p->func = number - g->bases[k];
         m = p->inst->module;
@@ -757,21 +748,19 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
             break;
         }
         /* The room its call made sure of as it began: its frame, and return addresses down to it. */
-        back += i ? (p->crossed ? WM_CROSSED : 1u) + (p[-1].inst->module->loop->beside ? 1u + (uint32_t)p->crossed : 0) : 0;
+        back += !i ? 0 : p->crossed ? WM_CROSSED : WM_CALLED;
         frame_of(p);
-        room = p->fp + m->loop->frame(m, p->at, &own) + WM_CROSSED + (m->loop->beside ? 2u : 0) + back;
+        room = p->fp + m->loop->frame(m, p->at) + WM_CROSSED + back;
         if (room > need)
             need = room;
-        near += p->own;
         result = 0;
     }
     if (!result)
     {
         const Place* p = &places[count - 1u];
-        /* Slots no loop but this one has, or that nothing is in yet, need not be there. */
+        /* Slots that nothing is in yet need not be there. */
         stack_slots = p->fp + p->slots;
-        if (given > stack_slots - near || given < p->fp - (near - p->own) ||
-            (answer != WM_NONE && (p->place == NOT_BEGUN || answer >= given || (answer += near) < own_at(p) + p->own)))
+        if (given > stack_slots || given < p->fp || (answer != WM_NONE && (p->place == NOT_BEGUN || answer >= given || answer < p->fp)))
             result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
         else
             result = wm_stack_room(rt, need);
@@ -786,12 +775,8 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
             result = find_refs(&r);
         }
     }
-    for (uint32_t i = 0, k = 0; !result && i < stack_slots; ++i)
-    {
-        while (k < count && (!places[k].own || own_at(&places[k]) + places[k].own <= i))
-            ++k;
-        rt->stack[i] = (k < count && i >= own_at(&places[k])) || !given ? 0 : (--given, get32(s));
-    }
+    for (uint32_t i = 0; !result && i < stack_slots; ++i)
+        rt->stack[i] = i < given ? get32(s) : 0;
     if (!result)
         result = s->error;
     /* Function references back from their numbers. */
@@ -814,18 +799,17 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         {
             const Place* to = &places[i];
             uint32_t base = to->fp - to[-1].fp;
-            const int crossed = to->crossed;
-            if (to[-1].inst->module->loop->beside)
+            uint32_t* a = rt->stack + (rp -= to->crossed ? WM_CROSSED : WM_CALLED);
+            if (to->crossed)
             {
-                if (crossed)
-                    rt->stack[--rp] = to[-1].stand.slots;
-                rt->stack[--rp] = to[-1].stand.beside | (crossed ? WM_BESIDE_SLOTS : 0);
+                *a++ = WM_RETURN(WM_BACK(to->inst->module), 0);
+                memcpy(a + 1, &to[-1].inst, sizeof(WmInstance*));
+                a[3] = to[-1].stand.beside;
+                a[4] = to[-1].stand.slots;
             }
-            if (crossed)
-                memcpy(&rt->stack[rp - WM_REF_SLOTS], &to[-1].inst, sizeof(WmInstance*)), rp -= WM_REF_SLOTS;
-            rt->stack[--rp] = WM_RETURN(to[-1].at, base);
-            if (crossed)
-                rt->stack[--rp] = WM_RETURN(WM_BACK(to->inst->module), 0);
+            else
+                a[1] = to[-1].stand.beside;
+            a[0] = WM_RETURN(to[-1].at, base);
         }
         f->in = p->inst;
         f->rt = rt;
@@ -835,7 +819,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         f->fp = (uint16_t)p->fp;
         f->pos = (wm_place_t)p->at;
         f->at_seg = p->place != NOT_BEGUN && !p->inst->module->loop->beside;
-        f->beside = p->place == NOT_BEGUN ? WM_BESIDE_SLOTS | p->func : p->stand.beside;
+        f->beside = p->place == NOT_BEGUN ? WM_TO_BEGIN | p->func : p->stand.beside;
         f->sp = (uint16_t)(p->fp + p->stand.slots);
         WM_SAY(f->requested, 0);
         rt->kept = (uint8_t)kept_fuel;

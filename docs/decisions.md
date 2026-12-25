@@ -5010,12 +5010,27 @@ the program can be stopped, saved and moved.
 
 **`wm_answer`.** A host function may stop the program before it has its results
 (a wait). Where they go was the host's to remember, as an offset in the stack;
-but a frame of over 250 slots has six more in the tape than in place, so a
+but a frame of over 250 slots had six more in the tape than in place, so a
 program saved waiting in the one and gone on in the other got its answer in
-another value's slot. Now the runtime keeps the slot, and a snapshot carries it
-without the loop's own slots. Found by the kernel's test of a whole system
+another value's slot. Now the runtime keeps the slot, and a snapshot carries
+it. Found by the kernel's test of a whole system
 going from loop to loop; `test/slices.c` moves a program that waits so, above
 such a frame and in it.
+
+**The same depth.** Calls went deeper on the tape than in place, 575 against
+383 of a small function in 4 KB: a program could work on one board and exhaust
+its stack on the next. Now every loop lays the stack out alike. A frame is the
+parameters, the locals and the most operands the function has, and in a frame
+of over 250 slots six more, which the tape needs; a call takes two words, one
+into another instance six, on every chip, whatever its loop has to say there.
+It costs the tape 4 bytes of stack a call and no time, and snapshots lost what
+they did to leave a loop's own slots out. `test/depth.c` has the numbers, the
+same in both loops, with modules in both, and with pointers of 32 and 64 bits.
+Considered: the tape taking one word and counting two; one more load a call,
+and another number where frames of both loops are on one stack.
+
+How often a host's functions may call back in, one inside of another, is
+`WM_NESTED_CALLS`, 255: the count of them is a byte.
 
 **Whose memory it is.** All that loading a module takes is charged to the
 store it is loaded for, what its loop makes of the code included: of
@@ -5050,10 +5065,13 @@ fuzzer runs random modules in both loops and compares them. The kernel's 93
 tests pass in each loop; nine programs that wait in every way a program can
 went 73 times from a system with the one to a system with the other.
 
-**Open.** How deep calls may go differs: a call takes one word of the stack
-in the tape and two in place. A snapshot from the tape holds the whole frame of
-the innermost function, slots nothing is in too, so the same state is not the
-same bytes in both.
+**Open.** A snapshot from the tape holds the whole frame of the innermost
+function, slots nothing is in too, so the same state is not the same bytes in
+both. Code past 1 MB is refused in both, as a return address has 20 bits for
+the place, and by the tape a function whose code there is over 64 KB; the
+loops before ran such programs. References on the stack are as wide as a pointer, so with
+them calls go less deep on 64 bits. A call a host's function makes back in has
+only the room the stack has grown to.
 
 **On boards.** A Black Pill (STM32F411, 100 MHz), under the kernel, `-O2`:
 CoreMark 12.25 on the tape and 3.08 in place, 11.00 with the register loop

@@ -129,8 +129,8 @@ caller's, on the C stack.
 The runtime keeps the slot the results of the host function called last go
 in (`wm_answer`). One that stopped the program before it has them needs no
 more: the host writes them there before the program goes on. A snapshot
-carries the slot as it does a frame's first one, as if no loop had slots of
-its own, so it is right in the loop the program goes on in.
+carries it, and as every loop lays a frame out alike it is right in the one
+the program goes on in.
 
 ## Fuel
 

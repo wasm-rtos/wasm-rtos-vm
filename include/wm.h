@@ -936,16 +936,17 @@ int wm_memory_block_in(WmMemory* memory);
 
 /*
  * An execution stack in store (not NULL): stack_bytes for values and locals
- * and room for the return addresses of max_frames calls. It is one block,
- * the values from its start and the addresses from its end: calls that keep
- * fewer values go deeper, and with max_frames 0 stack_bytes are for both. It
- * starts small (WM_STACK_START) and grows as calls need, up to that.
+ * and room for the return addresses of max_frames calls, 8 bytes each. It is
+ * one block, the values from its start and the addresses from its end: calls
+ * that keep fewer values go deeper, and with max_frames 0 stack_bytes are for
+ * both. How deep is the same in every loop and on every chip. It starts small
+ * (WM_STACK_START) and grows as calls need, up to that.
  */
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);
 void wm_runtime_free(WmRuntime* runtime);
 /* The stack as it is now: bytes long, values up from its start, return addresses down from its end; it moves when it grows. */
 uint8_t* wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);
-/* The most bytes of it calls have written so far, return addresses too. */
+/* The most bytes of it calls have taken so far, return addresses too. */
 uint32_t wm_runtime_stack_peak(const WmRuntime* runtime);
 
 /*

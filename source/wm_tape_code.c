@@ -134,6 +134,5 @@ uint32_t wm_entry_at(const WmModule* m, uint32_t at) { return piece_at(m, piece_
 uint32_t wm_frame_slots(const WmModule* m, uint32_t entry)
 {
     const uint8_t* e = WM_TAPE_OF(m)->code + entry;
-    return *e == OP_ENTER ? e[3] : rd16(e + 4) & ~(uint32_t)WM_WIDE;
+    return *e == OP_ENTER ? e[3] : rd16(e + 4);
 }
-int wm_frame_wide(const WmModule* m, uint32_t entry) { const uint8_t* e = WM_TAPE_OF(m)->code + entry; return *e == OP_ENTER_FAR && rd16(e + 4) & WM_WIDE; }

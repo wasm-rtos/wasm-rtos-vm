@@ -40,10 +40,9 @@ int wm_code_next(WmCodeWalk* w);
 /* The place of the segment whose cost is at AT; 0: none is there. The segment of FUNC that begins at PLACE, or 0. */
 int wm_place_of(const WmModule* m, uint32_t at, uint32_t* place);
 uint32_t wm_seg_of(const WmModule* m, uint32_t func, uint32_t place);
-/* Where the function (as made there) that AT is in begins; the slots of its frame, and whether WM_NEAR of them, after the parameters, are the loop's own. */
+/* Where the function (as made there) that AT is in begins; the slots of its frame. */
 uint32_t wm_entry_at(const WmModule* m, uint32_t at);
 uint32_t wm_frame_slots(const WmModule* m, uint32_t entry);
-int wm_frame_wide(const WmModule* m, uint32_t entry);
 /* FUNC made again with a segment that begins at PLACE, where a program of another loop stands: for that one frame, the others keep theirs. */
 int wm_code_again(WmModule* m, uint32_t func, uint32_t place);
 /* The function a place in the code is in. */

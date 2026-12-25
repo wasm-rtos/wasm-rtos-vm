@@ -94,6 +94,7 @@ checks build it).
 | `WM_SEGMENT` | 32 | the most instructions between two places a stop asked for from outside is seen at, up to 60; a snapshot moves between builds that agree on it |
 | `WM_HOT` | empty | an attribute for the interpreter's loop (a section in fast RAM, say) |
 | `WM_ROM`, `WM_ROM8`, `WM_ROM32`, `WM_RD8` | plain | where tables are placed and how they and a module's bytes are read (flash plain loads cannot reach) |
+| `WM_NESTED_CALLS` | 255 | calls in progress at once on a runtime: the host's and those its functions make back into the program, each on C's stack (about 350 bytes on a Cortex-M4); one more traps |
 | `WM_STACK_START` | 512 | bytes a runtime's stack starts at doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
 | `WM_FRAME_SIZE` | 4096 | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |
 | `WM_MAX_PAGES` | 65536 (65535 with 32-bit pointers) | a memory grows no further than this many 64 KiB pages |
@@ -358,10 +359,10 @@ int      wm_table_set(WmTable* table, uint32_t index, WmFunc* func);
 
 ```c
 /* stack_bytes and max_frames are what it may grow to: it starts at WM_STACK_START and grows as calls need */
-WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);   /* values and locals, and calls' return addresses beside them; 0: among them */
+WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);   /* values and locals, and calls' return addresses beside them, 8 bytes each; 0: among them */
 void       wm_runtime_free(WmRuntime* runtime);
 uint8_t*   wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);   /* the stack now; it moves when it grows */
-uint32_t   wm_runtime_stack_peak(const WmRuntime* runtime);               /* the most bytes of it calls have written, return addresses too */
+uint32_t   wm_runtime_stack_peak(const WmRuntime* runtime);               /* the most bytes of it calls have taken, return addresses too */
 
 int      wm_call(WmRuntime* runtime, WmFunc* func, const uint32_t* args, uint32_t* results);
 int      wm_resume(WmRuntime* runtime, uint32_t* results);   /* go on after a stop */

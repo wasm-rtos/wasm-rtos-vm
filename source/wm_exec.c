@@ -319,7 +319,8 @@ int wm_cold(WmFiber* f, unsigned op, uint32_t* a, uint32_t imm)
  * above the frame. A host function is called here: 0, WM_STOP_YIELD (done,
  * and the program stops after it), another stop (not done, called again with
  * the same slots when the program goes on), or a trap. Another instance's:
- * WM_INTO, the fiber at its start; every frame leaves room for the way back.
+ * WM_INTO, the fiber at its start; every frame leaves room for the way back,
+ * whose last two words the caller's loop has written where they will be.
  */
 int wm_call_out(WmFiber* f, const WmFunc* fn, uint32_t base)
 {
@@ -358,19 +359,19 @@ int wm_call_out(WmFiber* f, const WmFunc* fn, uint32_t base)
     memcpy(a + 2, &f->in, sizeof(f->in));
     f->fp = (uint16_t)(f->fp + base);
     f->pos = (wm_place_t)fn->entry;
-    f->beside = WM_BESIDE_SLOTS | fn->index;
+    f->beside = WM_TO_BEGIN | fn->index;
     f->at_seg = 0;
     f->in = fn->instance;
     return WM_INTO;
 }
 
-/* The way back, its first word taken by the RET. */
+/* The way back, WM_CALLED of its words taken as by any return. */
 void wm_cross_back(WmFiber* f)
 {
-    const uint32_t* a = f->v + f->rp;
-    f->rp = (uint16_t)(f->rp + WM_CROSSED - 1u);
-    f->fp = (uint16_t)(f->fp - WM_RETURN_BASE(a[0]));
-    f->pos = (wm_place_t)WM_RETURN_POS(a[0]);
+    const uint32_t* a = f->v + f->rp - WM_CALLED;
+    f->rp = (uint16_t)(f->rp + WM_CROSSED - WM_CALLED);
+    f->fp = (uint16_t)(f->fp - WM_RETURN_BASE(a[1]));
+    f->pos = (wm_place_t)WM_RETURN_POS(a[1]);
     f->at_seg = 1;
-    memcpy(&f->in, a + 1, sizeof(f->in));
+    memcpy(&f->in, a + 2, sizeof(f->in));
 }

@@ -29,8 +29,8 @@
 #ifndef WM_SEGMENT
 #define WM_SEGMENT 32
 #endif
-/* A SEG: its cost in 6 bits, then its place. Slots after the parameters of a frame of over 250, for what is on its way from or to the far ones. */
-enum { WM_SEG_COST = 63, WM_SEG_AT = 14, WM_NEAR = 6, WM_WIDE = 0x8000 /* with the frame an ENTER asks for: it has near slots, after the parameters */ };
+/* A SEG: its cost in 6 bits, then its place. */
+enum { WM_SEG_COST = 63, WM_SEG_AT = 14 };
 enum { WM_LINE = 16 }; /* words; no operation crosses from one line to the next */
 
 typedef struct WmTape

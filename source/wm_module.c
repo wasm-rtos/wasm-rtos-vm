@@ -1201,7 +1201,7 @@ static int need_of_call(void* context, const WmCalling* call)
 int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, uint32_t* stack_bytes,
                          uint32_t* frames)
 {
-    uint32_t root = WM_NONE, own;
+    uint32_t root = WM_NONE;
     Need n = {.m = m};
     uint32_t* need;
     uint32_t* depth;
@@ -1265,7 +1265,7 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
     }
 
     for (uint32_t f = m->func_imports; f < m->func_count; ++f)
-        need[f] = m->loop->frame(m, WM_ENTRY(m, f), &own);
+        need[f] = m->loop->frame(m, WM_ENTRY(m, f));
 
     n.need = need, n.depth = depth, n.in_table = in_table, n.open = open, n.any_in_table = any_in_table;
     /*

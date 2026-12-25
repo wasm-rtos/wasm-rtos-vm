@@ -286,6 +286,18 @@ typedef uint32_t wm_size;
 /* What every runtime's stack is filled with where nothing was written yet: its peak is the highest byte that is not. */
 #define WM_STACK_FILL 0xA5u
 #define WM_STACK_GROWS (WM_STACK_START != 0u)
+/*
+ * How many calls may be in progress on a runtime at once: the host's, and
+ * those its functions make back into the program, one inside of another. Each
+ * runs the loop once more on C's stack, some 350 bytes on a Cortex-M4; one
+ * too many is an exhausted call stack to the program. At most 255.
+ */
+#ifndef WM_NESTED_CALLS
+#define WM_NESTED_CALLS 255
+#endif
+#if WM_NESTED_CALLS < 1 || WM_NESTED_CALLS > 255
+#error "WM_NESTED_CALLS is 1 to 255"
+#endif
 #if WM_FRAME_SIZE == 0
 #define WM_HAS_MMU 0
 #else

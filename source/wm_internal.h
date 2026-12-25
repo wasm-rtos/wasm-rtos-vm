@@ -561,19 +561,30 @@ int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length
 
 /*
  * One coroutine: frames grow up from v, return addresses down from its end.
- * A return address is a place and the slots between the frames (WM_RETURN). Into another
- * instance there are two: the first leads to its WM_BACK, and after the
- * second comes the caller's instance, in WM_REF_SLOTS words. A call that a
- * host function makes has a fiber above its caller's; the caller's place and
- * instance lie under it, after WM_HOSTED.
  *
- * A loop that needs to know more of the caller than its place has a word
- * beside it, after the return address (WmLoop.beside); where that led into
- * another instance the word has WM_BESIDE_SLOTS set, and after it is how many
- * slots of the caller's frame are in use once the call is back. In a fiber
- * the word with it set is a function that has not begun: its index.
+ * A call takes WM_CALLED words there: a return address, which is a place and
+ * the slots between the frames (WM_RETURN), and a word beside it for a loop
+ * that has to know more of the caller than its place (WmLoop.beside). Into
+ * another instance it takes WM_CROSSED: an address that leads to that one's
+ * WM_BACK, the return address, the caller's instance, the word beside, and
+ * how many slots of the caller's frame are in use once the call is back. A
+ * call that a host function makes has a fiber above its caller's, and under
+ * it WM_FROM_HOST words: the caller's place, with WM_HOSTED, and instance.
+ *
+ * That is so in every loop and with every size of pointer: who needs less
+ * leaves words empty. So calls go as deep in one loop as in another, and on
+ * one chip as on another.
  */
-#define WM_BESIDE_SLOTS 0x80000000u
+enum { WM_CALLED = 2, WM_CROSSED = 6, WM_FROM_HOST = 3 };
+/* The word beside in a fiber whose function has not begun: this and its index. */
+#define WM_TO_BEGIN 0x80000000u
+/*
+ * A frame too is the same in every loop: the parameters, the locals, as many
+ * operands as the function ever has. One of over WM_FRAME_NEAR slots has
+ * WM_NEAR more after its parameters, zeros but while the tape, which names a
+ * slot by a byte, takes what is far by them.
+ */
+enum { WM_FRAME_NEAR = 250, WM_NEAR = 6, WM_FRAME_MOST = 4000 /* 12 bits in a return address */ };
 typedef struct WmFiber
 {
     struct WmInstance* in;
@@ -599,7 +610,6 @@ enum { WM_OTHER = 14, WM_RAN = 15, WM_TRAPS = 16, WM_HOSTED = 0xFFF };
 #define WM_RETURN_POS(word) ((word) >> WM_RETURN_BITS)
 #define WM_RETURN_BASE(word) ((uint16_t)((word) & (((uint32_t)1 << WM_RETURN_BITS) - 1u)))
 #define WM_TRAP_OF(name) (WM_TRAPS + (int)WM_REASON_##name)
-#define WM_CROSSED (2u + WM_REF_SLOTS) /* return words of a call into another instance, or from the host: room above any frame */
 
 /* ---- Instances and runtimes, and running them (wm_instance.c, wm_runtime.c, wm_exec.c) --------------------------- */
 
@@ -774,8 +784,8 @@ typedef struct WmLoop
 #if WM_HAS_SNAPSHOTS
     /* The bytes of RAM a module takes in it. */
     uint32_t (*bytes)(const WmModule* m);
-    /* What snapshots and the stack bound ask. The slots of the frame of the function pos is in, and how many of them, after the parameters, are the loop's own. */
-    uint32_t (*frame)(const WmModule* m, uint32_t pos, uint32_t* own);
+    /* What snapshots and the stack bound ask. The slots of the frame of the function pos is in. */
+    uint32_t (*frame)(const WmModule* m, uint32_t pos);
     /* The calls of the function pos is in, until note says so: what it said, or a failure. */
     int (*calls)(const WmModule* m, uint32_t pos, WmCallNote* note, void* context);
     /* The function references in a frame that stands at offset place of func. */
@@ -929,8 +939,6 @@ struct WmEngine
 {
     /* What modules are loaded for: the loop attached last. */
     const WmLoop* loop;
-    /* A loop attached has a word beside every return address: runtimes have room for it. */
-    uint8_t beside;
     uint8_t load_over; /* the load at hand may write its bytes */
     WmAllocatorState allocator;
     WmPartRegistry parts;

@@ -9,8 +9,8 @@
  *           written and read into a fresh runtime, which goes on
  *
  * WHOLE in the tape, STEPS in place, SLICED in the one or the other as the
- * input says: so the two loops must agree too. Only where they may differ is
- * not compared: a function one has no room for, and how deep calls go.
+ * input says: so the two loops must agree too, also in how deep calls go.
+ * Only a module one of them has no room for is not compared.
  *
  * A difference aborts: one of them is wrong, whichever is right.
  */
@@ -232,8 +232,7 @@ static void differ(int way, const char* what, uint32_t at)
 static int is_limit(int r, uint32_t why)
 {
     return r < 0 && (why == WM_REASON_FRAME_TOO_LARGE || why == WM_REASON_FUNCTION_TOO_LARGE || why == WM_REASON_TOO_MANY_LOCALS ||
-                     why == WM_REASON_PROGRAM_TOO_BIG || why == WM_REASON_OPERAND_TOO_LARGE || why == WM_REASON_OUT_OF_MEMORY ||
-                     why == WM_REASON_CALL_STACK_EXHAUSTED);
+                     why == WM_REASON_PROGRAM_TOO_BIG || why == WM_REASON_OPERAND_TOO_LARGE || why == WM_REASON_OUT_OF_MEMORY);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
@@ -270,6 +269,9 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
                 differ(way, "fuel spent", c);
             if (!x->r && memcmp(x->results, y->results, x->result_slots * sizeof(uint32_t)))
                 differ(way, "results", c);
+            /* Out of all its fuel: the tape stands where it could not pay a segment, in place at the very instruction. */
+            if (x->r == WM_STOP_FUEL)
+                return 0;
         }
         if (a->globals != b->globals)
             differ(way, "exported globals", 0);

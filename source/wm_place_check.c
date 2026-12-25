@@ -34,10 +34,8 @@ static const uint8_t WM_ROM ACCESS_TYPES[WM_OP_I64_STORE32 - WM_OP_I32_LOAD + 1]
 #include "wm_defs.def"
 };
 
-/* The last entry of a list of entries that wait for a block's end, linked through pc; and the most entries and slots a function has. */
+/* The last entry of a list of entries that wait for a block's end, linked through pc; and the most entries a function has. */
 #define NO_ENTRY 0xFFFFu
-/* A return address has 12 bits for the slots between two frames. */
-#define MOST_SLOTS 4000u
 
 typedef struct Block
 {
@@ -80,9 +78,10 @@ typedef struct Check
     WmPlaceCode* made;
     wm_count_t side_room;
     wm_count_t st;
-    /* Checking again: up to here (NULL: all), and whether that was reached; who is told of calls. */
+    /* Checking again: up to here (NULL: all), and whether that was reached; the slots its frame has after the parameters (WM_NEAR), and all under the operands; who is told of calls. */
     const uint8_t* stop;
     uint8_t stopped;
+    uint8_t near;
     uint32_t frame;
     WmCallNote* calls;
     void* context;
@@ -124,7 +123,7 @@ static WM_NOINLINE void push(Check* c, uint8_t type)
     c->slots = (wm_count_t)(c->slots + SLOTS_OF(type));
     if (c->slots > c->max_slots)
         c->max_slots = c->slots;
-    if (c->slots > MOST_SLOTS)
+    if (c->slots > WM_FRAME_MOST)
         FAIL(c, FUNCTION_TOO_LARGE);
 }
 
@@ -774,10 +773,12 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
     {
         uint32_t count = number(c);
         uint8_t t = wm_read_value_type(r);
-        if (count > MOST_SLOTS || (slots = (wm_count_t)(slots + (wm_count_t)count * SLOTS_OF(t))) > MOST_SLOTS)
+        if (count > WM_FRAME_MOST || (slots = (wm_count_t)(slots + (wm_count_t)count * SLOTS_OF(t))) > WM_FRAME_MOST)
             FAIL(c, TOO_MANY_LOCALS);
         total += count;
     }
+    if (type->param_slots > WM_FRAME_NEAR)
+        FAIL(c, FRAME_TOO_LARGE);
     if (r->error)
         return;
     c->local_count = (wm_count_t)total;
@@ -805,7 +806,7 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
                 ((WmModule*)(uintptr_t)c->m)->stack_refs = 1;
         }
     }
-    c->frame = slots;
+    c->frame = slots + c->near;
     c->val_count = c->block_count = c->slots = c->max_slots = c->st = 0;
     if (f)
     {
@@ -813,28 +814,34 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
         f->side = (wm_place_t)c->made->side_count;
         f->param_slots = (uint16_t)type->param_slots;
         f->result_slots = (uint16_t)type->result_slots;
-        f->local_slots = (uint16_t)(slots - type->param_slots);
-        if (ANY_WIDE && wide)
+    }
+    body(c, type);
+    if (f)
+    {
+        const uint8_t near = MAPPED && slots + c->max_slots > WM_FRAME_NEAR ? WM_NEAR : 0;
+        f->end = (wm_place_t)(r->p - c->m->bytes - 1);
+        f->local_slots = (uint16_t)(near + slots - type->param_slots);
+        f->max_stack = (uint16_t)c->max_slots;
+        if (near + slots + c->max_slots > WM_FRAME_MOST)
+            FAIL(c, FUNCTION_TOO_LARGE);
+        if (MAPPED && total && (wide || near))
         {
-            uint32_t at = 0;
-            if (!(f->locals = (uint16_t*)wm_module_malloc(c->m, ((size_t)total + 1u) * sizeof(uint16_t))))
+            uint16_t at = 0;
+            if (!(f->locals = (uint16_t*)wm_module_malloc(c->m, total * sizeof(uint16_t))))
             {
                 FAIL(c, OUT_OF_MEMORY);
                 return;
             }
             WM_ASSERT(c->locals);
-            for (k = 0; k < total; at += SLOTS_OF(c->locals[k++]))
-                f->locals[k] = (uint16_t)at;
-            f->locals[total] = (uint16_t)at;
+            for (k = 0; k < total; ++k)
+            {
+                const uint8_t n = SLOTS_OF(c->locals[k]);
+                if (k == type->param_count)
+                    at = (uint16_t)(at + near);
+                f->locals[k] = (uint16_t)(at << 1 | (n - 1u));
+                at = (uint16_t)(at + n);
+            }
         }
-    }
-    body(c, type);
-    if (f)
-    {
-        f->end = (wm_place_t)(r->p - c->m->bytes - 1);
-        f->max_stack = (uint16_t)c->max_slots;
-        if (slots + c->max_slots > MOST_SLOTS)
-            FAIL(c, FUNCTION_TOO_LARGE);
     }
 }
 
@@ -847,7 +854,8 @@ int wm_place_check(WmModule* m, WmReader* r, const WmDeclared* said)
     c.m = m;
     c.said = said;
     c.made = WM_PLACE_OF(m);
-    if (m->func_count > 0x7FFFu)
+    /* A return address says where in the module's bytes. */
+    if (m->func_count > 0x7FFFu || (!WM_SMALL_PROGRAMS && (size_t)(r->end - m->bytes) > WM_PLACE_MOST))
         return r->error = wm_fail_with_in(engine, WM_REASON_PROGRAM_TOO_BIG);
     if (!(m->entries = (wm_place_t*)wm_module_malloc(m, (count + 1u) * sizeof(wm_place_t))) ||
         !(c.made->funcs = (WmPlaceFunc*)wm_module_calloc(m, count + 1u, sizeof(WmPlaceFunc))))
@@ -881,13 +889,14 @@ int wm_place_check(WmModule* m, WmReader* r, const WmDeclared* said)
 #if WM_HAS_SNAPSHOTS
 int wm_place_stand(const WmModule* m, uint32_t func, uint32_t pc, WmPlaceStand* out, WmRefNote* refs, WmCallNote* calls, void* context)
 {
+    const WmPlaceFunc* fn = &WM_PLACE_OF(m)->funcs[func - m->func_imports];
     WmDeclared said = {NULL, 1, m->data_count};
     WmReader r;
     Check c;
     int result;
     memset(&r, 0, sizeof(r));
     r.p = m->bytes + WM_ENTRY(m, func);
-    r.end = m->bytes + WM_PLACE_OF(m)->funcs[func - m->func_imports].end + 1u;
+    r.end = m->bytes + fn->end + 1u;
 #if WM_STORE_BYTES
     r.engine = m->engine;
 #endif
@@ -896,6 +905,7 @@ int wm_place_stand(const WmModule* m, uint32_t func, uint32_t pc, WmPlaceStand* 
     c.r = &r;
     c.said = &said;
     c.stop = pc == WM_NONE ? NULL : m->bytes + pc;
+    c.near = fn->param_slots + fn->local_slots + fn->max_stack > WM_FRAME_NEAR ? WM_NEAR : 0;
     c.calls = calls;
     c.context = context;
     function(&c, &m->types[m->func_types[func]], NULL);
@@ -912,6 +922,8 @@ int wm_place_stand(const WmModule* m, uint32_t func, uint32_t pc, WmPlaceStand* 
         for (uint32_t i = 0; i < c.local_count + c.val_count; ++i)
         {
             uint8_t t = i < c.local_count ? c.locals[i] : c.vals[i - c.local_count];
+            if (i == m->types[m->func_types[func]].param_count)
+                slot += c.near;
             if (t == WM_FUNCREF)
                 refs(context, slot);
             slot += SLOTS_OF(t);

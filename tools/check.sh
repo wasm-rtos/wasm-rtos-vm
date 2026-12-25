@@ -215,6 +215,21 @@ cc -std=c11 -O1 -g $mode source/*.c test/loop.c test/swap.c -lm -o \$B/swap || e
 \$B/swap >/dev/null && echo "swapping:      ok ($mode)" || { echo "swapping:      FAIL $mode"; fail=1; }
 EOF
 done
+# How deep calls go, the same numbers in every loop, build and size of pointer, and programs as large as a loop takes.
+job <<'EOF'
+for loop in wm_loop_tape wm_loop_place test_mixed; do for mode in "" "-DWM_UNROLL=0 -DWM_STACK_START=0"; do
+    cc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 -DLOOP=$loop $mode source/*.c test/loop.c test/depth.c -lm -o $B/depth || exit 1
+    $B/depth >$B/depth.txt 2>&1 && echo "calls deep:    ok ($loop $mode)" || { echo "calls deep:    FAIL ($loop $mode)"; grep -m3 -E 'FAIL|rror' $B/depth.txt; fail=1; }
+done; done
+if command -v emcc >/dev/null && command -v node >/dev/null; then
+    for loop in wm_loop_tape wm_loop_place; do
+        emcc -std=c11 -O1 -w -DLOOP=$loop -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1mb source/*.c test/loop.c test/depth.c -o $B/depth32.js 2>/dev/null &&
+            node $B/depth32.js >$B/depth.txt 2>&1 && echo "calls deep:    ok ($loop, 32 bits)" || { echo "calls deep:    FAIL ($loop, 32 bits)"; grep -m3 FAIL $B/depth.txt; fail=1; }
+    done
+fi
+cc -std=c11 -O1 -g -fsanitize=address,undefined -DWM_CHECKS=1 source/*.c test/loop.c test/large.c -lm -o $B/large || exit 1
+$B/large >$B/large.txt 2>&1 && echo "large:         ok" || { echo "large:         FAIL"; grep -m3 -E 'FAIL|rror' $B/large.txt; fail=1; }
+EOF
 # Loading and snapshots with the heap refusing every request in turn (test/nomem.c): told as that and as nothing else.
 job <<'EOF'
 for loop in tape place; do for mode in "" "-DWM_STORE_BYTES=1"; do

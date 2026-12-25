@@ -30,9 +30,9 @@ typedef struct WmPlaceFunc
     wm_place_t side;
     uint16_t param_slots;
     uint16_t result_slots;
-    uint16_t local_slots;
+    uint16_t local_slots; /* and WM_NEAR before them, in a frame that has those */
     uint16_t max_stack;
-    /* The slot of each local, then the slots of all; NULL when every local takes one. */
+    /* The slot of each local, times two, and 1 when it takes two; NULL when each takes one and they lie in a row. */
     uint16_t* locals;
 } WmPlaceFunc;
 
@@ -47,6 +47,12 @@ typedef struct WmPlaceCode
 /* A type that takes more than a slot: none in a build without 64-bit types whose references are as wide as a slot. */
 #define ANY_WIDE (WM_TWO_SLOTS || WM_REF_SLOTS > 1u)
 #define SLOTS_OF(TYPE) ((uint8_t)(ANY_WIDE ? wm_type_slots(TYPE) : 1u))
+/*
+ * Whether a local's slot may be another than its number: where a value takes two, and in a large frame, for its near slots. A build of
+ * neither, whose values all take one and which writes no snapshots, leaves those out: only how deep such a function calls itself tells.
+ */
+#define MAPPED (ANY_WIDE || WM_HAS_SNAPSHOTS)
+#define LOCALS_OF(FN) (MAPPED ? (FN)->locals : NULL)
 
 /* Beside a return address, and in a fiber that stopped: the function, and its side table entry at that place. */
 #define WM_BESIDE(func, st) ((uint32_t)(func) << 16 | (st))

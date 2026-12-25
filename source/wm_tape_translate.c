@@ -40,7 +40,7 @@ typedef struct {
     const WmType* type;    /* the function's; its bytes, and its groups of locals */
     const uint8_t *body, *locals;
     U from;                /* where it is on the tape */
-    uint8_t wide, near;    /* a frame of over 250 slots, and which of its near ones is next */
+    uint8_t wide, near;    /* a frame that has near slots (WM_FRAME_NEAR), and which of them is next */
     U now;                 /* the instruction at hand, from the body */
     U looked;              /* the last segment told of */
     U func;                /* its number in the module */
@@ -194,7 +194,7 @@ static void bind(Tr* T, U link, U at)
 }
 /* ---- operands ---- */
 /*
- * A frame of over 250 slots has six near ones after its parameters: a value
+ * A frame of over WM_FRAME_NEAR slots has near ones after its parameters: a value
  * in a far slot comes by one of them, a result for one goes by another. The
  * first operation has the cost of all, so nothing stops between them.
  */
@@ -211,9 +211,16 @@ static Val* push(Tr* T, uint8_t type, uint8_t where, uint32_t v)
     *x = (Val){type, where, (uint16_t)home, v};
     home += width(type);
     if (home > T->max) T->max = home;
-    if (home > 255 && !T->wide) longjmp(T->fail, WIDER); /* slots are named by a byte */
-    if (home > 4000) FAIL(FUNCTION_TOO_LARGE); /* 12 bits in a return address */
+    if (home > WM_FRAME_NEAR && !T->wide) longjmp(T->fail, WIDER); /* slots are named by a byte */
+    if (home > WM_FRAME_MOST) FAIL(FUNCTION_TOO_LARGE);
     return x;
+}
+/* A zero above the top value for the next operation alone: in the room every frame leaves above it (WM_CROSSED), so it is no part of the frame. */
+static void zero_above(Tr* T, uint8_t type)
+{
+    U home = top_slot(T);
+    if ((uint8_t*)(T->s + T->n + 1) > (uint8_t*)T->c) longjmp(T->fail, DEEPER);
+    T->s[T->n++] = (Val){type, AT_CONST, (uint16_t)home, 0};
 }
 enum { POLY = 2 }; /* with dead (no code is made): after a jump, so the stack has any types asked for */
 static Val pop(Tr* T, uint8_t type)
@@ -421,7 +428,7 @@ static void eqz(Tr* T)
             }
         }
     }
-    push(T, I32, AT_CONST, 0);
+    zero_above(T, I32);
     bin(T, K_EQ);
 }
 #if WM_HAS_I64
@@ -457,7 +464,7 @@ static void numeric(Tr* T, uint8_t op)
     else if (op == 0xC0) una(T, K_EXT8);
     else if (op == 0xC1) una(T, K_EXT16);
 #if WM_HAS_I64
-    else if (op == 0x50) { push(T, I64, AT_CONST, 0); bin2(T, K_EQ); }
+    else if (op == 0x50) { zero_above(T, I64); bin2(T, K_EQ); }
     else if (op >= 0x51 && op <= 0x5A) bin2(T, WM_ROM8(cmp + (op - 0x51)));
     else if (op >= 0x79 && op <= 0x7B) una2(T, WM_ROM8(ari + (op - 0x79)));
     else if (op >= 0x7C && op <= 0x8A) bin2(T, WM_ROM8(ari + (op - 0x79)));
@@ -629,7 +636,7 @@ static void body(Tr* T, U f)
     T->type = T->m->types + ftype;
     T->locals = T->r.p;
     params = T->type->param_slots;
-    if (params > 256 - WM_NEAR) FAIL(FRAME_TOO_LARGE);
+    if (params > WM_FRAME_NEAR) FAIL(FRAME_TOO_LARGE);
     T->nparam_slots = params;
     T->nlocal_slots = params + (T->wide ? WM_NEAR : 0);
     { uint32_t all = 0;
@@ -637,10 +644,10 @@ static void body(Tr* T, U f)
           uint32_t c = leb(T); uint8_t t = valtype(T);
           if (t == WM_FUNCREF || t == WM_EXTERNREF) T->m->stack_refs = 1;
           if ((all += c) < c) FAIL(TOO_MANY_LOCALS);
-          T->nlocal_slots += (c > 4000 ? 4000 : c) * width(t);
-          if (T->nlocal_slots > 4000) FAIL(TOO_MANY_LOCALS); /* 12 bits in a return address */
+          T->nlocal_slots += (c > WM_FRAME_MOST ? WM_FRAME_MOST : c) * width(t);
+          if (T->nlocal_slots > WM_FRAME_MOST) FAIL(TOO_MANY_LOCALS);
       } }
-    if (T->nlocal_slots > 250 && !T->wide) longjmp(T->fail, WIDER);
+    if (T->nlocal_slots > WM_FRAME_NEAR && !T->wide) longjmp(T->fail, WIDER);
     T->func = f; T->n = 0; T->depth = 1; T->max = T->nlocal_slots; T->acc = 0; T->last = 0; T->near = 0; T->looked = 0;
     T->c = (Ctl*)(void*)((uint8_t*)T->s + T->room) - 1;
     *T->c = (Ctl){0, 0, 0, (int32_t)ftype, 0, 0};
@@ -857,7 +864,7 @@ static void body(Tr* T, U f)
             NEED(!x.type || x.type == FUNCREF || x.type == EXTERNREF);
             z = push(T, WM_REF_SLOTS == 2 && x.type ? I64 : I32, x.where, x.v); /* the same slots, a number: is it 0 */
 #if WM_TWO_SLOTS
-            if (z->type == I64) { push(T, I64, AT_CONST, 0); bin2(T, K_EQ); break; }
+            if (z->type == I64) { zero_above(T, I64); bin2(T, K_EQ); break; }
 #endif
             (void)z;
             eqz(T);
@@ -917,7 +924,7 @@ static void body(Tr* T, U f)
         }
     }
     CHECK(T->r.p == T->r.end, SECTION_SIZE_MISMATCH);
-    *word(T, enter + 1) = WD(T->max | (T->wide ? WM_WIDE : 0u), T->m->types[ftype].canon + 1);
+    *word(T, enter + 1) = WD(T->max, T->m->types[ftype].canon + 1);
 }
 
 /* ---- a module ---- */
@@ -1038,6 +1045,7 @@ int wm_tape_translate(WmModule* m, WmReader* r, const WmDeclared* said, const Wm
         if (!making->only) m->entries[f] = (wm_place_t)sink->n;
         if ((bad = wm_pack(T->t, T->from, sink)) == 2) FAIL(FUNCTION_TOO_LARGE);
         if (bad) FAIL(OUT_OF_MEMORY);
+        if (sink->n > WM_PLACE_MOST) FAIL(PROGRAM_TOO_BIG); /* a return address says where in all the code */
         if (making->only) break;
         if (wm_sink_put(sink, T->r.p)) FAIL(OUT_OF_MEMORY);
         made->code = sink->to;

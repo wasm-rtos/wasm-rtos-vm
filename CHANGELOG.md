@@ -9,7 +9,9 @@
   `WM_MORE`, `WM_HAS_SNAPSHOTS`, and `wm_answer`: where the results of a host
   function go that stopped the program before it had them, in any loop. The
   stack holds return addresses too: `wm_runtime_new` with `max_frames` 0
-  gives values and calls one room. A module's code is charged to its store.
+  gives values and calls one room, and calls go as deep in every loop and on
+  every chip. A module's code is charged to its store. `WM_NESTED_CALLS`: how
+  often a host's functions may call back in, one inside of another.
 
 - **Paging keeps only what is in RAM; the pager places frames**
   (decision 71): a paged memory's frames in RAM are in a table of their

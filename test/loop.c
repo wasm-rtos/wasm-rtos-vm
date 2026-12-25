@@ -25,7 +25,6 @@ static int mixed_attach(WmEngine* engine, const WmPart* part)
 {
     (void)part;
     engine->loop = &mixed;
-    engine->beside = 1;
     return 0;
 }
 static const WmPartKind mixed_kind = {.name = "both loops", .attach = mixed_attach};

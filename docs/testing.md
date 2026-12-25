@@ -17,7 +17,7 @@ and the wasm-rtos kernel and tests next to this repository (see
 A test gets its loop from `test/loop.c`: the tape, or what `-DLOOP=` names
 (`wm_loop_place`, or `test_mixed`, where modules take the two by turns).
 `tools/loops.sh tape|place|mixed` runs the spec suite and every test in one of
-the three; `test/slices.c` and `test/group.c` move calls between the loops,
+the three; `test/depth.c` has how deep calls go, the same number in all; `test/slices.c` and `test/group.c` move calls between the loops,
 and `fuzz.sh diff` compares them.
 
 ## Spec tests
@@ -76,6 +76,8 @@ for it.
   between two slices; a block grows in place or goes out; the whole pool
   as one block once freed.
 - `test/short.c`: a call short of heap waits (`WM_STOP_MEMORY`) and goes on.
+- `test/large.c`: a program just under 1 MB of code runs, one past it is
+  refused, in both loops.
 - `test/nomem.c`: the heap refuses the first request, then the second, and so
   on, while every module of the tests is loaded, and while a stopped call is
   written down and read into the other loop: the answer is always

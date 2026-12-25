@@ -242,11 +242,11 @@ enter: ENTER_SEG(); NEXT(0);
         x = f->in->module->entries[rd16(ip + 2)];
         ip += 4;
     call:
-        f->v[--f->rp] = WM_RETURN(AT(ip), y);
+        f->v[f->rp = (uint16_t)(f->rp - WM_CALLED)] = WM_RETURN(AT(ip), y);
         fp += y;
         ip = f->code + x;
         NEXT(0);
-    OP(OP_ENTER_FAR): x = rd16(ip + 2); y = rd16(ip + 4) & ~(uint32_t)WM_WIDE; n = 6; goto entered;
+    OP(OP_ENTER_FAR): x = rd16(ip + 2); y = rd16(ip + 4); n = 6; goto entered;
     OP(OP_ENTER): x = B; y = C; n = 4;
     entered: {
         uint32_t* z = fp + A;
@@ -261,7 +261,8 @@ enter: ENTER_SEG(); NEXT(0);
         uint32_t *s = fp + y, *d = fp;
         for (x = A; x; --x) *d++ = *s++;
         if (f->rp == f->cap) { f->pos = AT(ip); r = WM_RAN; goto stop; }
-        x = f->v[f->rp++];
+        x = f->v[f->rp];
+        f->rp = (uint16_t)(f->rp + WM_CALLED);
         fp -= WM_RETURN_BASE(x);
         ip = f->code + WM_RETURN_POS(x);
         goto enter;
@@ -438,12 +439,7 @@ static uint32_t bytes(const WmModule* m)
     return (made->code_over ? 0 : made->code_size) + made->places_size;
 }
 
-static uint32_t frame(const WmModule* m, uint32_t pos, uint32_t* own)
-{
-    uint32_t entry = wm_entry_at(m, pos);
-    *own = wm_frame_wide(m, entry) ? WM_NEAR : 0;
-    return wm_frame_slots(m, entry);
-}
+static uint32_t frame(const WmModule* m, uint32_t pos) { return wm_frame_slots(m, wm_entry_at(m, pos)); }
 
 static int calls(const WmModule* m, uint32_t pos, WmCallNote* note, void* context)
 {
