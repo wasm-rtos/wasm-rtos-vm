@@ -4906,8 +4906,9 @@ fail).
 
 ## 72. One loop: a tape of segments
 
-**Built, not merged** · 2026-12-24. Replaces the two loops (2, 3, 14, 15,
-16, 28 and what of 8 and 13 is about them). How it works:
+**Built**; since decision 73 the tape is one of two loops · 2026-12-24.
+Replaces the two loops (2, 3, 14, 15, 16, 28 and what of 8 and 13 is about
+them). How it works:
 [internals.md](internals.md#the-tape); the way there:
 [experiments.md](experiments.md#a-tape-of-segments).
 
@@ -4990,7 +4991,36 @@ memory, 64-bit numbers and floats, host functions, snapshots.
 
 **Why.** Neither loop alone is right everywhere: the tape's translator does
 not fit an Uno, and in place a program runs four to five times slower. Two
-engines side by side meant every change twice.
+engines side by side meant every change twice. The whole way here:
+[two-loops.md](two-loops.md); what was tried and lost, with its numbers:
+[experiments.md](experiments.md#from-one-tape-to-two-loops).
+
+**Against the two loops before**, the register loop with its cache and the one
+in place. Better:
+
+- **Stops.** Stopped after every 37 instructions, CoreMark took 15.5 times as
+  long as in one go; on the tape twice (a Black Pill, decision 72's tape).
+  Nothing is translated while a program runs, where a slice of 1,000
+  instructions could take 21.5 ms. A stop can be asked for from an interrupt.
+- **Speed.** CoreMark under the kernel: 14.57 to 19.44 on an ESP32, 11.00 to
+  12.00 on a Black Pill.
+- **RAM.** CoreMark took 22.8 KB besides its memory, 11.5 on the tape.
+- **One loop in a firmware.** The register loop needed the one in place beside
+  it: the Black Pill's checks were 214 KB and are 203 with the tape.
+
+Worse:
+
+- **A tape is in RAM** as long as its module is loaded; images of code in flash
+  are gone. From flash without RAM a program runs in place, 3.5 to 4 times
+  slower on those boards.
+- **A module is translated whole** as it loads. A large one of which little
+  runs can take more RAM than when only that was decoded.
+- **Limits** are narrower (below), snapshots of before are refused, and an
+  AVR's full set is 5.8% larger.
+
+The same: snapshots that go from loop to loop and from chip to chip, calls as
+deep in both loops, and the speed in place (3% more over nine programs than
+the engine before built without its register loop, two of them 9% less).
 
 **A place** in a snapshot is an offset in a function's bytes, the instruction
 it goes on with. The tape can stand only where a segment begins; a function
@@ -5016,9 +5046,10 @@ another value's slot. Now the runtime keeps the slot, and a snapshot carries
 it. Found by the kernel's test of a whole system going from loop to loop;
 `test/slices.c` moves a program that waits so, above such a frame and in it.
 
-**The same depth.** Calls went deeper on the tape than in place, 575 against
-383 of a small function in 4 KB: a program could work on one board and exhaust
-its stack on the next. Now every loop lays the stack out alike. A frame is the
+**The same depth.** In the loops before calls went equally deep. In these, as
+first built, they did not, 575 on the tape against 383 in place of a small
+function in 4 KB: a program could work on one board and exhaust its stack on
+the next. Now every loop lays the stack out alike. A frame is the
 parameters, the locals and the most operands the function has, and in a frame
 of over 250 slots six more, which the tape needs; a call takes two words, one
 into another instance seven, on every chip, whatever its loop has to say there.
