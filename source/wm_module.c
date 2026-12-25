@@ -874,7 +874,7 @@ static int load_module(WmModule** out, WmEngine* engine, WmStore* store, const u
     l.m->loop = engine->loop;
     l.m->code_gone = engine->load_over;
     l.m->size = size;
-    if (l.m->code_gone)
+    if (WM_HAS_SNAPSHOTS && l.m->code_gone)
         l.m->hash = wm_module_hash(l.m);
     l.m->start = WM_NONE;
     result = load(&l);
@@ -983,7 +983,12 @@ static void free_module(WmModule* m)
 
 uint32_t wm_module_code_bytes(const WmModule* m)
 {
+#if WM_HAS_SNAPSHOTS
     return m && m->made ? m->loop->bytes(m) : 0;
+#else
+    (void)m;
+    return 0;
+#endif
 }
 
 /* What an import or export of this kind and index is (decision 23). */
@@ -1172,6 +1177,7 @@ const char* wm_func_name(const WmModule* m, uint32_t index, uint32_t* length)
     return NULL;
 }
 
+#if WM_HAS_SNAPSHOTS
 /* wm_module_stack_need at work: for every function what it needs and how deep it calls, as far as is known. */
 typedef struct Need
 {
@@ -1316,6 +1322,13 @@ int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, u
     wm_free(need);
     return result;
 }
+#else
+int wm_module_stack_need(const WmModule* m, const char* name, uint32_t length, uint32_t* stack_bytes, uint32_t* frames)
+{
+    (void)name, (void)length, (void)stack_bytes, (void)frames;
+    return WM_FAIL_IN(wm_engine_of_module(m), NO_SNAPSHOTS);
+}
+#endif
 
 /*
  * R at FUNC's body, its size first: in the module's own bytes; where the code lies over them, read from its source to READ, which the

@@ -7,6 +7,11 @@
 #include "wm_place.h"
 
 #define UNKNOWN 0x00
+/*
+ * Where the program is trusted and every value takes one slot, types say nothing: only how high the stack is counts. Then no types are
+ * kept, every type popped is UNKNOWN, and val_count and height stay unused.
+ */
+#define TYPES (WM_HAS_VALIDATION || ANY_WIDE)
 
 /* An invalid program: refused with validation, trusted without it. */
 #if WM_HAS_VALIDATION
@@ -52,21 +57,29 @@ typedef struct Block
     uint8_t dead;
 } Block;
 
+/* Whether what is found is kept: else a function is only looked at again (wm_place_stand). */
+#if WM_HAS_SNAPSHOTS
+#define KEPT(c) ((c)->made != NULL)
+#else
+#define KEPT(c) 1
+#endif
+
 typedef struct Check
 {
     const WmModule* m;
     WmReader* r;
     const WmDeclared* said;
-    /* Types of the operands and of the locals; blocks. */
+    /* Types of the operands and of the locals; blocks, the innermost at top. */
     uint8_t* vals;
     Block* blocks;
+    Block* top;
     uint8_t* locals;
-    uint32_t val_count, val_room, block_count, block_room, local_count;
-    uint32_t slots, max_slots;
+    wm_count_t val_count, val_room, block_count, block_room, local_count;
+    wm_count_t slots, max_slots;
     /* The side table and this function's first entry; NULL: checked again, nothing is kept. st: its entries so far. */
     WmPlaceCode* made;
-    uint32_t side_room;
-    uint32_t st;
+    wm_count_t side_room;
+    wm_count_t st;
     /* Checking again: up to here (NULL: all), and whether that was reached; who is told of calls. */
     const uint8_t* stop;
     uint8_t stopped;
@@ -76,17 +89,17 @@ typedef struct Check
     int said_so;
 } Check;
 
-static void refuse(Check* c, uint32_t reason) { wm_read_fail(c->r, reason); }
+static WM_NOINLINE void refuse(Check* c, uint8_t reason) { wm_read_fail(c->r, reason); }
 static WmEngine* engine_of(const Check* c) { return wm_engine_of_module(c->m); }
 static uint32_t number(Check* c) { return wm_read_leb(c->r, 32u, 0); }
-static int is_ref(uint8_t t) { return t == WM_FUNCREF || t == WM_EXTERNREF; }
+static int is_ref(uint8_t t) { return WM_HAS_REF_TYPES && (t == WM_FUNCREF || t == WM_EXTERNREF); }
 
 /* Twice the room when count has reached it. */
-static int grown(Check* c, void* array, uint32_t count, uint32_t* room, uint32_t first, size_t size)
+static WM_NOINLINE int grown(Check* c, void* array, wm_count_t count, wm_count_t* room, uint8_t first, uint8_t size)
 {
     void** at = (void**)array;
     void* more;
-    uint32_t want = *room ? *room * 2u : first;
+    wm_count_t want = *room ? (wm_count_t)(*room * 2u) : first;
     if (count < *room)
         return 1;
     if (!(more = wm_engine_realloc(engine_of(c), *at, (size_t)want * size)))
@@ -99,36 +112,40 @@ static int grown(Check* c, void* array, uint32_t count, uint32_t* room, uint32_t
     return 1;
 }
 
-static void push(Check* c, uint8_t type)
+static WM_NOINLINE void push(Check* c, uint8_t type)
 {
-    if (c->r->error || !grown(c, &c->vals, c->val_count, &c->val_room, 8u, 1))
-        return;
-    if (is_ref(type) && c->made)
+    if (is_ref(type) && KEPT(c))
         ((WmModule*)(uintptr_t)c->m)->stack_refs = 1;
-    c->vals[c->val_count++] = type;
-    c->slots += wm_type_slots(type);
+    if (TYPES)
+    {
+        if (c->r->error || !grown(c, &c->vals, c->val_count, &c->val_room, 8u, 1))
+            return;
+        c->vals[c->val_count++] = type;
+    }
+    c->slots = (wm_count_t)(c->slots + SLOTS_OF(type));
     if (c->slots > c->max_slots)
         c->max_slots = c->slots;
     if (c->slots > MOST_SLOTS)
         FAIL(c, FUNCTION_TOO_LARGE);
 }
 
-static uint8_t pop(Check* c)
+static WM_NOINLINE uint8_t pop(Check* c)
 {
-    const Block* b = &c->blocks[c->block_count - 1u];
-    uint8_t type;
-    if (c->val_count == b->height)
+    const Block* b = c->top;
+    uint8_t type = UNKNOWN;
+    if (TYPES ? c->val_count == b->height : c->slots == b->slots)
     {
         if (!b->dead)
             REJECT(c, TYPE_MISMATCH);
         return UNKNOWN;
     }
-    type = c->vals[--c->val_count];
-    c->slots -= wm_type_slots(type);
+    if (TYPES)
+        type = c->vals[--c->val_count];
+    c->slots = (wm_count_t)(c->slots - SLOTS_OF(type));
     return type;
 }
 
-static uint8_t pop_as(Check* c, uint8_t expected)
+static WM_NOINLINE uint8_t pop_as(Check* c, uint8_t expected)
 {
     uint8_t type = pop(c);
     if (type != expected && type != UNKNOWN && expected != UNKNOWN)
@@ -148,9 +165,9 @@ static void push_all(Check* c, const uint8_t* types, uint32_t count)
         push(c, WM_RD8(types + i));
 }
 
-static void die(Check* c)
+static WM_NOINLINE void die(Check* c)
 {
-    Block* b = &c->blocks[c->block_count - 1u];
+    Block* b = c->top;
     c->val_count = b->height;
     c->slots = b->slots;
     b->dead = 1;
@@ -163,7 +180,7 @@ static Block* open_block(Check* c, uint8_t kind, const Block* type)
     pop_all(c, type->params, type->param_count);
     if (c->r->error || !grown(c, &c->blocks, c->block_count, &c->block_room, 4u, sizeof(Block)))
         return NULL;
-    b = &c->blocks[c->block_count++];
+    c->top = b = &c->blocks[c->block_count++];
     *b = *type;
     b->kind = kind;
     b->dead = 0;
@@ -174,17 +191,17 @@ static Block* open_block(Check* c, uint8_t kind, const Block* type)
     return b;
 }
 
-static WmSide* entry(Check* c, uint32_t st) { return &c->made->side[c->made->side_count - c->st + st]; }
+static WM_NOINLINE WmSide* entry(Check* c, wm_count_t st) { return &c->made->side[c->made->side_count - c->st + st]; }
 
 /* One more entry of the side table: its number in the function, or NO_ENTRY with the error set. */
-static uint16_t new_entry(Check* c, uint32_t keep)
+static WM_NOINLINE uint16_t new_entry(Check* c, wm_count_t keep)
 {
     WmSide* e;
     if (c->st >= NO_ENTRY - 1u)
         FAIL(c, FUNCTION_TOO_LARGE);
     if (c->r->error)
         return NO_ENTRY;
-    if (c->made)
+    if (KEPT(c))
     {
         if (!grown(c, &c->made->side, c->made->side_count, &c->side_room, 16u, sizeof(WmSide)))
             return NO_ENTRY;
@@ -195,10 +212,14 @@ static uint16_t new_entry(Check* c, uint32_t keep)
     return (uint16_t)c->st++;
 }
 
-static void lead(Check* c, uint32_t st, uint32_t pc, uint32_t to)
+static WM_NOINLINE void lead(Check* c, wm_count_t st, uint32_t pc, wm_count_t to)
 {
-    if (c->made)
-        entry(c, st)->pc = (wm_place_t)pc, entry(c, st)->st = (uint16_t)to;
+    if (KEPT(c))
+    {
+        WmSide* e = entry(c, st);
+        e->pc = (wm_place_t)pc;
+        e->st = (uint16_t)to;
+    }
 }
 
 static const uint8_t* label_types(const Block* b, uint32_t* count)
@@ -210,28 +231,32 @@ static const uint8_t* label_types(const Block* b, uint32_t* count)
 static Block* label(Check* c, uint32_t depth)
 {
     if (depth < c->block_count)
-        return &c->blocks[c->block_count - 1u - depth];
+        return c->top - depth;
     FAIL(c, UNKNOWN_LABEL);
     return NULL;
 }
 
 /* A branch to b, with so many slots in use as it is taken. */
-static void branch(Check* c, Block* b, uint32_t slots_now)
+static void branch(Check* c, Block* b, wm_count_t slots_now)
 {
-    uint32_t count, keep = 0;
+    WmSide* e;
+    uint32_t count;
+    wm_count_t keep = 0;
     const uint8_t* types = label_types(b, &count);
     uint16_t st;
     for (uint32_t i = 0; i < count; ++i)
-        keep += wm_type_slots(WM_RD8(types + i));
+        keep = (wm_count_t)(keep + SLOTS_OF(WM_RD8(types + i)));
     st = new_entry(c, keep);
-    if (st == NO_ENTRY || !c->made)
+    if (st == NO_ENTRY || !KEPT(c))
         return;
-    entry(c, st)->drop = (uint16_t)(slots_now >= keep + b->slots ? slots_now - keep - b->slots : 0);
-    if (b->kind == WM_OP_LOOP)
-        lead(c, st, b->loop_pc, b->loop_st);
-    else
+    e = entry(c, st);
+    keep = (wm_count_t)(keep + b->slots);
+    e->drop = (uint16_t)(slots_now >= keep ? slots_now - keep : 0);
+    e->pc = b->loop_pc;
+    e->st = b->loop_st;
+    if (b->kind != WM_OP_LOOP)
     {
-        entry(c, st)->pc = b->pending;
+        e->pc = b->pending;
         b->pending = st;
     }
 }
@@ -283,7 +308,7 @@ static void read_zero(Check* c)
 /* A numeric instruction by its wm_numeric byte: its operands popped, its result pushed. */
 static void numeric(Check* c, uint8_t d)
 {
-    uint8_t operand = WM_ROM8(VALUE_TYPES + (d & 3u));
+    uint8_t operand = TYPES ? WM_ROM8(VALUE_TYPES + (d & 3u)) : UNKNOWN;
     if ((!WM_HAS_FLOAT && (d & 2u || d >> 4 & 1u)) || (!WM_HAS_I64 && ((d & 3u) == WM_NUM_I64 || (d >> 3 & 3u) == WM_NUM_I64)))
     {
         refuse(c, !WM_HAS_FLOAT && (d & 2u || d >> 4 & 1u) ? WM_REASON_NO_FLOAT : WM_REASON_NO_I64);
@@ -291,6 +316,8 @@ static void numeric(Check* c, uint8_t d)
     }
     if (d & WM_NUM_BINARY)
         pop_as(c, operand);
+    if (!TYPES)
+        return; /* one goes, one comes */
     pop_as(c, operand);
     push(c, WM_ROM8(VALUE_TYPES + (d >> 3 & 3u)));
 }
@@ -419,7 +446,7 @@ static void branches(Check* c)
         if (WM_HAS_VALIDATION)
         {
             /* Checked against the stack, which stays as it was: what lies above a block's floor, any type below it where no code comes. */
-            const Block* b = &c->blocks[c->block_count - 1u];
+            const Block* b = c->top;
             if (arity != WM_NONE && n != arity)
                 REJECT(c, TYPE_MISMATCH);
             arity = n;
@@ -465,7 +492,7 @@ static void call(Check* c, uint8_t op)
     if (c->r->error)
         return;
     callee = &m->types[told.type];
-    if (c->calls)
+    if (!KEPT(c) && c->calls)
     {
         told.after = (uint32_t)(c->r->p - m->bytes);
         told.base = c->frame + c->slots - callee->param_slots;
@@ -498,7 +525,7 @@ static void variable(Check* c, uint8_t op)
         return;
     }
     else
-        type = c->locals[index];
+        type = TYPES ? c->locals[index] : UNKNOWN;
     if (op != WM_OP_LOCAL_GET && op != WM_OP_GLOBAL_GET)
         pop_as(c, type);
     if (op != WM_OP_LOCAL_SET && op != WM_OP_GLOBAL_SET)
@@ -508,7 +535,7 @@ static void variable(Check* c, uint8_t op)
 /* A block's end: what waited for it leads here. */
 static void close_block(Check* c, const uint8_t* at)
 {
-    Block b = c->blocks[c->block_count - 1u];
+    Block b = *c->top;
     uint32_t here = (uint32_t)(at - c->m->bytes);
     if (b.kind == WM_OP_IF && !wm_types_equal(b.params, b.param_count, b.results, b.result_count))
         REJECT(c, TYPE_MISMATCH);
@@ -517,12 +544,13 @@ static void close_block(Check* c, const uint8_t* at)
         REJECT(c, TYPE_MISMATCH);
     if (b.if_entry != NO_ENTRY)
         lead(c, b.if_entry, here, c->st);
-    while (c->made && b.pending != NO_ENTRY)
+    while (KEPT(c) && b.pending != NO_ENTRY)
     {
         uint16_t next = (uint16_t)entry(c, b.pending)->pc;
         lead(c, b.pending, here, c->st);
         b.pending = next;
     }
+    --c->top;
     if (--c->block_count)
         push_all(c, b.results, b.result_count);
 }
@@ -532,13 +560,13 @@ static void body(Check* c, const WmType* type)
     WmReader* r = c->r;
     Block whole = {.results = type->results, .result_count = type->result_count};
     (void)open_block(c, WM_OP_END, &whole);
-    while (c->block_count && !r->error && !c->said_so)
+    while (c->block_count && !r->error && (KEPT(c) || !c->said_so))
     {
         const uint8_t* at = r->p;
-        Block* b = &c->blocks[c->block_count - 1u];
+        Block* b = c->top;
         Block inner;
         uint8_t op, t;
-        if (c->stop && at >= c->stop)
+        if (!KEPT(c) && c->stop && at >= c->stop)
         {
             /* A branch lands on its block's end, reached or not by the code before it: there the stack is the block's and its results. */
             c->stopped = at == c->stop && (!b->dead || WM_RD8(at) == WM_OP_END);
@@ -645,7 +673,7 @@ static void body(Check* c, const WmType* type)
                 break;
             case WM_OP_CALL:
             case WM_OP_CALL_INDIRECT: call(c, op); break;
-            case WM_OP_DROP: (void)new_entry(c, wm_type_slots(pop(c))); break;
+            case WM_OP_DROP: (void)new_entry(c, SLOTS_OF(pop(c))); break;
             case WM_OP_SELECT:
                 pop_as(c, WM_I32);
                 t = pop(c);
@@ -655,7 +683,7 @@ static void body(Check* c, const WmType* type)
                         REJECT(c, TYPE_MISMATCH);
                     t = t == UNKNOWN ? u : t;
                 }
-                (void)new_entry(c, wm_type_slots(t));
+                (void)new_entry(c, SLOTS_OF(t));
                 push(c, t);
                 break;
             case WM_OP_SELECT_T:
@@ -719,7 +747,7 @@ static void body(Check* c, const WmType* type)
             case WM_OP_REF_FUNC:
             {
                 uint32_t f = read_func(c);
-                if (c->made && !c->r->error && !(c->said->bits && c->said->bits[f / 8u] & 1u << f % 8u))
+                if (KEPT(c) && !c->r->error && !(c->said->bits && c->said->bits[f / 8u] & 1u << f % 8u))
                     REJECT(c, UNDECLARED_FUNCTION_REFERENCE);
                 push(c, WM_FUNCREF);
                 break;
@@ -728,7 +756,7 @@ static void body(Check* c, const WmType* type)
             default: FAIL(c, ILLEGAL_OPCODE);
         }
     }
-    if (!c->said_so && r->p != r->end)
+    if ((KEPT(c) || !c->said_so) && r->p != r->end)
         REJECT(c, SECTION_SIZE_MISMATCH);
 }
 
@@ -737,7 +765,8 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
 {
     WmReader* r = c->r;
     WmReader scan;
-    uint32_t groups = number(c), total = type->param_count, slots = type->param_slots, k = 0;
+    uint32_t groups = number(c), total = type->param_count, k = 0;
+    wm_count_t slots = type->param_slots;
     uint8_t wide = 0;
     /* The locals are counted first, then their types are put down. */
     scan = *r;
@@ -745,12 +774,14 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
     {
         uint32_t count = number(c);
         uint8_t t = wm_read_value_type(r);
-        if (count > MOST_SLOTS || (slots += count * wm_type_slots(t)) > MOST_SLOTS)
+        if (count > MOST_SLOTS || (slots = (wm_count_t)(slots + (wm_count_t)count * SLOTS_OF(t))) > MOST_SLOTS)
             FAIL(c, TOO_MANY_LOCALS);
         total += count;
     }
     if (r->error)
         return;
+    c->local_count = (wm_count_t)total;
+    if (TYPES)
     {
         uint8_t* locals = (uint8_t*)wm_engine_realloc(engine_of(c), c->locals, total + 1u);
         if (!locals)
@@ -759,21 +790,20 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
             return;
         }
         c->locals = locals;
-    }
-    c->local_count = total;
-    for (; k < type->param_count; ++k)
-        c->locals[k] = WM_RD8(type->params + k);
-    for (uint32_t g = 0; g < groups; ++g)
-    {
-        uint32_t count = wm_read_leb(&scan, 32u, 0);
-        memset(c->locals + k, wm_read_u8(&scan), count);
-        k += count;
-    }
-    for (k = 0; k < total; ++k)
-    {
-        wide |= wm_type_slots(c->locals[k]) != 1u;
-        if (is_ref(c->locals[k]) && c->made)
-            ((WmModule*)(uintptr_t)c->m)->stack_refs = 1;
+        for (; k < type->param_count; ++k)
+            locals[k] = WM_RD8(type->params + k);
+        for (uint32_t g = 0; g < groups; ++g)
+        {
+            uint32_t count = wm_read_leb(&scan, 32u, 0);
+            memset(locals + k, wm_read_u8(&scan), count);
+            k += count;
+        }
+        for (k = 0; k < total; ++k)
+        {
+            wide |= SLOTS_OF(locals[k]) != 1u;
+            if (is_ref(locals[k]) && KEPT(c))
+                ((WmModule*)(uintptr_t)c->m)->stack_refs = 1;
+        }
     }
     c->frame = slots;
     c->val_count = c->block_count = c->slots = c->max_slots = c->st = 0;
@@ -784,7 +814,7 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
         f->param_slots = (uint16_t)type->param_slots;
         f->result_slots = (uint16_t)type->result_slots;
         f->local_slots = (uint16_t)(slots - type->param_slots);
-        if (wide)
+        if (ANY_WIDE && wide)
         {
             uint32_t at = 0;
             if (!(f->locals = (uint16_t*)wm_engine_malloc(engine_of(c), ((size_t)total + 1u) * sizeof(uint16_t))))
@@ -792,7 +822,7 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
                 FAIL(c, OUT_OF_MEMORY);
                 return;
             }
-            for (k = 0; k < total; at += wm_type_slots(c->locals[k++]))
+            for (k = 0; k < total; at += SLOTS_OF(c->locals[k++]))
                 f->locals[k] = (uint16_t)at;
             f->locals[total] = (uint16_t)at;
         }
@@ -810,18 +840,18 @@ static void function(Check* c, const WmType* type, WmPlaceFunc* f)
 int wm_place_check(WmModule* m, WmReader* r, const WmDeclared* said)
 {
     WmEngine* engine = wm_engine_of_module(m);
-    uint32_t count = m->func_count - m->func_imports;
+    uint16_t count = (uint16_t)(m->func_count - m->func_imports);
     Check c;
     memset(&c, 0, sizeof(c));
     c.m = m;
     c.said = said;
     c.made = WM_PLACE_OF(m);
-    if (count > 0x7FFFu)
+    if (m->func_count > 0x7FFFu)
         return r->error = wm_fail_with_in(engine, WM_REASON_PROGRAM_TOO_BIG);
-    if (count && (!(m->entries = (uint32_t*)wm_engine_malloc(engine, count * sizeof(uint32_t))) ||
-                  !(c.made->funcs = (WmPlaceFunc*)wm_engine_calloc(engine, count, sizeof(WmPlaceFunc)))))
+    if (!(m->entries = (wm_place_t*)wm_engine_malloc(engine, (count + 1u) * sizeof(wm_place_t))) ||
+        !(c.made->funcs = (WmPlaceFunc*)wm_engine_calloc(engine, count + 1u, sizeof(WmPlaceFunc))))
         return r->error = E_MEMORY_IN(engine);
-    for (uint32_t i = 0; i < count && !r->error; ++i)
+    for (uint16_t i = 0; i < count && !r->error; ++i)
     {
         uint32_t size = wm_read_leb(r, 32u, 0);
         WmReader one = *r;
@@ -830,7 +860,7 @@ int wm_place_check(WmModule* m, WmReader* r, const WmDeclared* said)
         if (r->error)
             break;
         one.end = r->p + size;
-        m->entries[i] = (uint32_t)(r->p - m->bytes);
+        m->entries[i] = (wm_place_t)(r->p - m->bytes);
         c.r = &one;
         function(&c, &m->types[m->func_types[m->func_imports + i]], &c.made->funcs[i]);
         r->p += size;
@@ -847,6 +877,7 @@ int wm_place_check(WmModule* m, WmReader* r, const WmDeclared* said)
     return r->error;
 }
 
+#if WM_HAS_SNAPSHOTS
 int wm_place_stand(const WmModule* m, uint32_t func, uint32_t pc, WmPlaceStand* out, WmRefNote* refs, WmCallNote* calls, void* context)
 {
     WmDeclared said = {NULL, 1, m->data_count};
@@ -881,7 +912,7 @@ int wm_place_stand(const WmModule* m, uint32_t func, uint32_t pc, WmPlaceStand* 
             uint8_t t = i < c.local_count ? c.locals[i] : c.vals[i - c.local_count];
             if (t == WM_FUNCREF)
                 refs(context, slot);
-            slot += wm_type_slots(t);
+            slot += SLOTS_OF(t);
         }
     }
     wm_free(c.vals);
@@ -889,3 +920,4 @@ int wm_place_stand(const WmModule* m, uint32_t func, uint32_t pc, WmPlaceStand* 
     wm_free(c.locals);
     return result;
 }
+#endif

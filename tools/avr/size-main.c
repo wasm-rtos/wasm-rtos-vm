@@ -1,4 +1,4 @@
-#include "wm.h"
+#include "../../source/wm_internal.h"
 
 /* The store this program's objects are made in (decision 25): one for the whole run. */
 static WmStore* test_store(void)
@@ -15,7 +15,9 @@ static int resolve(void* c, const char* mo, uint32_t ml, const char* n, uint32_t
 int main(void){
   static const uint8_t i32[]={WM_I32};
   WmModule* m; WmInstance* in; WmExtern e;
-  WmRuntime* rt = wm_runtime_new(test_store(), 256, 16);
+  WmRuntime* rt;
+  (void)wm_loop_place->attach(&wm_engine, &wm_loop_place); /* alone, without the list of parts */
+  rt = wm_runtime_new(test_store(), 256, 16);
   g_led = wm_host_function_new(i32,1,0,0,led,0);
   if (wm_module_load(&m, NULL, prog, sizeof prog)) return 1;
   if (wm_instance_new(&in, test_store(), m, rt, resolve, 0)) return 2;

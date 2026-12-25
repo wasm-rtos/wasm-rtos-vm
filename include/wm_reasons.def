@@ -133,3 +133,4 @@ WM_REASON(OBJECT_NO_REALLOC, EUNLINKABLE, "unlinkable: a .wasm object's methods 
 WM_REASON(OBJECT_AREA, ENOMEM, "out of memory: a .wasm object's cabi_realloc gave no room for a call's buffers")
 WM_REASON(SNAPSHOT_NEEDS_SOURCE, EUNSUPPORTED, "unsupported: this snapshot needs the module's own bytes, which its code lies over: give it a source (wm_module_set_source)")
 WM_REASON(NO_LOOP, EUNSUPPORTED, "unsupported: no loop is attached to run modules (wm_loop_tape, wm_loop_place)")
+WM_REASON(NO_SNAPSHOTS, EUNSUPPORTED, "unsupported: this build has no snapshots and no stack bound (WM_HAS_SNAPSHOTS 0)")

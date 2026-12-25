@@ -168,6 +168,14 @@ typedef uint32_t wm_size;
 #else
 #define WM_ALWAYS_INLINE inline
 #endif
+/*
+ * Snapshots (wm_snapshot_write and its kin) and the bound on a program's stack (wm_module_stack_need): the loops carry what these ask
+ * them, linked with a loop even where a host calls neither. 0 leaves it out, and the calls answer WM_REASON_NO_SNAPSHOTS.
+ */
+#ifndef WM_HAS_SNAPSHOTS
+#define WM_HAS_SNAPSHOTS 1
+#endif
+
 /* ---- Speed against size, and the attributes the code is built with ----------------------------------------------- */
 
 /*
@@ -277,6 +285,7 @@ typedef uint32_t wm_size;
 #endif
 /* What every runtime's stack is filled with where nothing was written yet: its peak is the highest byte that is not. */
 #define WM_STACK_FILL 0xA5u
+#define WM_STACK_GROWS (WM_STACK_START != 0u)
 #if WM_FRAME_SIZE == 0
 #define WM_HAS_MMU 0
 #else

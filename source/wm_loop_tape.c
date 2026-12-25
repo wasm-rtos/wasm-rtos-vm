@@ -128,7 +128,7 @@ WM_HOT static int run(WmFiber* f)
 #endif
 again: /* what the loop holds, of the fiber and the instance it is in */
     if (f->in->module->loop != &tape)
-        return f->status = WM_OTHER;
+        return WM_OTHER;
     f->code = WM_TAPE_OF(f->in->module)->code;
     WM_MEMORY_CHANGES(f->in->memory);
     fp = f->v + f->fp;
@@ -242,7 +242,7 @@ enter: ENTER_SEG(); NEXT(0);
         x = f->in->module->entries[rd16(ip + 2)];
         ip += 4;
     call:
-        f->v[--f->rp] = (uint32_t)AT(ip) << 12 | y;
+        f->v[--f->rp] = WM_RETURN(AT(ip), y);
         fp += y;
         ip = f->code + x;
         NEXT(0);
@@ -262,8 +262,8 @@ enter: ENTER_SEG(); NEXT(0);
         for (x = A; x; --x) *d++ = *s++;
         if (f->rp == f->cap) { f->pos = AT(ip); r = WM_RAN; goto stop; }
         x = f->v[f->rp++];
-        fp -= x & 4095;
-        ip = f->code + (x >> 12);
+        fp -= WM_RETURN_BASE(x);
+        ip = f->code + WM_RETURN_POS(x);
         goto enter;
     }
     OP(OP_BACK): /* to the caller, in another instance */
@@ -407,7 +407,7 @@ wait:
 trap: f->pos = AT(ip);
 stop:
     SAVE();
-    return f->status = r;
+    return r;
 }
 
 /* ---- The loop as the rest of the engine knows it ---- */
@@ -431,6 +431,7 @@ static void release(WmModule* m)
     wm_free(made->again);
 }
 
+#if WM_HAS_SNAPSHOTS
 static uint32_t bytes(const WmModule* m)
 {
     const WmTapeCode* made = WM_TAPE_OF(m);
@@ -510,8 +511,9 @@ static int find(WmModule* m, uint32_t func, uint32_t place, int inner, WmStand* 
         out->pos = wm_seg_of(m, func, place);
     return out->pos || result ? result : WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
 }
+#endif
 
-static const WmLoop tape = {prepare, release, bytes, run, wm_func_at, frame, calls, refs, wm_place_of, find, 0};
+static const WmLoop tape = {prepare, release, run, wm_func_at, 0, WM_ASKED_BY_SNAPSHOTS(bytes, frame, calls, refs, wm_place_of, find)};
 
 static int attach(WmEngine* engine, const WmPart* part)
 {

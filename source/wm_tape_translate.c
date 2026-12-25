@@ -1027,7 +1027,7 @@ int wm_tape_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared
         sink->to = made->code; sink->n = sink->put = sink->cap = made->code_size; sink->map = made->places; sink->map_n = sink->map_cap = made->places_size;
     } else if (!making->look) {
         sink->over = made->code_over;
-        if (count && !(m->entries = (uint32_t*)wm_engine_malloc(engine, count * 4u))) FAIL(OUT_OF_MEMORY);
+        if (count && !(m->entries = (wm_place_t*)wm_engine_malloc(engine, count * sizeof(wm_place_t)))) FAIL(OUT_OF_MEMORY);
         if (sink->over) sink->to = (uint8_t*)(uintptr_t)r->p;
         else if (!(sink->to = (uint8_t*)wm_engine_malloc(engine, sink->cap = (uint32_t)(r->end - r->p) + 8u))) FAIL(OUT_OF_MEMORY);
         made->code = sink->to;
@@ -1046,7 +1046,7 @@ int wm_tape_translate(WmModule* m, WmStore* store, WmReader* r, const WmDeclared
         body(T, m->func_imports + f);
     made:
         if (making->look) break;
-        if (!making->only) m->entries[f] = sink->n;
+        if (!making->only) m->entries[f] = (wm_place_t)sink->n;
         if ((bad = wm_pack(T->t, T->from, sink)) == 2) FAIL(FUNCTION_TOO_LARGE);
         if (bad) FAIL(OUT_OF_MEMORY);
         if (making->only) break;

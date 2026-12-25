@@ -14,10 +14,17 @@ WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_fra
 {
     WmRuntime* rt = (WmRuntime*)wm_store_calloc(store, 1, sizeof(WmRuntime));
     /* A return address a call and the word beside it, and the room every frame leaves for a call out of its instance. */
-    uint64_t limit = (uint64_t)(stack_bytes / 4u) + 2u * (uint64_t)max_frames + WM_CROSSED + 2u;
+    uint32_t limit = stack_bytes / 4u + WM_CROSSED + 2u;
     if (!rt)
         return NULL;
-    rt->limit = limit > MOST_SLOTS ? MOST_SLOTS : (uint32_t)limit;
+    if (max_frames > MOST_SLOTS)
+        max_frames = MOST_SLOTS;
+    limit += max_frames;
+    if (wm_engine_of_store(store)->beside)
+        limit += max_frames;
+    else
+        limit -= 2u;
+    rt->limit = limit > MOST_SLOTS ? MOST_SLOTS : limit;
     /* Small first (decision 27): calls grow it as they need, up to what was asked. */
     rt->slots = WM_STACK_START && WM_STACK_START / 4u < rt->limit ? WM_STACK_START / 4u : rt->limit;
     rt->stack = (uint32_t*)wm_store_malloc(store, (size_t)rt->slots * sizeof(uint32_t));
@@ -94,12 +101,14 @@ static int grow(WmRuntime* rt)
 int wm_stack_room(WmRuntime* rt, uint32_t slots)
 {
     rt->first.rp = (uint16_t)rt->slots;
-    while (rt->slots < slots)
+    while (WM_STACK_GROWS && rt->slots < slots)
     {
         int r = grow(rt);
         if (r)
             return r < 0 ? E_MEMORY_IN(wm_runtime_engine(rt)) : WM_FAIL_IN(wm_runtime_engine(rt), CALL_STACK_EXHAUSTED);
     }
+    if (rt->slots < slots)
+        return WM_FAIL_IN(wm_runtime_engine(rt), CALL_STACK_EXHAUSTED);
     return 0;
 }
 
@@ -145,7 +154,7 @@ void wm_ask_stop(WmRuntime* rt)
 }
 
 /* Runs f to its end or to a stop: 0, WM_STOP_..., or a failure. Only the outermost call stops and is counted. */
-static int run(WmRuntime* rt, WmFiber* f)
+static WM_NOINLINE int run(WmRuntime* rt, WmFiber* f)
 {
     WmFiber* outer = rt->fiber;
     int first = f == &rt->first, r;
@@ -156,7 +165,9 @@ static int run(WmRuntime* rt, WmFiber* f)
             f->bank = WM_NONE;
         else if (rt->kept)
         {
-            f->bank = f->bank > WM_NONE - rt->kept ? WM_NONE : f->bank + rt->kept;
+            f->bank += rt->kept;
+            if (f->bank < rt->kept)
+                f->bank = WM_NONE;
             rt->kept = 0;
         }
         do
@@ -164,14 +175,14 @@ static int run(WmRuntime* rt, WmFiber* f)
         while (r == WM_OTHER);
         if (r == WM_STOP_FUEL && !(first && rt->fuel_on))
             continue;
-        if (r == WM_TRAP_OF(CALL_STACK_EXHAUSTED) && first)
+        if (WM_STACK_GROWS && r == WM_TRAP_OF(CALL_STACK_EXHAUSTED) && first)
         {
             /* It stands at the callee's start, nothing done: goes on with room, or waits for the heap to have it (decision 26). */
             int grown = grow(rt);
             if (!grown)
                 continue;
             if (grown < 0)
-                r = f->status = WM_STOP_MEMORY;
+                r = WM_STOP_MEMORY;
         }
         break;
     }
@@ -185,7 +196,7 @@ static int run(WmRuntime* rt, WmFiber* f)
         if (r == WM_STOP_FUEL)
         {
             /* Less than the next operation costs: nothing to show a host, and kept for the next slice. */
-            rt->kept = f->bank;
+            rt->kept = (uint8_t)f->bank;
             f->bank = 0;
         }
         return r;
@@ -208,11 +219,13 @@ static int finish(WmRuntime* rt, int result, uint32_t* results)
 int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
 {
     WmEngine* engine = wm_runtime_engine(rt);
-    uint32_t room = f->param_slots > f->result_slots ? f->param_slots : f->result_slots;
-    uint32_t* sp = rt->nesting ? rt->sp : rt->stack;
-    uint32_t* top = rt->nesting ? rt->top : rt->stack + rt->slots;
+    uint16_t room = f->param_slots > f->result_slots ? f->param_slots : f->result_slots;
+    /* What the host function that calls has of the stack, and the fiber it was called from: as they were when this is over. */
+    uint32_t *const outer_sp = rt->sp, *const outer_top = rt->top;
+    WmFiber* const outer = rt->fiber;
+    uint32_t *sp = outer_sp, *top = outer_top;
     WmFiber nested;
-    WmFiber* fiber = rt->nesting ? &nested : &rt->first;
+    WmFiber* fiber = &nested;
     int result;
     if (f->instance && wm_engine_of_store(f->instance->owned.store) != engine)
         return WM_FAIL_IN(engine, CALL_ENGINE_MISMATCH);
@@ -222,6 +235,7 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
         return WM_FAIL_IN(engine, UNLINKED_IMPORT);
     if (!rt->nesting)
     {
+        fiber = &rt->first;
         rt->trapped.in = NULL;
         rt->suspended = 0;
         rt->kept = 0;
@@ -230,66 +244,55 @@ int wm_call(WmRuntime* rt, WmFunc* f, const uint32_t* args, uint32_t* results)
         sp = rt->stack;
         top = sp + rt->slots;
     }
-    /* A host function's caller goes on from there: what a walk over the frames finds between the two. */
-    if (rt->nesting && rt->fiber && (uint32_t)(top - sp) > 1u + WM_REF_SLOTS)
+    else if (outer && (size_t)(top - sp) > 1u + WM_REF_SLOTS)
     {
+        /* A host function's caller goes on from there: what a walk over the frames finds between the two. */
         top -= 1u + WM_REF_SLOTS;
-        top[0] = (uint32_t)rt->fiber->pos << 12 | WM_HOSTED;
-        memcpy(top + 1, &rt->fiber->in, sizeof(WmInstance*));
+        top[0] = WM_RETURN(outer->pos, WM_HOSTED);
+        memcpy(top + 1, &outer->in, sizeof(WmInstance*));
     }
-    if ((uint32_t)(top - sp) < room + WM_CROSSED)
+    if ((size_t)(top - sp) < room + WM_CROSSED)
         return WM_FAIL_IN(engine, CALL_STACK_EXHAUSTED);
     if (f->param_slots)
         memcpy(sp, args, f->param_slots * 4u);
+    ++rt->nesting;
     if (f->host)
     {
-        uint32_t* outer_sp = rt->sp;
-        uint32_t* outer_top = rt->top;
-        WmFiber* running = rt->fiber;
         rt->sp = sp + room;
         rt->top = top;
-        rt->fiber = rt->nesting ? running : NULL;
         rt->host_trap = 0;
-        ++rt->nesting;
         do /* all its pieces: nobody stops between them; no instance calls it, so no memory */
             result = f->host(rt, f->user, sp, NULL);
         while (result == WM_MORE);
-        --rt->nesting;
         if (!result)
             result = wm_host_trapped(rt);
         rt->yielding = 0;
-        rt->sp = outer_sp;
-        rt->top = outer_top;
-        rt->fiber = running;
-        if (!result && f->result_slots && results)
-            memcpy(results, sp, f->result_slots * 4u);
-        return result;
     }
-    fiber->in = f->instance;
-    fiber->rt = rt;
-    fiber->v = sp;
-    fiber->cap = fiber->rp = (uint16_t)(top - sp);
-    fiber->fp = 0;
-    fiber->pos = (wm_place_t)f->entry;
-    fiber->at_seg = 0;
-    WM_SAY(fiber->requested, 0);
-    ++rt->nesting;
-    if (fiber == &rt->first)
+    else
     {
-        rt->entry = f;
-        return finish(rt, run(rt, fiber), results);
-    }
-    {
-        uint32_t* outer_sp = rt->sp;
-        uint32_t* outer_top = rt->top;
+        fiber->in = f->instance;
+        fiber->rt = rt;
+        fiber->v = sp;
+        fiber->cap = fiber->rp = (uint16_t)(top - sp);
+        fiber->fp = 0;
+        fiber->pos = (wm_place_t)f->entry;
+        fiber->beside = WM_BESIDE_SLOTS | f->index;
+        fiber->at_seg = 0;
+        if (fiber == &rt->first)
+        {
+            rt->entry = f;
+            return finish(rt, run(rt, fiber), results);
+        }
+        WM_SAY(fiber->requested, 0);
         result = run(rt, fiber);
-        --rt->nesting;
-        rt->sp = outer_sp;
-        rt->top = outer_top;
-        if (!result && f->result_slots && results)
-            memcpy(results, sp, f->result_slots * 4u);
-        return result;
     }
+    --rt->nesting;
+    rt->sp = outer_sp;
+    rt->top = outer_top;
+    rt->fiber = outer;
+    if (!result && f->result_slots && results)
+        memcpy(results, sp, f->result_slots * 4u);
+    return result;
 }
 
 int wm_resume(WmRuntime* rt, uint32_t* results)
@@ -315,27 +318,43 @@ int wm_walk_out(WmWalk* w)
     const uint32_t* rp = w->rp;
     if (rp >= w->rt->stack + w->rt->slots)
         return 0;
-    if ((*rp & 0xFFFu) == WM_HOSTED)
+    if (WM_RETURN_BASE(*rp) == WM_HOSTED)
     {
-        w->pos = *rp >> 12;
+        w->pos = WM_RETURN_POS(*rp);
         memcpy(&w->in, rp + 1, sizeof(w->in));
         w->rp = rp + 1 + WM_REF_SLOTS;
     }
-    else if (*rp >> 12 == WM_BACK(w->in->module))
+    else if (WM_RETURN_POS(*rp) == WM_BACK(w->in->module))
     {
-        w->pos = rp[1] >> 12;
+        w->pos = WM_RETURN_POS(rp[1]);
         memcpy(&w->in, rp + 2, sizeof(w->in));
         w->rp = rp + WM_CROSSED;
     }
     else
     {
-        w->pos = *rp >> 12;
+        w->pos = WM_RETURN_POS(*rp);
         w->rp = rp + 1;
     }
     /* What its loop has beside the return address. */
-    if ((*rp & 0xFFFu) != WM_HOSTED && w->in->module->loop->beside)
+    if (WM_RETURN_BASE(*rp) != WM_HOSTED && w->in->module->loop->beside)
         w->rp += *w->rp & WM_BESIDE_SLOTS ? 2 : 1;
     return 1;
+}
+
+uint32_t wm_func_of(const WmModule* m, uint32_t pos)
+{
+    uint32_t low = 0, high = m->func_count - m->func_imports;
+    if (m->loop->func_at)
+        return m->loop->func_at(m, pos);
+    while (high - low > 1u)
+    {
+        uint32_t k = low + (high - low) / 2u;
+        if (m->entries[k] <= pos)
+            low = k;
+        else
+            high = k;
+    }
+    return m->func_imports + low;
 }
 
 static uint32_t functions(const WmRuntime* rt, const WmFiber* f, WmTraceFrame* out, uint32_t max)
@@ -347,7 +366,7 @@ static uint32_t functions(const WmRuntime* rt, const WmFiber* f, WmTraceFrame* o
         if (count < max)
         {
             out[count].module = w.in->module;
-            out[count].index = w.in->module->loop->func_at(w.in->module, w.pos);
+            out[count].index = wm_func_of(w.in->module, w.pos);
         }
         ++count;
     } while (wm_walk_out(&w));

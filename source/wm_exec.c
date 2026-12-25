@@ -27,13 +27,11 @@ WM_NOINLINE uint32_t wm_leb_u32_long(const uint8_t** p)
     return value;
 }
 
-static WM_NOINLINE uint32_t imm_s32_long(const uint8_t** p);
-
 uint64_t wm_leb_s64(const uint8_t** p)
 {
     /* Without i64 no value needs more than 32 bits: read it in 32, as a small chip shifts 64 bits slowly. */
     if (!WM_HAS_I64)
-        return (uint64_t)(int64_t)(int32_t)imm_s32_long(p);
+        return (uint64_t)(int64_t)(int32_t)wm_leb_s32_long(p);
     uint64_t value = 0;
     uint8_t shift = 0;
     uint8_t byte;
@@ -50,7 +48,7 @@ uint64_t wm_leb_s64(const uint8_t** p)
 }
 
 /* i32.const in 32-bit arithmetic: no 64-bit work on 32- and 8-bit chips. */
-static WM_NOINLINE uint32_t imm_s32_long(const uint8_t** p)
+WM_NOINLINE uint32_t wm_leb_s32_long(const uint8_t** p)
 {
     uint32_t value = 0;
     uint8_t shift = 0;
@@ -90,15 +88,18 @@ static int wait_for_heap(const WmFiber* f, int r) { return r == -WM_ENOMEM && f 
 int wm_access(WmFiber* f, uint32_t addr, uint32_t off, unsigned size, int write, uint32_t* v)
 {
     WmMemory* m = f->in->memory;
-    uint64_t ea = (uint64_t)addr + off;
-    if (ea + size > (uint64_t)WM_MEMORY_SIZE(m))
+    wm_size all = WM_MEMORY_SIZE(m);
+    size_t ea;
+    if (off > all || wm_out_of_bounds(addr, off + size, all))
         return WM_TRAP_OF(OUT_OF_BOUNDS_MEMORY_ACCESS);
-    if (m->data)
+    ea = (size_t)addr + (size_t)off;
+    if (!WM_HAS_MMU || m->data)
     {
+        uint8_t *to = (uint8_t*)v, *from = m->data + ea;
         if (write)
-            memcpy(m->data + (size_t)ea, v, size);
-        else
-            memcpy(v, m->data + (size_t)ea, size);
+            to = from, from = (uint8_t*)v;
+        for (; size; --size)
+            *to++ = *from++;
         return 0;
     }
 #if WM_HAS_MMU
@@ -141,47 +142,67 @@ static int bulk(WmFiber* f, uint32_t* a, unsigned op, const uint8_t* from, uint3
 {
     WmMemory* m = f->in->memory;
     wm_size size = WM_MEMORY_SIZE(m);
+    uint8_t down = op == WM_FC_MEMORY_COPY && a[0] > a[1]; /* over itself upwards: from its end */
     if (wm_out_of_bounds(a[0], a[2], size) || (op != WM_FC_MEMORY_FILL && wm_out_of_bounds(a[1], a[2], op == WM_FC_MEMORY_INIT ? len : size)))
         return WM_TRAP_OF(OUT_OF_BOUNDS_MEMORY_ACCESS);
+    WM_MEMORY_CHANGES(m);
     while (a[2])
     {
-        uint32_t k = a[2] < PIECE ? a[2] : PIECE;
-        int down = op == WM_FC_MEMORY_COPY && a[0] > a[1]; /* over itself upwards: from its end */
-        uint32_t back;
-        int r = 0;
+        /* All in bounds: as wide as an address of the chip. */
+        size_t left = (size_t)a[2], to = (size_t)a[0], at = (size_t)a[1];
+        uint16_t k = left < PIECE ? (uint16_t)left : PIECE;
 #if WM_HAS_MMU
         if (op == WM_FC_MEMORY_COPY && !m->data)
         {
             /* Within one chunk of wm_memory_copy and one frame written: done whole or not at all, as it may overlap itself. */
-            uint32_t edge = down ? (a[0] + a[2] - 1u) % WM_FRAME + 1u : WM_FRAME - a[0] % WM_FRAME;
+            uint32_t edge = (uint32_t)(down ? (to + left - 1u) % WM_FRAME + 1u : WM_FRAME - to % WM_FRAME);
             k = k < 64u ? k : 64u;
-            k = k < edge ? k : edge;
+            k = k < edge ? k : (uint16_t)edge;
         }
+        else if (op == WM_FC_MEMORY_INIT && k > 32u)
+            k = 32u;
 #endif
-        back = down ? a[2] - k : 0;
-        if (op == WM_FC_MEMORY_FILL)
-            r = wm_memory_fill(m, a[0], (uint8_t)a[1], k);
-        else if (op == WM_FC_MEMORY_COPY)
-            r = wm_memory_copy(m, a[0] + back, a[1] + back, k);
+        left -= k;
+        if (down)
+            to += left, at += left;
+        if (!WM_HAS_MMU || m->data)
+        {
+            uint8_t* d = m->data + to;
+            if (op == WM_FC_MEMORY_FILL)
+                memset(d, (int)(uint8_t)at, k);
+            else if (op == WM_FC_MEMORY_COPY)
+                memmove(d, m->data + at, k);
+            else
+                for (uint16_t i = 0; i < k; ++i)
+                    d[i] = WM_RD8(from + at + i);
+        }
+#if WM_HAS_MMU
         else
         {
             uint8_t bytes[32];
-            if (k > sizeof(bytes))
-                k = sizeof(bytes);
-            for (uint32_t i = 0; i < k; ++i)
-                bytes[i] = WM_RD8(from + a[1] + i);
-            r = wm_memory_write(m, a[0], bytes, k);
+            int r;
+            if (op == WM_FC_MEMORY_FILL)
+                r = wm_memory_fill(m, (uint32_t)to, (uint8_t)at, k);
+            else if (op == WM_FC_MEMORY_COPY)
+                r = wm_memory_copy(m, (uint32_t)to, (uint32_t)at, k);
+            else
+            {
+                for (uint16_t i = 0; i < k; ++i)
+                    bytes[i] = WM_RD8(from + at + i);
+                r = wm_memory_write(m, (uint32_t)to, bytes, k);
+            }
+            if (r)
+                return wait_for_heap(f, r);
         }
-        if (r)
-            return wait_for_heap(f, r);
+#endif
+        a[2] = (uint32_t)left;
         if (!down)
         {
-            a[0] += k;
+            a[0] = (uint32_t)(to + k);
             if (op != WM_FC_MEMORY_FILL)
-                a[1] += k;
+                a[1] = (uint32_t)(at + k);
         }
-        a[2] -= k;
-        if (a[2] && WM_SEEN(f->requested))
+        if (left && WM_SEEN(f->requested))
             return WM_STOP_YIELD;
     }
     return 0;
@@ -332,11 +353,12 @@ int wm_call_out(WmFiber* f, const WmFunc* fn, uint32_t base)
         return WM_TRAP_OF(CALL_ENGINE_MISMATCH);
     f->rp = (uint16_t)(f->rp - WM_CROSSED);
     a = f->v + f->rp;
-    a[0] = (uint32_t)WM_BACK(fn->instance->module) << 12;
-    a[1] = (uint32_t)f->pos << 12 | base;
+    a[0] = WM_RETURN(WM_BACK(fn->instance->module), 0);
+    a[1] = WM_RETURN(f->pos, base);
     memcpy(a + 2, &f->in, sizeof(f->in));
     f->fp = (uint16_t)(f->fp + base);
     f->pos = (wm_place_t)fn->entry;
+    f->beside = WM_BESIDE_SLOTS | fn->index;
     f->at_seg = 0;
     f->in = fn->instance;
     return WM_INTO;
@@ -347,8 +369,8 @@ void wm_cross_back(WmFiber* f)
 {
     const uint32_t* a = f->v + f->rp;
     f->rp = (uint16_t)(f->rp + WM_CROSSED - 1u);
-    f->fp = (uint16_t)(f->fp - (a[0] & 0xFFFu));
-    f->pos = (wm_place_t)(a[0] >> 12);
+    f->fp = (uint16_t)(f->fp - WM_RETURN_BASE(a[0]));
+    f->pos = (wm_place_t)WM_RETURN_POS(a[0]);
     f->at_seg = 1;
     memcpy(&f->in, a + 1, sizeof(f->in));
 }

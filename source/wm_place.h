@@ -40,9 +40,13 @@ typedef struct WmPlaceCode
 {
     WmPlaceFunc* funcs;
     WmSide* side;
-    uint32_t side_count;
+    wm_count_t side_count;
 } WmPlaceCode;
 #define WM_PLACE_OF(m) ((WmPlaceCode*)(m)->made)
+
+/* A type that takes more than a slot: none in a build without 64-bit types whose references are as wide as a slot. */
+#define ANY_WIDE (WM_TWO_SLOTS || WM_REF_SLOTS > 1u)
+#define SLOTS_OF(TYPE) ((uint8_t)(ANY_WIDE ? wm_type_slots(TYPE) : 1u))
 
 /* Beside a return address, and in a fiber that stopped: the function, and its side table entry at that place. */
 #define WM_BESIDE(func, st) ((uint32_t)(func) << 16 | (st))

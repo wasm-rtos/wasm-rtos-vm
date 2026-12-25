@@ -34,45 +34,37 @@ static const uint8_t WM_ROM ARITHMETIC[18] = {K_CLZ, K_CTZ, K_POPCNT, K_ADD, K_S
 /* A numeric instruction: its operands end at sp. Its result's end, or NULL and why in *trap. */
 static WM_NOINLINE uint32_t* numeric(uint8_t op, uint32_t* sp, int* trap)
 {
-    uint8_t d = WM_ROM8(wm_numeric + (op - WM_FIRST_NUMERIC)), two = d & 1u, k;
-    uint32_t *b, *a = sp - (1u << two);
-    b = a;
+    uint8_t d = WM_ROM8(wm_numeric + (op - WM_FIRST_NUMERIC)), k;
+    /* Operands of two slots: i64 and f64. */
+    uint8_t two = WM_TWO_SLOTS && d & 1u;
+    uint32_t *b = sp - 1 - two, *a = b;
     if (d & WM_NUM_BINARY)
-        a -= 1u << two;
-    if (op >= WM_OP_I32_REINTERPRET_F32 && op <= WM_OP_F64_REINTERPRET_I64)
-        return sp;
-    if (op >= WM_OP_I32_EXTEND8_S)
-        k = (uint8_t)(op <= WM_OP_I32_EXTEND16_S ? K_EXT8 + (op - WM_OP_I32_EXTEND8_S)
-                      : op == WM_OP_I64_EXTEND32_S ? K_EXT32 : K_EXT8 + (op - WM_OP_I64_EXTEND8_S));
-    else if (op <= WM_OP_I64_GE_U)
+        a -= 1 + two;
+    if (op <= (two ? WM_OP_I64_GE_U : WM_OP_I32_GE_U))
     {
-        uint8_t n = (uint8_t)(op - (two ? WM_OP_I64_EQZ : WM_OP_I32_EQZ));
-        if (!n)
+        k = (uint8_t)(op - (two ? WM_OP_I64_EQZ : WM_OP_I32_EQZ));
+        if (!k)
         {
             *a = !(two ? a[0] | a[1] : a[0]);
             return a + 1;
         }
-        k = WM_ROM8(COMPARES + n - 1u);
+        k = WM_ROM8(COMPARES + k - 1u);
     }
-    else if (op >= WM_OP_I32_CLZ && op <= WM_OP_I64_ROTR)
+    else if (op >= WM_OP_I32_CLZ && op <= (WM_HAS_I64 ? WM_OP_I64_ROTR : WM_OP_I32_ROTR))
         k = WM_ROM8(ARITHMETIC + (op - (two ? WM_OP_I64_CLZ : WM_OP_I32_CLZ)));
+    else if (op >= WM_OP_I32_EXTEND8_S)
+        k = (uint8_t)(!WM_HAS_I64 || op <= WM_OP_I32_EXTEND16_S ? K_EXT8 + (op - WM_OP_I32_EXTEND8_S)
+                      : op == WM_OP_I64_EXTEND32_S ? K_EXT32 : K_EXT8 + (op - WM_OP_I64_EXTEND8_S));
+    else if (!WM_TWO_SLOTS || op >= WM_OP_I32_REINTERPRET_F32)
+        return sp;
+#if WM_TWO_SLOTS
     else
     {
         if ((*trap = wm_fn(op, a, a, b)))
             return NULL;
         return a + (d & WM_NUM_WIDE ? 2 : 1);
     }
-    if (!two)
-    {
-        if (k >= K_DIVS && (!*b || (k == K_DIVS && *a == 0x80000000u && *b == ~0u)))
-        {
-            *trap = *b ? WM_TRAP_OF(INTEGER_OVERFLOW) : WM_TRAP_OF(INTEGER_DIVIDE_BY_ZERO);
-            return NULL;
-        }
-        *a = wm_alu(k, *a, *b);
-        return a + 1;
-    }
-#if WM_TWO_SLOTS
+    if (two)
     {
         uint64_t x = GET2(a), y = GET2(b);
         if (k >= K_DIVS && (!y || (k == K_DIVS && x == (uint64_t)1 << 63 && y == ~(uint64_t)0)))
@@ -87,22 +79,55 @@ static WM_NOINLINE uint32_t* numeric(uint8_t op, uint32_t* sp, int* trap)
             *a = (uint32_t)x;
         return a + (d & WM_NUM_WIDE ? 2 : 1);
     }
-#else
-    return a;
 #endif
+    {
+        uint32_t y = *b;
+        if (k >= K_DIVS && (!y || (k == K_DIVS && *a == 0x80000000u && y == ~0u)))
+        {
+            *trap = y ? WM_TRAP_OF(INTEGER_OVERFLOW) : WM_TRAP_OF(INTEGER_DIVIDE_BY_ZERO);
+            return NULL;
+        }
+        *a = wm_alu(k, *a, y);
+        return a + 1;
+    }
 }
 
-/* i32.const: most are of one or two bytes. */
-static inline uint32_t constant(const uint8_t** pc)
+#define WIDE_LOCALS(FN) (ANY_WIDE && (FN)->locals)
+
+/*
+ * Immediates: most are of one byte. The long way gets a copy of pc, so that pc itself is no variable another function may write, and stays
+ * in a register; a small build reads them the short way.
+ */
+#if WM_UNROLL
+static WM_ALWAYS_INLINE uint32_t immediate(const uint8_t** pc, uint32_t (*rest)(const uint8_t**), uint32_t sign)
+{
+    const uint8_t* p = *pc;
+    uint32_t value = WM_RD8(p);
+    if (WM_LIKELY(value < 0x80u))
+        ++p;
+    else
+    {
+        const uint8_t* q = p;
+        value = rest(&q);
+        p = q;
+        sign = 0;
+    }
+    *pc = p;
+    return value & sign ? value | ~(uint32_t)0x7F : value;
+}
+#define number(PC) immediate(PC, wm_leb_u32_long, 0)
+#define constant(PC) immediate(PC, wm_leb_s32_long, 0x40u)
+#else
+#define number(PC) wm_leb_u32(PC)
+static uint32_t constant(const uint8_t** pc)
 {
     uint8_t byte = WM_RD8(*pc);
-    if (byte < 0x80u)
-    {
-        ++*pc;
-        return byte & 0x40u ? byte | ~(uint32_t)0x7F : byte;
-    }
-    return (uint32_t)wm_leb_s64(pc);
+    if (byte >= 0x80u)
+        return wm_leb_s32_long(pc);
+    ++*pc;
+    return byte & 0x40u ? byte | ~(uint32_t)0x7F : byte;
 }
+#endif
 
 /* None: the slice is at its end, or a stop is asked for (of the outermost call alone, wm_ask_stop). */
 static WM_NOINLINE uint_fast8_t bite(WmFiber* f)
@@ -116,21 +141,24 @@ static WM_NOINLINE uint_fast8_t bite(WmFiber* f)
     return k;
 }
 
-static uint32_t func_at(const WmModule* m, uint32_t pos)
+/* The 1, 2, 4 or 8 bytes of a memory access. */
+static inline void bytes_to(uint8_t* to, const uint8_t* from, uint8_t n)
 {
-    uint32_t low = 0, high = m->func_count - m->func_imports;
-    while (high - low > 1u)
-    {
-        uint32_t k = low + (high - low) / 2u;
-        if (m->entries[k] <= pos)
-            low = k;
-        else
-            high = k;
-    }
-    return m->func_imports + low;
+    if (!WM_UNROLL)
+        do
+            *to++ = *from++;
+        while (--n);
+    else if (n == 1u)
+        *to = *from;
+    else if (n == 2u)
+        WM_COPY(to, from, 2);
+    else if (n == 4u)
+        WM_COPY(to, from, 4);
+    else
+        WM_COPY(to, from, 8);
 }
 
-static void copy(uint32_t* to, const uint32_t* from, uint32_t n)
+static WM_NOINLINE void copy(uint32_t* to, const uint32_t* from, uint16_t n)
 {
     while (n--)
         *to++ = *from++;
@@ -141,7 +169,8 @@ static const WmLoop place;
 WM_HOT static int run(WmFiber* f)
 {
     const uint8_t *pc, *bytes;
-    const WmSide *st, *taken;
+    /* The side table: this function's first line, the next branch's, the one taken. */
+    const WmSide *first, *st, *taken;
     const WmPlaceFunc *fn, *funcs;
     const WmModule* m;
     uint32_t *fp, *sp;
@@ -151,21 +180,20 @@ WM_HOT static int run(WmFiber* f)
     int r = 0;
 
 #define AT(P) ((wm_place_t)((P) - bytes))
-#define MADE WM_PLACE_OF(m)
-#define ST_OF(FN) (MADE->side + (FN)->side)
+#define FIRST() (first = WM_PLACE_OF(m)->side + fn->side)
 #define HOLD_MEMORY() (mem = f->in->memory ? f->in->memory->data : NULL, mem_size = mem ? WM_MEMORY_SIZE(f->in->memory) : 0)
 #define TRAP(NAME) do { r = WM_TRAP_OF(NAME); goto trap; } while (0)
 /* The instruction is still to do, or what is left of it: its fuel comes back, and it is where the program stands. */
 #define AGAIN(START) do { pc = (START); ++fuel; goto stop; } while (0)
-#define BESIDE() WM_BESIDE(fn - funcs, st - ST_OF(fn))
+#define BESIDE() WM_BESIDE((uint16_t)(fn - funcs), (uint16_t)(st - first))
 
 again: /* what the loop holds, of the fiber and the instance it is in */
     m = f->in->module;
     if (m->loop != &place)
-        return f->status = WM_OTHER;
+        return WM_OTHER;
     WM_MEMORY_CHANGES(f->in->memory);
     bytes = m->bytes;
-    funcs = MADE->funcs;
+    funcs = WM_PLACE_OF(m)->funcs;
     fp = f->v + f->fp;
     pc = bytes + f->pos;
     HOLD_MEMORY();
@@ -179,19 +207,16 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             beside = f->v[f->rp++] & ~WM_BESIDE_SLOTS;
             sp = fp + f->v[f->rp++];
         }
-        else
+        else if (beside & WM_BESIDE_SLOTS)
         {
-            uint32_t func = func_at(m, f->pos) - m->func_imports;
-            fn = funcs + func;
-            if (m->entries[func] == f->pos)
-            {
-                sp = fp + fn->param_slots;
-                goto enter;
-            }
-            sp = f->v + f->sp;
+            fn = funcs + ((beside & ~WM_BESIDE_SLOTS) - m->func_imports);
+            sp = fp + fn->param_slots;
+            goto enter;
         }
+        else
+            sp = f->v + f->sp;
         fn = funcs + (beside >> 16);
-        st = ST_OF(fn) + (beside & 0xFFFFu);
+        st = FIRST() + (beside & 0xFFFFu);
     }
 
     for (;;)
@@ -219,8 +244,16 @@ again: /* what the loop holds, of the fiber and the instance it is in */
     X(EQ, EQ) X(NE, NE) X(LT_S, LTS) X(LT_U, LTU) X(GT_S, GTS) X(GT_U, GTU) X(LE_S, LES) X(LE_U, LEU) X(GE_S, GES) X(GE_U, GEU) X(ADD, ADD) X(SUB, SUB) \
     X(MUL, MUL) X(AND, AND) X(OR, OR) X(XOR, XOR) X(SHL, SHL) X(SHR_S, SHRS) X(SHR_U, SHRU) X(ROTL, ROTL) X(ROTR, ROTR)
 #define JUMP(OP, K) [WM_OP_I32_##OP] = &&i32_##OP,
+#if WM_HAS_I64
+#define FOR_I64(X) X(ADD, x + y) X(SUB, x - y) X(MUL, x * y) X(AND, x & y) X(OR, x | y) X(XOR, x ^ y) X(SHL, x << (y & 63)) X(SHR_U, x >> (y & 63))
+#define FOR_I64_COMPARE(X) X(EQ, x == y) X(NE, x != y) X(LT_U, x < y) X(LT_S, (int64_t)x < (int64_t)y)
+#else
+#define FOR_I64(X)
+#define FOR_I64_COMPARE(X)
+#endif
+#define JUMP2(OP, EXPR) [WM_OP_I64_##OP] = &&i64_##OP,
             static const void* const jumps[256] = {
-                [0 ... 255] = &&rest, [WM_OP_I32_EQZ ... WM_OP_I64_EXTEND32_S] = &&number, FOR_I32(JUMP)
+                [0 ... 255] = &&rest, [WM_OP_I32_EQZ ... WM_OP_I64_EXTEND32_S] = &&number, FOR_I32(JUMP) FOR_I64(JUMP2) FOR_I64_COMPARE(JUMP2)
                 [WM_OP_I32_EQZ] = &&i32_eqz, [WM_OP_LOCAL_GET] = &&local_get, [WM_OP_LOCAL_SET] = &&local_set, [WM_OP_LOCAL_TEE] = &&local_tee,
                 [WM_OP_I32_CONST] = &&i32_const, [WM_OP_I32_LOAD] = &&i32_load, [WM_OP_I32_STORE] = &&i32_store,
                 [WM_OP_BR_IF] = &&br_if, [WM_OP_BR] = &&br, [WM_OP_END] = &&end, [WM_OP_CALL] = &&call,
@@ -228,6 +261,11 @@ again: /* what the loop holds, of the fiber and the instance it is in */
 #pragma GCC diagnostic pop
             goto *jumps[op];
         }
+#if WM_HAS_I64
+#define DO2(OP, EXPR) i64_##OP: { uint64_t y = GET2(sp - 2), x = GET2(sp - 4); sp -= 2; PUT2(sp - 2, EXPR); continue; }
+#define DO1(OP, EXPR) i64_##OP: { uint64_t y = GET2(sp - 2), x = GET2(sp - 4); sp -= 3; sp[-1] = EXPR; continue; }
+        FOR_I64(DO2) FOR_I64_COMPARE(DO1)
+#endif
 #define DO(OP, K) i32_##OP: { uint32_t y = *--sp; sp[-1] = wm_alu(K_##K, sp[-1], y); continue; }
         FOR_I32(DO)
     i32_eqz:
@@ -236,25 +274,25 @@ again: /* what the loop holds, of the fiber and the instance it is in */
 /* The commonest pairs run without a dispatch in between, while there is fuel for both. */
 #define TAKE_NEXT(OPCODE) (WM_RD8(pc) == (OPCODE) && fuel && (--fuel, ++pc, 1))
     local_get:
-        if (fn->locals)
+        if (WIDE_LOCALS(fn))
             goto rest;
-        *sp++ = fp[wm_leb_u32(&pc)];
+        *sp++ = fp[number(&pc)];
         if (TAKE_NEXT(WM_OP_LOCAL_GET))
-            *sp++ = fp[wm_leb_u32(&pc)];
+            *sp++ = fp[number(&pc)];
         else if (TAKE_NEXT(WM_OP_I32_CONST))
             *sp++ = constant(&pc);
         continue;
     local_set:
-        if (fn->locals)
+        if (WIDE_LOCALS(fn))
             goto rest;
-        fp[wm_leb_u32(&pc)] = *--sp;
+        fp[number(&pc)] = *--sp;
         if (TAKE_NEXT(WM_OP_LOCAL_GET))
-            *sp++ = fp[wm_leb_u32(&pc)];
+            *sp++ = fp[number(&pc)];
         continue;
     local_tee:
-        if (fn->locals)
+        if (WIDE_LOCALS(fn))
             goto rest;
-        fp[wm_leb_u32(&pc)] = sp[-1];
+        fp[number(&pc)] = sp[-1];
         continue;
     i32_const:
     {
@@ -275,8 +313,8 @@ again: /* what the loop holds, of the fiber and the instance it is in */
     {
         uint32_t offset, ea = sp[-1];
         const uint8_t* start = pc - 1;
-        (void)wm_leb_u32(&pc);
-        offset = wm_leb_u32(&pc);
+        (void)number(&pc);
+        offset = number(&pc);
         if (WM_UNLIKELY((ea += offset) < offset || mem_size < 4u || ea > mem_size - 4u))
         {
             pc = start + 1;
@@ -289,8 +327,8 @@ again: /* what the loop holds, of the fiber and the instance it is in */
     {
         uint32_t offset, ea = sp[-2];
         const uint8_t* start = pc - 1;
-        (void)wm_leb_u32(&pc);
-        offset = wm_leb_u32(&pc);
+        (void)number(&pc);
+        offset = number(&pc);
         if (WM_UNLIKELY((ea += offset) < offset || mem_size < 4u || ea > mem_size - 4u))
         {
             pc = start + 1;
@@ -315,45 +353,63 @@ again: /* what the loop holds, of the fiber and the instance it is in */
         {
             uint8_t d, n, wide;
             const uint8_t* start;
-            uint32_t offset, v[2], *a;
+            uint32_t offset, ea, v[2], *a;
 #if WM_COMPUTED_GOTO
         access:
 #endif
             start = pc - 1;
-            d = WM_ROM8(ACCESS + (op - WM_FIRST_ACCESS)), n = (uint8_t)(1u << (d & 3u)), wide = d >> 3;
-            (void)wm_leb_u32(&pc);
-            offset = wm_leb_u32(&pc);
+            d = WM_ROM8(ACCESS + (op - WM_FIRST_ACCESS)), n = (uint8_t)(1u << (d & 3u)), wide = WM_TWO_SLOTS && d >> 3;
+            (void)number(&pc);
+            offset = number(&pc);
+            a = sp - 1;
             if (op >= WM_OP_I32_STORE)
             {
-                a = sp - 2 - wide;
-                v[0] = a[1], v[1] = a[2]; /* with one slot a[2] is above the stack, and not used */
-                r = wm_access(f, *a, offset, n, 1, v);
-                if (!r)
-                    sp = a;
+                v[0] = *a--;
+                if (wide)
+                    v[1] = v[0], v[0] = *a--;
+            }
+            ea = *a + offset;
+            if (WM_LIKELY(ea >= offset && n <= mem_size && ea <= mem_size - n))
+            {
+                uint8_t* at = mem + ea;
+                if (op >= WM_OP_I32_STORE)
+                    bytes_to(at, (const uint8_t*)v, n);
+                else
+                {
+                    v[0] = 0;
+                    bytes_to((uint8_t*)v, at, n);
+                }
             }
             else
             {
-                a = sp - 1;
-                v[0] = v[1] = 0;
-                if (!(r = wm_access(f, *a, offset, n, 0, v)))
+                v[0] = op >= WM_OP_I32_STORE ? v[0] : 0;
+#if WM_HAS_MMU
+                r = mem ? WM_TRAP_OF(OUT_OF_BOUNDS_MEMORY_ACCESS) : wm_access(f, *a, offset, n, op >= WM_OP_I32_STORE, v);
+#else
+                r = WM_TRAP_OF(OUT_OF_BOUNDS_MEMORY_ACCESS);
+#endif
+                if (r)
                 {
-                    if (d & 4u)
-                    {
-                        if (n < 4u)
-                            v[0] = n == 1u ? (uint32_t)(int32_t)(int8_t)v[0] : (uint32_t)(int32_t)(int16_t)v[0];
-                        v[1] = (uint32_t)((int32_t)v[0] >> 31);
-                    }
-                    a[0] = v[0];
-                    if (wide)
-                        *sp++ = v[1];
+                    if (r < WM_RAN && r > 0)
+                        AGAIN(start);
+                    goto trap;
                 }
             }
-            if (r)
+            sp = a;
+            if (op >= WM_OP_I32_STORE)
+                continue;
+            if (d & 4u)
             {
-                if (r < WM_RAN && r > 0)
-                    AGAIN(start);
-                goto trap;
+                if (n < 4u)
+                    v[0] = n == 1u ? (uint32_t)(int32_t)(int8_t)v[0] : (uint32_t)(int32_t)(int16_t)v[0];
+                if (wide)
+                    v[1] = (uint32_t)((int32_t)v[0] >> 31);
             }
+            else if (wide && n < 8u)
+                v[1] = 0;
+            *sp++ = v[0];
+            if (wide)
+                *sp++ = v[1];
             continue;
         }
         switch (op)
@@ -361,9 +417,9 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             case WM_OP_UNREACHABLE: TRAP(UNREACHABLE);
             case WM_OP_NOP: continue;
             case WM_OP_BLOCK:
-            case WM_OP_LOOP: (void)wm_leb_u32(&pc); continue;
+            case WM_OP_LOOP: (void)number(&pc); continue;
             case WM_OP_IF:
-                (void)wm_leb_u32(&pc);
+                (void)number(&pc);
                 if (*--sp)
                 {
                     ++st;
@@ -375,7 +431,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
 #if WM_COMPUTED_GOTO
             br_if:
 #endif
-                (void)wm_leb_u32(&pc);
+                (void)number(&pc);
                 if (!*--sp)
                 {
                     ++st;
@@ -391,7 +447,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                 goto take;
             case WM_OP_BR_TABLE:
             {
-                uint32_t count = wm_leb_u32(&pc), index = *--sp;
+                uint32_t count = number(&pc), index = *--sp;
                 taken = st + (index < count ? index : count);
                 goto take;
             }
@@ -405,7 +461,8 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                 /* fall through */
             case WM_OP_RETURN:
             {
-                uint32_t n = fn->result_slots, back;
+                uint16_t n = fn->result_slots;
+                uint32_t back;
                 copy(fp, sp - n, n);
                 sp = fp + n;
                 if (f->rp == f->cap)
@@ -414,18 +471,18 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                     goto stop;
                 }
                 back = f->v[f->rp++];
-                if (back >> 12 == WM_BACK(m))
+                if (WM_RETURN_POS(back) == WM_BACK(m))
                 {
                     f->fp = (uint16_t)(fp - f->v);
                     f->bank += fuel;
                     wm_cross_back(f);
                     goto again;
                 }
-                pc = bytes + (back >> 12);
-                fp -= back & 0xFFFu;
+                pc = bytes + WM_RETURN_POS(back);
+                fp -= WM_RETURN_BASE(back);
                 back = f->v[f->rp++];
                 fn = funcs + (back >> 16);
-                st = ST_OF(fn) + (back & 0xFFFFu);
+                st = FIRST() + (back & 0xFFFFu);
                 continue;
             }
             case WM_OP_CALL:
@@ -435,7 +492,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             case WM_OP_CALL_INDIRECT:
             {
                 const uint8_t* start = pc - 1;
-                uint32_t index = wm_leb_u32(&pc), func;
+                uint32_t index = number(&pc), func;
                 const WmFunc* callee;
                 if (op == WM_OP_CALL)
                 {
@@ -449,7 +506,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                 else
                 {
                     const WmType* type = WM_TYPE(m, index);
-                    const WmTable* t = f->in->tables[wm_leb_u32(&pc)];
+                    const WmTable* t = f->in->tables[number(&pc)];
                     index = sp[-1];
                     if (index >= t->size)
                         TRAP(UNDEFINED_ELEMENT);
@@ -466,14 +523,14 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                         f->v[--f->rp] = BESIDE();
                         fn = funcs + func;
                         sp -= fn->param_slots;
-                        f->v[--f->rp] = (uint32_t)AT(pc) << 12 | (uint32_t)(sp - fp);
+                        f->v[--f->rp] = WM_RETURN(AT(pc), (uint16_t)(sp - fp));
                         fp = sp;
                         sp += fn->param_slots;
                         goto enter;
                     }
                 }
                 {
-                    uint32_t base = (uint32_t)(sp - fp) - callee->param_slots;
+                    uint16_t base = (uint16_t)(sp - fp - callee->param_slots);
                     f->pos = AT(pc);
                     f->fp = (uint16_t)(fp - f->v);
                     if (!callee->host)
@@ -514,13 +571,13 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             case WM_OP_SELECT:
             case WM_OP_SELECT_T:
             {
-                uint32_t n;
+                uint16_t n;
                 if (op == WM_OP_SELECT)
                     n = (st++)->keep;
                 else
                 {
                     ++pc;
-                    n = wm_type_slots(WM_RD8(pc++));
+                    n = SLOTS_OF(WM_RD8(pc++));
                 }
                 if (!*--sp)
                     copy(sp - 2u * n, sp - n, n);
@@ -531,10 +588,10 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             case WM_OP_LOCAL_SET:
             case WM_OP_LOCAL_TEE:
             {
-                uint32_t i = wm_leb_u32(&pc), n = 1;
+                uint16_t i = (uint16_t)number(&pc), n = 1;
                 uint32_t* local;
-                if (fn->locals)
-                    n = fn->locals[i + 1u] - fn->locals[i], i = fn->locals[i];
+                if (WIDE_LOCALS(fn))
+                    n = (uint16_t)(fn->locals[i + 1u] - fn->locals[i]), i = fn->locals[i];
                 local = fp + i;
                 if (op == WM_OP_LOCAL_GET)
                 {
@@ -550,18 +607,18 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             case WM_OP_GLOBAL_GET:
             case WM_OP_GLOBAL_SET:
             {
-                WmGlobal* g = f->in->globals[wm_leb_u32(&pc)];
-                uint8_t n = (uint8_t)wm_type_slots(g->type);
+                WmGlobal* g = f->in->globals[number(&pc)];
+                uint8_t n = (uint8_t)SLOTS_OF(g->type);
                 if (op == WM_OP_GLOBAL_GET)
                 {
                     *sp = (uint32_t)g->value;
-                    if (n == 2u)
+                    if (ANY_WIDE && n == 2u)
                         PUT2(sp, g->value);
                     sp += n;
                     continue;
                 }
                 sp -= n;
-                g->value = n == 2u ? GET2(sp) : *sp;
+                g->value = ANY_WIDE && n == 2u ? GET2(sp) : *sp;
                 continue;
             }
             case WM_OP_I32_CONST:
@@ -573,9 +630,14 @@ again: /* what the loop holds, of the fiber and the instance it is in */
 #endif
 #if WM_HAS_I64
             case WM_OP_I64_CONST:
-                PUT2(sp, wm_leb_s64(&pc));
+            {
+                const uint8_t* q = pc;
+                uint64_t value = wm_leb_s64(&q);
+                pc = q;
+                PUT2(sp, value);
                 sp += 2;
                 continue;
+            }
 #endif
             case WM_OP_F32_CONST:
             case WM_OP_F64_CONST:
@@ -609,7 +671,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                 uint32_t sub = op, imm, takes, gives = 0;
                 if (op == WM_OP_PREFIX_FC)
                 {
-                    sub = wm_leb_u32(&pc);
+                    sub = number(&pc);
 #if WM_HAS_FLOAT
                     if (sub <= 7u)
                     {
@@ -621,7 +683,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
                     }
 #endif
                 }
-                imm = wm_leb_u32(&pc);
+                imm = number(&pc);
                 switch (sub)
                 {
                     case WM_OP_MEMORY_SIZE: takes = 0, gives = 1; break;
@@ -633,7 +695,7 @@ again: /* what the loop holds, of the fiber and the instance it is in */
 #if WM_HAS_REF_TYPES
                     case WM_FC_ELEM_DROP: takes = 0; break;
                     case WM_FC_TABLE_INIT:
-                    case WM_FC_TABLE_COPY: imm |= wm_leb_u32(&pc) << 16, takes = 3; break;
+                    case WM_FC_TABLE_COPY: imm |= number(&pc) << 16, takes = 3; break;
                     case WM_FC_TABLE_GROW: takes = 1u + WM_REF_SLOTS, gives = 1; break;
                     case WM_FC_TABLE_SIZE: takes = 0, gives = 1; break;
                     case WM_FC_TABLE_FILL: takes = 2u + WM_REF_SLOTS; break;
@@ -662,24 +724,24 @@ again: /* what the loop holds, of the fiber and the instance it is in */
             sp -= taken->drop;
         }
         pc = bytes + taken->pc;
-        st = ST_OF(fn) + taken->st;
+        st = first + taken->st;
         continue;
 
     enter:
-        if ((uint32_t)(f->v + f->rp - sp) < (uint32_t)fn->local_slots + fn->max_stack + ROOM_BELOW)
+        if ((uint16_t)(f->v + f->rp - sp) < (uint16_t)(fn->local_slots + fn->max_stack + ROOM_BELOW))
         {
             /* It stands at the function's start, nothing done. */
             pc = bytes + m->entries[fn - funcs];
+            f->beside = WM_BESIDE_SLOTS | (uint32_t)(fn - funcs + m->func_imports);
             TRAP(CALL_STACK_EXHAUSTED);
         }
-        for (uint32_t n = fn->local_slots; n; --n)
+        for (uint16_t n = fn->local_slots; n; --n)
             *sp++ = 0;
         pc = bytes + fn->body;
-        st = ST_OF(fn);
+        st = FIRST();
     }
 
 trap:
-    f->beside = 0;
     goto save;
 stop:
     f->beside = BESIDE();
@@ -688,7 +750,7 @@ save:
     f->pos = AT(pc);
     f->fp = (uint16_t)(fp - f->v);
     f->bank += fuel;
-    return f->status = r;
+    return r;
 }
 
 /* ---- The loop as the rest of the engine knows it ---- */
@@ -705,12 +767,13 @@ static int prepare(WmModule* m, WmStore* store, WmReader* r, const WmDeclared* s
 static void release(WmModule* m)
 {
     WmPlaceCode* made = WM_PLACE_OF(m);
-    for (uint32_t i = 0; made->funcs && i < m->func_count - m->func_imports; ++i)
+    for (uint32_t i = 0; ANY_WIDE && made->funcs && i < m->func_count - m->func_imports; ++i)
         wm_free(made->funcs[i].locals);
     wm_free(made->funcs);
     wm_free(made->side);
 }
 
+#if WM_HAS_SNAPSHOTS
 static uint32_t made_bytes(const WmModule* m)
 {
     return WM_PLACE_OF(m)->side_count * (uint32_t)sizeof(WmSide) + (m->func_count - m->func_imports) * (uint32_t)sizeof(WmPlaceFunc);
@@ -718,14 +781,14 @@ static uint32_t made_bytes(const WmModule* m)
 
 static uint32_t frame(const WmModule* m, uint32_t pos, uint32_t* own)
 {
-    const WmPlaceFunc* fn = &WM_PLACE_OF(m)->funcs[func_at(m, pos) - m->func_imports];
+    const WmPlaceFunc* fn = &WM_PLACE_OF(m)->funcs[wm_func_of(m, pos) - m->func_imports];
     *own = 0;
     return (uint32_t)fn->param_slots + fn->local_slots + fn->max_stack;
 }
 
 static int calls(const WmModule* m, uint32_t pos, WmCallNote* note, void* context)
 {
-    return wm_place_stand(m, func_at(m, pos), WM_NONE, NULL, NULL, note, context);
+    return wm_place_stand(m, wm_func_of(m, pos), WM_NONE, NULL, NULL, note, context);
 }
 
 static int refs(const WmModule* m, uint32_t func, uint32_t at, WmRefNote* note, void* context)
@@ -735,7 +798,7 @@ static int refs(const WmModule* m, uint32_t func, uint32_t at, WmRefNote* note, 
 
 static int tell(const WmModule* m, uint32_t pos, uint32_t* at)
 {
-    *at = pos - WM_ENTRY(m, func_at(m, pos));
+    *at = pos - WM_ENTRY(m, wm_func_of(m, pos));
     return 1;
 }
 
@@ -751,13 +814,15 @@ static int find(WmModule* m, uint32_t func, uint32_t at, int inner, WmStand* out
         out->beside = WM_BESIDE(func - m->func_imports, stand.st), out->slots = stand.slots;
     return result;
 }
+#endif
 
-static const WmLoop place = {prepare, release, made_bytes, run, func_at, frame, calls, refs, tell, find, 1};
+static const WmLoop place = {prepare, release, run, NULL, 1, WM_ASKED_BY_SNAPSHOTS(made_bytes, frame, calls, refs, tell, find)};
 
 static int attach(WmEngine* engine, const WmPart* part)
 {
     (void)part;
     engine->loop = &place;
+    engine->beside = 1;
     return 0;
 }
 static const WmPartKind kind = {.name = "loop in place", .attach = attach};

@@ -43,6 +43,8 @@
 
 #include <stdlib.h>
 
+#if WM_HAS_SNAPSHOTS
+
 #define WM_SNAPSHOT_MAGIC 0x31534D57u /* "WMS1" */
 #define WM_SNAPSHOT_VERSION 5u
 /* Zero runs shorter than this are written as data. */
@@ -453,7 +455,7 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             if (k == g.count)
                 result = WM_FAIL_IN(engine, CALL_OF_UNLINKED_INSTANCE);
             p->inst = w.in;
-            p->func = w.in->module->loop->func_at(w.in->module, w.pos);
+            p->func = wm_func_of(w.in->module, w.pos);
             p->at = w.pos;
             p->fp = fp;
             /* A caller stands after its call; the innermost before a segment, or its function has not begun. */
@@ -466,7 +468,7 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             if (!i--)
                 break;
             /* Two return addresses when it was called from another instance: the second has the slots. */
-            fp -= rp[*rp >> 12 == WM_BACK(w.in->module)] & 0xFFFu;
+            fp -= WM_RETURN_BASE(rp[WM_RETURN_POS(*rp) == WM_BACK(w.in->module)]);
             wm_walk_out(&w);
         }
     }
@@ -810,9 +812,9 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
             }
             if (crossed)
                 memcpy(&rt->stack[rp - WM_REF_SLOTS], &to[-1].inst, sizeof(WmInstance*)), rp -= WM_REF_SLOTS;
-            rt->stack[--rp] = to[-1].at << 12 | base;
+            rt->stack[--rp] = WM_RETURN(to[-1].at, base);
             if (crossed)
-                rt->stack[--rp] = (uint32_t)WM_BACK(to->inst->module) << 12;
+                rt->stack[--rp] = WM_RETURN(WM_BACK(to->inst->module), 0);
         }
         f->in = p->inst;
         f->rt = rt;
@@ -822,10 +824,10 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         f->fp = (uint16_t)p->fp;
         f->pos = (wm_place_t)p->at;
         f->at_seg = p->place != NOT_BEGUN && !p->inst->module->loop->beside;
-        f->beside = p->stand.beside;
+        f->beside = p->place == NOT_BEGUN ? WM_BESIDE_SLOTS | p->func : p->stand.beside;
         f->sp = (uint16_t)(p->fp + p->stand.slots);
         WM_SAY(f->requested, 0);
-        rt->kept = kept_fuel;
+        rt->kept = (uint8_t)kept_fuel;
         /* The call's function: its object, as the host called it. */
         rt->entry = wm_instance_func(places[0].inst, places[0].func);
         if (!rt->entry)
@@ -973,3 +975,21 @@ int wm_snapshot_read(WmRuntime* rt, WmInstance* inst, WmSnapshotRead read, void*
     group_free(&g);
     return result;
 }
+
+#else
+
+int wm_snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context)
+{
+    (void)inst, (void)write, (void)context;
+    return WM_FAIL_IN(wm_runtime_engine(rt), NO_SNAPSHOTS);
+}
+int wm_snapshot_write_state(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context)
+{
+    return wm_snapshot_write(rt, inst, write, context);
+}
+int wm_snapshot_read(WmRuntime* rt, WmInstance* inst, WmSnapshotRead read, void* context)
+{
+    (void)inst, (void)read, (void)context;
+    return WM_FAIL_IN(wm_runtime_engine(rt), NO_SNAPSHOTS);
+}
+#endif
