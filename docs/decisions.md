@@ -5047,4 +5047,8 @@ went 73 times from a system with the one to a system with the other.
 **Open.** How deep calls may go differs: a call takes one word of the stack
 in the tape and two in place. A snapshot from the tape holds the whole frame of
 the innermost function, slots nothing is in too, so the same state is not the
-same bytes in both. The boards are not measured with this engine.
+same bytes in both. Of the boards an ESP32 is not measured with this engine.
+
+**On a board.** A Black Pill (STM32F411, 100 MHz), under the kernel, `-O2`:
+CoreMark 12.25 on the tape and 3.08 in place, 11.00 with the register loop
+before; fib(24) 276, 929 and 304 ms.
