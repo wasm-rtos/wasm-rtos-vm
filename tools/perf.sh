@@ -22,11 +22,14 @@ rows=""
 # Machine instructions per WebAssembly instruction: tree, build flags.
 per_instruction() {
     local bin="$out/bench-$(echo "$1 $2" | cksum | cut -d' ' -f1)"
-    # shellcheck disable=SC2086
     local bench=tools/wm-bench.c
     [ -f "$1/tools/wm-bench.c" ] && bench="$1/tools/wm-bench.c"
+    # The loop its programs run in, of a tree where a host lists one (decision 73).
+    local loop=()
+    [ -f "$1/test/loop.c" ] && loop=("$1/test/loop.c")
     # The bench reads a clock (POSIX); a base's own bench may be older than its asking for it.
-    cc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 $2 "$1"/source/*.c "$bench" -lm -o "$bin"
+    # shellcheck disable=SC2086
+    cc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 $2 "$1"/source/*.c ${loop[@]+"${loop[@]}"} "$bench" -lm -o "$bin"
     WM_BENCH_CLOCK_STEP=5000 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null \
         "$bin" "$wasm" 10000 > "$out/run.txt" 2> "$out/grind.txt"
     local machine wasm_count

@@ -199,7 +199,7 @@ int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length
     uint8_t chunk[64];
     if (!in_bounds(memory, to, length) || !in_bounds(memory, from, length))
         return WM_FAIL_IN(wm_engine_of_store(memory->owned.store), OUT_OF_BOUNDS_MEMORY_ACCESS);
-    if (memory->data)
+    if (!WM_HAS_MMU || memory->data)
     {
         memmove(memory->data + to, memory->data + from, length);
         return 0;

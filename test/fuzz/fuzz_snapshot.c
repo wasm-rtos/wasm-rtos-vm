@@ -1,6 +1,7 @@
 /*
  * Any bytes through wm_snapshot_read into test/fuzz/snapshot.wasm stopped
- * deep in a recursion; a snapshot that reads goes on with a budget of fuel.
+ * deep in a recursion; a snapshot that reads is given an answer (wm_answer)
+ * and goes on with a budget of fuel.
  *
  * With FUZZ_SEEDS set to a directory, it first writes there real snapshots
  * of the program stopped after different amounts of fuel, for the fuzzer
@@ -97,6 +98,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     uint32_t result;
     if (inst && !wm_snapshot_read(rt, inst, buffer_read, &b))
     {
+        *wm_answer(rt) = 0xA5A5A5A5u; /* as a host does whose function owed its results */
         wm_set_fuel(rt, FUZZ_FUEL);
         (void)wm_resume(rt, &result);
     }

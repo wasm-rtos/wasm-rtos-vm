@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Two loops, each a part** (decision 73): a host lists `wm_loop_tape` or
+  `wm_loop_place`, and no module loads without one (`WM_REASON_NO_LOOP`). A
+  program stopped in one goes on in the other; snapshots have a new format.
+  New: `wm_ask_stop`, `wm_module_load_over`, `wm_module_set_source`,
+  `WM_MORE`, `WM_HAS_SNAPSHOTS`, and `wm_answer`: where the results of a host
+  function go that stopped the program before it had them, in any loop. The
+  stack holds return addresses too: `wm_runtime_new` with `max_frames` 0
+  gives values and calls one room, and calls go as deep in every loop and on
+  every chip. A module's code is charged to its store. `WM_NESTED_CALLS`: how
+  often a host's functions may call back in, one inside of another. Limits,
+  the same in both loops: 65,535 functions, and as many imports; a function
+  of 1 MB, 250 slots of parameters and a frame of 4,000.
+
+- **Snapshots of paged memory**: read a frame at a time, not a byte, and a
+  frame never touched is passed over: ten times faster for a program that
+  uses little of its memory. A frame that cannot come back from the pager's
+  storage fails the snapshot; it was written as zeros.
+
 - **Paging keeps only what is in RAM; the pager places frames**
   (decision 71): a paged memory's frames in RAM are in a table of their
   own, not arrays as long as the memory. `WmPager`'s `write`, `read`,

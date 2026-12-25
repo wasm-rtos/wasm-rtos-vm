@@ -1,9 +1,9 @@
 /*
- * wasm-rtos-vm core: a small in-place WebAssembly interpreter.
+ * wasm-rtos-vm core: a small WebAssembly interpreter.
  *
- * Modules run from their bytes as loaded: nothing is compiled. Loading
- * decodes and validates the whole module once and builds a side table
- * with the target of every branch, so execution never searches the code.
+ * Loading decodes and validates the whole module once and translates its
+ * functions into a tape of 32-bit words, the same on every chip; one loop
+ * runs it. Data, names and types are read from the module's own bytes.
  * Values live in 32-bit slots (i64 and f64 take two), which keeps stacks
  * small on 8- and 32-bit chips.
  *
@@ -67,7 +67,7 @@ extern "C" {
 #define WM_STOP_FUEL 1   /* its fuel ran out */
 #define WM_STOP_YIELD 2  /* a host function yielded (wm_yield) */
 #define WM_STOP_PAGE 3   /* a frame of its memory is on its way (paging) */
-#define WM_STOP_MEMORY 4 /* waiting for heap for its code; a host that does not wait takes it as -WM_ENOMEM */
+#define WM_STOP_MEMORY 4 /* waiting for heap; a host that does not wait takes it as -WM_ENOMEM */
 
 /*
  * Why the last call failed, as errno is: one value in each engine, kept by
@@ -222,6 +222,14 @@ void* wm_allocate(void* ptr, size_t size);
  * says when).
  */
 int wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
+/* The same of bytes that may be written: the code is made over the functions, which are gone then, also when it fails. */
+int wm_module_load_over(WmModule** out, WmStore* store, uint8_t* bytes, uint32_t size);
+/*
+ * Where such a module's bytes can be read again (the file it came from): SIZE of them from OFFSET on, 0 or a failure. Asked one function
+ * at a time, only when a snapshot comes that another loop made, or that has references on its stack; NULL: such ones are refused.
+ */
+typedef int WmModuleRead(void* context, uint32_t offset, void* to, uint32_t size);
+void wm_module_set_source(WmModule* module, WmModuleRead* read, void* context);
 /*
  * The same, shared in engine (decision 66): any store of that engine makes
  * instances of it, a store of another engine refuses it. Without
@@ -231,39 +239,8 @@ int wm_module_load_in(WmEngine* engine, WmModule** out, const uint8_t* bytes, ui
 /* The engine a module belongs to: its store's, or the one it is shared in (decision 66). */
 WmEngine* wm_module_engine(const WmModule* module);
 void wm_module_free(WmModule* module);
-/* Bytes the module's code takes besides the module itself: side table, predecoded records, local offsets. */
+/* Bytes the module's code takes besides the module's own: what its loop made of it when it was loaded. */
 uint32_t wm_module_code_bytes(const WmModule* module);
-/*
- * 0 when the module's functions run predecoded, the fast way (done when
- * its first instance is made); otherwise why they run in place, two to
- * three times slower: built without it, no memory for the records, or an
- * interpreter too large for them (as UBSan makes it). Worth a warning.
- */
-int wm_module_predecoded(const WmModule* module);
-
-/*
- * The code cache: a predecoded function's records are made when it is first
- * called and dropped when they are needed for room: when an allocation for
- * records fails, when the cache is over its limit, or by
- * wm_code_cache_trim. Functions on a call stack keep theirs. One cache for
- * every module and runtime, used from one thread at a time.
- *
- * The records come from the code allocator when one is listed
- * (a WmAllocatorPart of kind wm_code_allocator; none: the engine's): a host that charges memory to its
- * programs can leave the cache, which they share, out of their accounts.
- */
-/* Bytes of records the cache may hold before it drops some; 0 (the default): as many as memory allows. */
-void wm_code_cache_limit(size_t bytes);
-/* Bytes of records it holds. */
-size_t wm_code_cache_bytes(void);
-/* Bytes the area holding the records takes from the code allocator, holes and unused tops included (decision 18). */
-size_t wm_code_area_bytes(void);
-/*
- * Drop records until at most keep bytes are left, or only those of
- * functions on a call stack; the bytes left. Not from inside the engine's
- * calls other than a host function's.
- */
-size_t wm_code_cache_trim(size_t keep);
 
 /*
  * Finds what an import binds to. Returning an error fails the
@@ -366,7 +343,7 @@ WmStore* wm_store_new_in(WmEngine* engine, void* host);
  * heap, not from a frame pool), tables, globals, runtimes, modules loaded
  * for it, and what a linker allocates for it (wm_store_allocate). What is
  * the engine's is charged to no store: modules loaded with no store,
- * predecoded code, host functions. 0 without it.
+ * their tapes, host functions. 0 without it.
  */
 size_t wm_store_bytes(const WmStore* store);
 size_t wm_store_peak_bytes(const WmStore* store);
@@ -469,7 +446,7 @@ void wm_host_function_free(WmFunc* func);
  * part with nothing to say is the kind alone. A list is pointers to them:
  *
  *     static const WmHostImports env = { &wm_host_imports, "env", functions, WM_COUNT(functions), NULL };
- *     static const WmPart* const parts[] = { &wm_fast, &wm_paging, &env.part };
+ *     static const WmPart* const parts[] = { &wm_paging, &env.part };
  *     wm_parts_attach(parts, WM_COUNT(parts));
  *
  * Attached in order, kinds marked first (allocators) before the others
@@ -619,13 +596,6 @@ int wm_object_wasm(WmWasmObject* object, const WmPartKind* kind, WmInstance* ins
 void wm_object_wasm_free(WmWasmObject* object);
 
 /*
- * wm_fast, the register loop (decision 29): a module whose first instance
- * comes after it runs predecoded, two to three times faster than in place,
- * for RAM for its records (the code cache below). A host that does not
- * list it carries none of the loop, its translation or the cache
- * (Cortex-M4: about 37 KB of flash) and runs every module in place. It
- * stays. Unsupported where the engine cannot have it (WM_PREDECODE 0, AVR).
- *
  * wm_paging (decision 30): a memory the heap has no block for is made or
  * grows in frames anywhere in the heap, so it never needs a large free
  * block, and a pager can move frames to storage (below). A host that does
@@ -633,7 +603,23 @@ void wm_object_wasm_free(WmWasmObject* object);
  * about 7 KB of flash). Unsupported where it is not built (WM_FRAME_SIZE 0,
  * AVR).
  */
-extern const WmPart wm_fast, wm_paging;
+extern const WmPart wm_paging;
+
+/*
+ * The loop programs run in: a host lists one, or no module loads
+ * (WM_REASON_NO_LOOP). The programs, their fuel, snapshots and results are the
+ * same in every loop, and a program stopped in one goes on in another.
+ *
+ *   wm_loop_tape   functions are translated as the module loads, into code
+ *                  for a register machine: the fastest, more flash, and RAM
+ *                  for the code (or over the module's bytes, wm_module_load_over).
+ *   wm_loop_place  the module's bytes run as they are, from flash or where they
+ *                  lie: the smallest.
+ *
+ * With both listed a module runs in the one attached last before it loaded.
+ */
+extern const WmPart wm_loop_tape;
+extern const WmPart wm_loop_place;
 
 /*
  * Texts of reasons (wm_reason_text), a part: a brick's table of texts from
@@ -651,8 +637,7 @@ extern const WmPartKind wm_reason_texts;
 extern const WmReasonTexts wm_error_texts;
 
 /*
- * Every allocation of the engine from the host's heap (kind wm_allocator),
- * or its code's (wm_code_allocator): attached before the other parts of its
+ * Every allocation of the engine from the host's heap (kind wm_allocator): attached before the other parts of its
  * list wherever it is listed, and refused once anything was allocated, as
  * that would be freed by another allocator.
  */
@@ -661,7 +646,7 @@ typedef struct WmAllocatorPart
     WmPart part;
     WmAllocator allocator;
 } WmAllocatorPart;
-extern const WmPartKind wm_allocator, wm_code_allocator;
+extern const WmPartKind wm_allocator;
 
 /*
  * Host imports: functions programs may import, by module and name, with
@@ -950,15 +935,18 @@ int wm_memory_block_out(WmMemory* memory);
 int wm_memory_block_in(WmMemory* memory);
 
 /*
- * An execution stack in store (not NULL): stack_bytes for values and locals,
- * max_frames calls deep. It starts small (WM_STACK_START) and grows as calls
- * need, up to these.
+ * An execution stack in store (not NULL): stack_bytes for values and locals
+ * and room for the return addresses of max_frames calls, 8 bytes each. It is
+ * one block, the values from its start and the addresses from its end: calls
+ * that keep fewer values go deeper, and with max_frames 0 stack_bytes are for
+ * both. How deep is the same in every loop and on every chip. It starts small
+ * (WM_STACK_START) and grows as calls need, up to that.
  */
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);
 void wm_runtime_free(WmRuntime* runtime);
-/* The value stack as it is now: bytes long, growing up from the start; it moves when it grows. */
+/* The stack as it is now: bytes long, values up from its start, return addresses down from its end; it moves when it grows. */
 uint8_t* wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);
-/* The most bytes of the value stack calls have written so far. */
+/* The most bytes of it calls have taken so far, return addresses too. */
 uint32_t wm_runtime_stack_peak(const WmRuntime* runtime);
 
 /*
@@ -980,25 +968,30 @@ uint32_t wm_call_depth(const WmRuntime* runtime);
  * and write it back only where the program can go on.
  */
 void wm_set_fuel(WmRuntime* runtime, uint32_t fuel);
-/*
- * Whether calls on this runtime may make records (decision 21); 1 by
- * default. With 0 they use the records other runtimes made and run the
- * rest in place, taking no memory and no time from the others for code.
- * The same results and fuel either way. Can change at any time, also from
- * a host function or between slices of a suspended call; takes effect at
- * the next call of a function without records. Does nothing in builds
- * without predecoding, where everything runs in place.
- *
- * Whatever this says, a function whose records find no room runs in place
- * by itself instead of failing the call.
- */
-void wm_set_makes_code(WmRuntime* runtime, int makes);
 void wm_disable_fuel(WmRuntime* runtime);
 uint32_t wm_get_fuel(const WmRuntime* runtime);
 int wm_is_fuel_enabled(const WmRuntime* runtime);
 
-/* From a host function: stop the program once this call returns, its results still to come (WM_STOP_YIELD). */
+/* From a host function: stop the program once this call returns (WM_STOP_YIELD). Its results may still come: wm_answer. */
 int wm_yield(WmRuntime* runtime);
+/*
+ * The slots the results of the host function called last go in, its own while it runs. One that stopped the program before it had them
+ * (wm_yield, the fuel set to 0) has them written here, before the program goes on: also when it went on from a snapshot, in any loop.
+ * Asked for each time: the stack moves when it grows.
+ */
+uint32_t* wm_answer(WmRuntime* runtime);
+/*
+ * Asks the call that runs in runtime to stop: from an interrupt, a timer or another core. It stops with WM_STOP_YIELD before the next
+ * segment (at most WM_SEGMENT instructions on; within memory in bulk after a piece), and wm_resume goes on. Asked while nothing runs, the
+ * next run stops at once.
+ */
+void wm_ask_stop(WmRuntime* runtime);
+/*
+ * A host function that takes long does one small piece a call and returns WM_MORE while there is more: it is called again with its slots as it
+ * left them. Between two pieces the program can be stopped, saved and moved like anywhere else. So what the function has to remember is its
+ * slots (a structure of uint32_t laid over them says it best) or the program's memory, never C's variables.
+ */
+#define WM_MORE 5
 /*
  * From a host function: end the program's call with trap once the host
  * function returns, whatever it returns (the first trap said counts). For
@@ -1068,43 +1061,6 @@ int wm_snapshot_write(const WmRuntime* runtime, const WmInstance* instance, WmSn
 int wm_snapshot_write_state(const WmRuntime* runtime, const WmInstance* instance, WmSnapshotWrite write,
                                  void* context);
 int wm_snapshot_read(WmRuntime* runtime, WmInstance* instance, WmSnapshotRead read, void* context);
-
-/*
- * Code images (decision 15): a module's predecoded records, written once to
- * storage the processor reads as memory (internal flash, PSRAM) and mapped
- * from there. A function whose records are not in RAM then runs from the
- * image instead of being validated and predecoded again: the code cache
- * copies records in from it while there is room and drops them back to it.
- * A function that found no room runs from the image until the cache is
- * trimmed (wm_code_cache_trim), when RAM may have room again.
- * An image fits only the module and the build that wrote it; anything
- * else is refused (-WM_EMISMATCH) and the module goes on
- * without it (write a new one).
- *
- * wm_code_image_write: through write as a snapshot is, one function in RAM
- * at a time; refused for a module that cannot be predecoded.
- * wm_code_image_map: image 4-byte aligned, valid until wm_module_free;
- * before the first instance it also saves predecoding every function to
- * start. With validation each function's records are made again and
- * compared, so an image is never trusted unchecked.
- */
-int wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context);
-int wm_code_image_map(WmModule* module, const void* image, uint32_t size);
-/*
- * Images of every module (decision 31): whoever keeps code images is told
- * of each module the engine loads, whoever loads it (a host, a loader, a
- * library of its own), and of each it frees. loaded comes once the module
- * is parsed, before any instance: the place to map its image or to note it
- * wants one; freed, before its records go, the place to forget it. Which
- * storage, which image and when to write one stay the host's.
- * Not listed: no one is told. An object (decision 68) of these methods,
- * native or a .wasm module's, both needed:
- *   loaded(module, bytes)  v(hb)  the module, and the bytes it was loaded from,
- *                                 which live as long as it does
- *   freed(module)          v(H)   the module, its last use
- */
-enum { WM_CODE_LOADED, WM_CODE_FREED };
-extern const WmPartKind wm_code_images;
 
 #ifdef __cplusplus
 }

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "test.h"
+#include "loop.h"
 
 #define N 300u
 /* What run(N) gives: the sum of 2i for i below N, nine, and the last i tick stored. */
@@ -118,15 +119,12 @@ static uint8_t* load(const char* path, uint32_t* size)
 static void execution_owners(const uint8_t* lib_bytes, uint32_t lib_size, const uint8_t* prog_bytes, uint32_t prog_size)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     WmStore* first_store = wm_store_new(NULL);
     WmStore* second_store = wm_store_new_in(&other, NULL);
     WmModule *first_lib = NULL, *first_prog = NULL, *second_lib = NULL, *second_prog = NULL;
     Host first = {0}, second = {0}, restored = {0};
     uint32_t count = N, result;
-#if WM_PREDECODE
-    check(!wm_part_attach_in(&other, &wm_fast) && other.fast && !wm_engine.fast,
-          "the alternate engine alone has the fast part");
-#endif
 #if WM_HAS_MMU
     check(!wm_part_attach_in(&other, &wm_paging), "the alternate engine attaches paging");
 #endif
@@ -157,10 +155,6 @@ static void execution_owners(const uint8_t* lib_bytes, uint32_t lib_size, const 
               wm_call(b, run_b, &count, &result) == WM_STOP_FUEL &&
               wm_frames(a, NULL, 0) > 1 && wm_frames(b, NULL, 0) > 1,
               "both engines pause within linked guest modules");
-#if WM_PREDECODE
-        if (wm_fast_handlers())
-            check(other.code_cache.bytes && !wm_code_cache_bytes(), "only the alternate engine ran predecoded code");
-#endif
         check(wm_call(a, run_b, &count, &result) == -WM_EUNSUPPORTED &&
               wm_call(b, run_a, &count, &result) == -WM_EUNSUPPORTED,
               "foreign entry calls are refused while both runtimes remain suspended");
@@ -191,6 +185,46 @@ static void execution_owners(const uint8_t* lib_bytes, uint32_t lib_size, const 
 }
 #endif
 
+/*
+ * The program and the library each in the tape or in place, stopped anywhere and gone on with after the group was built again with each of
+ * them in the one or the other: 16 ways.
+ */
+static void across_loops(const uint8_t* lib_bytes, uint32_t lib_size, const uint8_t* prog_bytes, uint32_t prog_size)
+{
+    static const WmPart* const loops[2] = {&wm_loop_tape, &wm_loop_place};
+    WmModule *lib[2] = {NULL, NULL}, *prog[2] = {NULL, NULL};
+    uint32_t right = 0, all = 0;
+    for (int i = 0; i < 2; ++i)
+    {
+        test_set_loop(loops[i]);
+        check(!wm_module_load(&lib[i], NULL, lib_bytes, lib_size) && !wm_module_load(&prog[i], NULL, prog_bytes, prog_size), "both in one loop");
+    }
+    test_set_loop(test_loop);
+    for (uint32_t way = 0; way < 16u; ++way)
+        for (uint32_t fuel = 1; fuel < 4000u; fuel += fuel < 60u ? 1u : 211u, ++all)
+        {
+            Host h;
+            uint32_t result = 0;
+            WmRuntime* rt = wm_runtime_new(test_store(), 64 * 1024, 100);
+            int ok = build(&h, test_store(), lib[way & 1u], prog[way >> 1 & 1u], 1);
+            g_length = g_at = 0;
+            wm_set_fuel(rt, fuel);
+            ok = ok && wm_call(rt, export_func(h.prog, "run"), (uint32_t[]){N}, &result) == WM_STOP_FUEL && !wm_snapshot_write(rt, h.prog, put, NULL);
+            unbuild(&h);
+            wm_runtime_free(rt);
+            rt = wm_runtime_new(test_store(), 64 * 1024, 100);
+            ok = build(&h, test_store(), lib[way >> 2 & 1u], prog[way >> 3 & 1u], 1) && ok && !wm_snapshot_read(rt, h.prog, get, NULL);
+            wm_set_fuel(rt, 0xFFFFFFFFu);
+            right += ok && !wm_resume(rt, &result) && result == WHOLE;
+            unbuild(&h);
+            wm_runtime_free(rt);
+        }
+    printf("%u of %u\n", right, all);
+    check(right == all, "a program and its library go from any loops to any, stopped anywhere");
+    for (int i = 0; i < 2; ++i)
+        wm_module_free(lib[i]), wm_module_free(prog[i]);
+}
+
 int main(void)
 {
     wm_paging_add();
@@ -207,7 +241,7 @@ int main(void)
 #if WM_STORE_BYTES
     execution_owners(lib_bytes, lib_size, prog_bytes, prog_size);
 #endif
-    wm_fast_add();
+    across_loops(lib_bytes, lib_size, prog_bytes, prog_size);
     check(!wm_module_load(&lib, NULL, lib_bytes, lib_size) && !wm_module_load(&prog, NULL, prog_bytes, prog_size),
           "a library and a program");
     check(build(&h, test_store(), lib, prog, 1) && !wm_call(rt, export_func(h.prog, "run"), (uint32_t[]){N}, &result) &&

@@ -89,7 +89,6 @@ static void link_stubs(WmInstance* inst, WmFunc** stubs);
 int main(int argc, char** argv)
 {
     wm_part_attach(&wm_error_texts.part);
-    wm_fast_add();
     wm_paging_add();
     uint32_t size;
     uint8_t* bytes;

@@ -45,7 +45,6 @@ static void drop(void* context, WmMemory* memory, uint32_t index)
 
 int main(void)
 {
-    wm_fast_add();
     wm_paging_add();
     static const WmPager pager = { &wm_pager, NULL, reserve, room, write, read, drop, NULL, NULL, NULL, NULL };
     WmMemory* memory;

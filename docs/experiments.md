@@ -33,6 +33,12 @@ the build before the experiment; ±0 is within noise.
 | [Shorter records for branches, constants and other accesses](#shorter-records-for-branches-constants-and-other-accesses) | kept | +2.5% | ±0 | |
 | [Records of their own for 64-bit instructions](#records-of-their-own-for-64-bit-instructions) | rejected by the profile | | | |
 | [A function in place by itself](#a-function-in-place-by-itself) | kept, as decision 21 | −0.7% bare | ±0 | CoreMark still short |
+| [A tape of segments](#a-tape-of-segments) | became the engine ([72](decisions.md#72-one-loop-a-tape-of-segments)); the tape made as it runs rejected | | | CoreMark −8%, slices ×1.4 to ×6.8 |
+| [Groups of instructions rewritten in the module](#groups-of-instructions-rewritten-in-the-module) | rejected | | | emulated, ×0.54 of the tape |
+| [Register speed from plain WebAssembly](#register-speed-from-plain-webassembly) | rejected | | | +1% |
+| [The tape in pieces, made as needed](#the-tape-in-pieces-made-as-needed) | rejected | | | ×0.31 with 8 KB |
+| [An optimizer that is WebAssembly itself](#an-optimizer-that-is-webassembly-itself) | rejected | | | |
+| [The tape in bytes, over the module](#the-tape-in-bytes-over-the-module) | kept, as decision 73 | +27% | | emulated, +30% |
 | **Stack and registers** | | | | |
 | [The top of the stack in a register](#the-top-of-the-stack-in-a-register) | kept | −0.5% | +7.6% | |
 | [`misc` taking the stack pointer's address](#misc-taking-the-stack-pointers-address) | fixed | +6.6% | ±0 | |
@@ -1149,3 +1155,214 @@ second lookup beside `wm_instance_find_export`); and no table of
 post-returns, each found when a list returns (16 / 32 bytes less per
 object, but the call's stack 160 → 280 bytes on Cortex-M4, 142 → 217 on
 AVR, and a search of the exports on every such call).
+
+## A tape of segments
+
+**Became the engine** ([decision 72](decisions.md#72-one-loop-a-tape-of-segments)); the experiment's own code is in the history, commit 716df50 · 2026-12-24
+
+**Wanted.** One loop on every board in place of two: the register loop is
+fast but translates while a program runs and leaves its state in records;
+the loop in place stops anywhere and is slow. For a real-time system the
+stop matters more than the speed.
+
+**Where the two loops stood.** CoreMark, one iteration, Black Pill (96 MHz),
+millions of cycles measured on the board:
+
+| Loop | Whole | Slices of 1,000 | Slices of 37 |
+|---|---:|---:|---:|
+| Register loop | 129.4 | 206.0 | 2,012 |
+| In place | 476.4 | 482.1 | 611.9 |
+
+A slice of 1,000 instructions took the register loop up to 21.5 ms when its
+records were not made yet (10 slices over 1 ms), 0.28 ms when they were. A
+stop and going on: 59 us against 4.2 us in place.
+
+**Tried before it.** The same board and program:
+
+| Tried | Whole | 1,000 | 37 | Result |
+|---|---:|---:|---:|---|
+| In place, 4 KB of what was decoded kept | 471.4 | 476.9 | 644.4 | rejected: 1% |
+| A tape made in pieces while running, 32 KB | 229 | | | rejected: 411 with 8 KB, stalls on a miss |
+| The whole tape at installation, values folded across segments | 127.1 | 133.7 | 276.0 | the base of this one |
+
+The last had the speed, but its state was not WebAssembly's: finding where a
+stop was translated the function again (7 us for 64 instructions, 432 us for
+4,096, on a computer), and some stops could not be told at all.
+
+**The change.** Between two segments every value is in its slot, a segment is
+at most 32 instructions, and its first word names the instruction it begins
+with. A stop for a timer is asked at each segment. Memory in bulk and calls
+of imports begin segments of their own. The translator run again as a map
+(321 lines) is gone.
+
+**Measured.** Cortex-M4 emulator, `-O2`, millions of estimated cycles; a
+board is slower than the estimate by 9 to 20%:
+
+| Tape | Whole | Slices of 37 |
+|---|---:|---:|
+| Values folded across segments, 32 at most | 144.8 | 280.7 |
+| Every value in its slot between them | 144.8 | 280.7 |
+| and the place in the segment's word | 148.0 | 284.0 |
+| and state from the tape, bulk in pieces | 146.9 | 284.2 |
+| the last with computed goto | 122.3 | 287.4 |
+| the last, read by lines from a store, 16 in RAM | 236.7 | 536.9 |
+| the last, `-Os`, one handler for all forms | 394.9 | 527.4 |
+
+So the rule itself costs nothing measurable, naming the place 1 to 2%.
+
+On the Black Pill (computed goto, the tape in RAM), millions of cycles: whole
+141.0, slices of 1,000 147.6, slices of 37 293.9. Installation 55 ms.
+
+How long a stop asked for by an interrupt waits there:
+
+| Program | Average | Longest |
+|---|---:|---:|
+| CoreMark | 2.6 us | 11.5 us |
+| 64-bit divisions, a segment full | 10 us | 21 us |
+| `memory.fill` of 12,000 bytes | 12 us | 23 us |
+| `memory.copy` of 11,000 bytes, over itself | 12 us | 26 us |
+| `f64.sqrt` and `f64.div`, a segment full, in software | 80 us | 185 us |
+
+So a limit in instructions is not a limit in time: a segment has to be cut by
+what its instructions take. A stopped program is written down in 7 us and made
+again in up to 79 us.
+
+**Checked.** The spec suite: 27,724 of 27,724, also one instruction at a
+time, with the tape in a store that makes it wait and memory in pages.
+13,000 random programs against the loop in place: 299,356 segments' starts
+with the same place, callers, slots, memory, globals and fuel. The same
+programs written down, wiped and gone on from at 2.2 million stops, 2,668 of
+them asked for by a timer: the same results. With the rule broken on purpose
+857 of 1,000 programs differed.
+
+**Rejected: the tape made as it runs.** Nothing kept but marks to begin
+with again and where blocks end; a line of 16 words made by the same
+translator when the loop asks for it. The lines were the stored tape's bit
+for bit (172,773 of 13,000 programs). CoreMark, estimated: 524 M cycles with
+10.9 KB of RAM, 347 with 16 KB, against 123 for the whole tape in 15.4 KB. A
+line takes about 0.5 ms to make, and a stop may wait for it. On an Uno it
+adds 4.4 KB of flash and saves little: a guest of 876 bytes has a tape of 738.
+
+**Not solved.** An Uno: 36,978 bytes of flash, 35,244 without imports by
+ports, of the 32,256 there are. The loop in place with the sections a
+program does not need left out took 30,990 there, but then with no imports,
+so no pins. An ESP32, and a tape in flash or read by lines on a board, are not
+measured. Until an Uno has it, this would be a third loop, not one.
+
+## From one tape to two loops
+
+2026-12-24 and 25, as the tape of segments did not fit an Uno. Looked for:
+one loop for every board as fast as register code, or what makes two worth
+having. It ended as [decision 73](decisions.md#73-two-loops-each-a-part); the
+story is in [two-loops.md](two-loops.md).
+
+Emulated Cortex-M4, `-O2`, estimated cycles (no waits of flash). Speed is the
+geometric mean of nine programs (CoreMark, `fib`, SHA-256, a sort, f32
+matrices, a sieve, CRC-32, an interpreter, 64-bit numbers) against the loop in
+place before, built without the register loop; the rest is CoreMark's, its
+heap without its memory.
+
+| | Speed | M cycles | Loading, M cycles | Heap, bytes | Flash, bytes |
+|---|---:|---:|---:|---:|---:|
+| In place, before | 1.00 | 433.6 | 1.22 | 9,448 | 48,688 |
+| Register loop, before | 3.20 | 119.4 | 5.85 | 35,912 | 87,144 |
+| Groups rewritten in the module | 2.36 | 179.6 | 6.98 | 19,664 | 73,456 |
+| The same loop, nothing rewritten | 1.57 | 306.2 | 1.22 | 9,448 | 71,064 |
+| Tape in words (72) | 3.40 | 117.9 | 2.79 | 17,568 | 67,200 |
+| Tape in bytes, over the module | 4.42 | 109.1 | 4.17 | 2,240 | 73,040 |
+
+### Groups of instructions rewritten in the module
+
+**Rejected** · 2026-12-24
+
+**Tried.** One loop for prepared and plain WebAssembly. The loader changes one
+byte a group: the first opcode of a common run of instructions becomes the
+group's, one of 72 the standard does not use; the rest stays as it was. A jump
+into a group, a stop inside one and fuel that falls short go on from the plain
+instructions, and a module nobody rewrote runs in the same loop. The state is
+WebAssembly's at every instruction: snapshots were those of the loop in place,
+byte for byte (133 of 133).
+
+**Why not.** About half the tape's speed for the same flash, and no Uno: an
+AVR's set took 92,958 bytes of flash and 1,921 of RAM (the tables of jumps lie
+there) where the loop in place takes 38,510 and 89. What it could not save is
+the stack in memory and a second jump by operation.
+
+**Seen.** CoreMark alone misled. The first version took 169 M cycles there and
+fell far behind on seven of the eight others: f32, i64, rotations and numbers
+of five bytes went the slow way.
+
+### Register speed from plain WebAssembly
+
+**Rejected** · 2026-12-24
+
+**Tried.** The module's bytes as they are, with short handlers beside the
+general ones, chosen as a function is entered, fuel paid where control moves,
+and 4 KB of what was decoded kept. A model that only counts gave 181 M
+instructions for CoreMark, where the loop in place takes 313.
+
+**Why not.** Built whole it took 284, and on a Black Pill 471 M cycles against
+476. A place where a program may stop costs 35 to 40 instructions, as the state
+only a stop needs is written there, and CoreMark passes 1.46 M of them. It was
+fragile too: one assignment on the way back in from a stop moved CoreMark from
+268 to 287 M instructions, by what the compiler then kept in registers.
+
+### The tape in pieces, made as needed
+
+**Rejected** · 2026-12-24
+
+**Tried.** The tape as a cache: pieces translated when they are reached and
+dropped when RAM is short. CoreMark on a Black Pill (96 MHz), against 127.1 M
+cycles for a whole tape:
+
+| Room for pieces | M cycles | Longest wait of a stop asked for, cycles |
+|---:|---:|---:|
+| 8 KB | 411.0 | 233,857 (2.4 ms) |
+| 10 KB | 365.5 | 221,699 |
+| 16 KB | 235.9 | 180,462 |
+| 32 KB, all of it fits | 229.1 | 1,238 |
+
+**Why not.** A miss is dear and a stop waits for it. With nothing missed it is
+still 1.8 times slower than the whole tape: finding the pieces costs as well.
+
+### An optimizer that is WebAssembly itself
+
+**Rejected** · 2026-12-24
+
+**Tried.** Two ways to have no translator in a firmware. A program made better
+on a computer and still plain WebAssembly: about 7% faster in place, CoreMark
+1%. And our translator built as a module of 50.7 KB that the plain loop runs:
+CoreMark translated in 6.27 M instructions, so about 2.2 s at 100 MHz where the
+native one takes 0.04, and 67 s on an Uno (worked out from the count, not
+measured on a board).
+
+**Why not.** The first asks for a tool on a computer and gives little: a
+program built with `-O2` has little left. The second loads slowly, and nobody
+checks the code it writes.
+
+### The tape in bytes, over the module
+
+**Kept, as [decision 73](decisions.md#73-two-loops-each-a-part)** · 2026-12-24
+
+**Tried.** The tape's words written as bytes: the operation, a byte for each
+slot, numbers and jumps of 8 or 16 bits. That was shorter than the WebAssembly
+it is made of in all of 12 real programs (0.88 to 0.98), so it can be written
+over the module's bytes as they are read.
+
+**What made it faster**, M cycles:
+
+| | Before | After |
+|---|---:|---:|
+| Asked to stop by exchanging the table of operations: nothing to pay in a segment (CoreMark) | 123 | 117 |
+| Fuel signed, a segment's cost in a byte, entered in line after a branch (CoreMark) | 117 | 113 |
+| Accesses with an offset of 16 bits of their own (CRC-32) | 32.6 | 24.6 |
+| 64-bit operations with a small number (64-bit numbers) | 22 | 18.5 |
+
+**Seen.** Fetching a word at each operation cost three times the speed where a
+chip cannot read one anywhere, and on an ESP32 it was a call of `memcpy`, 520 of
+them in the loop, as the usual flags there turn the builtin off. An operation
+reads its fields as bytes now, in plain C, on every chip.
+
+**Why there are two loops.** The translator takes 22.7 KB on an AVR, so an Uno
+cannot have it, and no loop over plain WebAssembly came near the tape.
+Everything but the loops themselves is shared.

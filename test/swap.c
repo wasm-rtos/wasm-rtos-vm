@@ -94,9 +94,14 @@ static int store(void* context, WmMemory* memory, uint32_t index, const uint8_t*
     return 0;
 }
 
+/* The storage gives nothing back. */
+static int g_broken;
+
 static int load(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     (void)context;
+    if (g_broken)
+        return wm_fail(WM_EIO, WM_REASON_NONE);
     memcpy(frame, test_copy(memory, index, 0)->bytes, wm_frame_size());
     ++g_back;
     return 0;
@@ -189,6 +194,72 @@ static void end_write(uint32_t i, int tell)
         wm_memory_frame_stored(memory, index, 0);
 }
 
+#if WM_HAS_SNAPSHOTS
+static uint8_t g_image[1u << 20];
+static uint32_t g_length, g_at;
+
+static int put(void* context, const void* data, uint32_t size)
+{
+    (void)context;
+    if (g_length + size > sizeof(g_image))
+        return wm_fail(WM_ENOMEM, WM_REASON_NONE);
+    memcpy(g_image + g_length, data, size);
+    g_length += size;
+    return 0;
+}
+
+static int get(void* context, void* data, uint32_t size)
+{
+    (void)context;
+    if (g_at + size > g_length)
+        return wm_fail(WM_EIO, WM_REASON_NONE);
+    memcpy(data, g_image + g_at, size);
+    g_at += size;
+    return 0;
+}
+
+/* A call of sum over pages of inst's memory, stopped after so much fuel: 1. */
+static int stopped(WmRuntime* rt, WmInstance* inst, uint32_t pages, uint32_t fuel)
+{
+    wm_set_fuel(rt, fuel);
+    return wm_call(rt, export_func(inst, "sum"), &pages, &pages) == WM_STOP_FUEL;
+}
+
+static int save(WmRuntime* rt, WmInstance* inst)
+{
+    g_length = g_at = 0;
+    return wm_snapshot_write(rt, inst, put, NULL);
+}
+
+/* A snapshot reads a memory a frame at a time, wherever its frames are. */
+static void snapshots(WmModule* module, WmInstance* inst)
+{
+    WmRuntime* rt = wm_runtime_new(test_store(), 64u * 1024u, 100u);
+    WmRuntime* there = wm_runtime_new(test_store(), 64u * 1024u, 100u);
+    WmInstance *to = NULL, *fresh = NULL;
+    uint32_t same = 0;
+    check(stopped(rt, inst, 4, 100) && !save(rt, inst) && wm_pager_resident() <= BUDGET, "a call over a swapped memory is saved, RAM within the budget");
+    check(!wm_instance_new(&to, test_store(), module, there, NULL, NULL) && !wm_snapshot_read(there, to, get, NULL), "and read into another instance");
+    for (uint32_t at = 0; to && at < 4u * 65536u; at += 4)
+    {
+        uint32_t a = 1, b = 2;
+        same += !wm_memory_read(wm_instance_memory(inst), at, &a, 4) && !wm_memory_read(wm_instance_memory(to), at, &b, 4) && a == b;
+    }
+    check(same == 65536u, "whose memory is the same to the byte");
+    g_broken = 1;
+    check(save(rt, inst) < 0, "a frame that cannot come back fails the snapshot: it is not written as zeros");
+    g_broken = 0;
+    check(!save(rt, inst), "once it can the call is saved");
+    check(!wm_instance_new(&fresh, test_store(), module, there, NULL, NULL) && stopped(rt, fresh, 1, 1) && !save(rt, fresh) &&
+              wm_memory_resident(wm_instance_memory(fresh)) == 0,
+          "a snapshot makes no frame of a memory never touched");
+    test_instance_free(fresh);
+    test_instance_free(to);
+    wm_runtime_free(there);
+    wm_runtime_free(rt);
+}
+#endif
+
 static WmPager g_pager = {&wm_pager, NULL, reserve, room, store, load, drop, NULL, NULL, NULL};
 
 /* A call that waits for frames: each time, the read ends and the call goes on. */
@@ -230,7 +301,6 @@ static uint32_t call1(WmRuntime* rt, WmInstance* inst, const char* name, uint32_
 
 int main(int argc, char** argv)
 {
-    wm_fast_add();
     wm_paging_add();
     static uint8_t bytes[4096];
     FILE* f = fopen(argc > 1 ? argv[1] : "test/paged.wasm", "rb");
@@ -288,6 +358,10 @@ int main(int argc, char** argv)
         sum = call1(rt, inst, "sum", 4, 0, 0);
     }
 
+#if WM_HAS_SNAPSHOTS
+    snapshots(module, inst);
+#endif
+
     /* A second memory shares the same RAM. */
     check(!wm_instance_new(&other, test_store(), module, rt, NULL, NULL), "instantiate a second memory");
     call1(rt, other, "fill", 1, 0, 0);
@@ -317,11 +391,7 @@ int main(int argc, char** argv)
 
     /*
      * Frames read in the background: the call waits for each and goes on.
-     * Only the predecoded loop waits; code run in place (also when a build
-     * is too large to predecode, as with UBSan) reads frames at once.
      */
-#if WM_PREDECODE
-    if (module->codes[0].records)
     {
         WmExtern f;
         uint32_t expected = call1(rt, inst, "sum", 4, 0, 0);
@@ -346,9 +416,6 @@ int main(int argc, char** argv)
         g_pager.read_start = NULL;
         g_pager.finish = NULL;
     }
-    else
-        printf("  (not predecoded: no background reads)\n");
-#endif
 
     /* Dirty frames written in the background: the program goes on while they are written. */
     {

@@ -1,9 +1,8 @@
 /*
  * Snapshots: the state of a suspended call, written so that any build of
- * the engine can go on from it, on any chip. Positions are offsets in the
- * module's bytes and side table indices, which depend on the module alone;
- * functions are indices; everything is little-endian and holds no host
- * address.
+ * the engine can go on from it, on any chip, with any loop. A place is an
+ * offset in a function's bytes: the instruction it goes on with; functions
+ * are indices; everything is little-endian and holds no host address.
  *
  * A snapshot is of the instance given and every instance linked to it
  * (decision 23), its group: those whose functions its function imports
@@ -13,12 +12,12 @@
  * them. Functions are numbered across the group, instance by instance, as
  * each numbers its own (imports first).
  *
- *   header   magic "WMS1", version, reference slots, the instances and the
- *            hash of each one's module, the memories and each one's page
- *            size and pages, stack slots, frames
- *   call     the suspended call: entry function, base, depth, and where it
- *            stands (function, offset, side index, frame and stack slots)
- *   frames   the calls below it, outermost first
+ *   header   magic "WMS1", version, reference slots,
+ *            the instances and the hash of each one's module,
+ *            the memories and each one's page size and pages, stack slots,
+ *            frames, fuel kept, and where the results of the host function
+ *            called last go (wm_answer; 0xFFFFFFFF: nowhere in use)
+ *   frames   outermost first: function, place, first slot
  *   stack    the used slots
  *   memories each: runs of (zero bytes, data bytes, data); or, for a state
  *            snapshot that leaves the memory where it is, one run of
@@ -34,17 +33,21 @@
  * host function by the first function import bound to it; an externref as
  * the host's value. References change the stack's layout: a
  * module that can have them there loads only into a build with references
- * as wide. C programs have none.
+ * as wide. C programs have none. Which slots hold them the tape does not
+ * say: the module's functions are translated again, looking (WmLook).
  *
- * Where the module is validated, so is a snapshot (decision 11): each frame
- * against what its function's code holds at its position.
+ * A snapshot is checked (decision 11): each frame must have been called by
+ * the operation its caller stands after, and start where that one's
+ * arguments are.
  */
 #include "wm_internal.h"
 
 #include <stdlib.h>
 
+#if WM_HAS_SNAPSHOTS
+
 #define WM_SNAPSHOT_MAGIC 0x31534D57u /* "WMS1" */
-#define WM_SNAPSHOT_VERSION 3u
+#define WM_SNAPSHOT_VERSION 5u
 /* Zero runs shorter than this are written as data. */
 #define MIN_ZERO_RUN 32u
 
@@ -122,35 +125,27 @@ static uint64_t get64(Stream* s)
 }
 
 /* FNV-1a of the module's bytes: a snapshot loads only into the module it came from. */
-static uint32_t module_hash(const WmModule* m)
+uint32_t wm_module_hash(WmModule* m)
 {
-    uint32_t hash = 2166136261u;
-    for (uint32_t i = 0; i < m->size; ++i)
-        hash = (hash ^ WM_RD8(m->bytes + i)) * 16777619u;
-    return hash;
+    /* Found once and kept: every swap asks for it, and the bytes may have code over them later. */
+    if (!m->hash)
+    {
+        uint32_t hash = 2166136261u;
+        for (uint32_t i = 0; i < m->size; ++i)
+            hash = (hash ^ WM_RD8(m->bytes + i)) * 16777619u;
+        m->hash = hash;
+    }
+    return m->hash;
 }
 
 /* A function object of this instance by its index, or WM_NONE: one of its own (decision 33), or an import's. */
 static uint32_t func_index(const WmInstance* inst, const WmFunc* f)
 {
     const WmModule* m = inst->module;
-    if (f->instance == inst && f->code)
-    {
-        uint32_t k = m->func_imports + (uint32_t)(f->code - m->codes);
-        if (k < m->func_count && inst->funcs[k] == f)
-            return k;
-    }
-    for (uint32_t i = 0; i < m->func_imports; ++i)
+    for (uint32_t i = 0; i < m->func_count; ++i)
         if (inst->funcs[i] == f)
             return i;
     return WM_NONE;
-}
-
-/* The type of a function that runs, its code in its instance. */
-static const WmType* code_type(const WmCode* code, const WmInstance* inst)
-{
-    const WmModule* m = inst->module;
-    return WM_TYPE(m, m->func_types[m->func_imports + (uint32_t)(code - m->codes)]);
 }
 
 /* The instance a snapshot is of and those linked to it, and what they use (once each). */
@@ -268,303 +263,131 @@ static int group_func(const Group* g, uint32_t number, WmFunc** out)
     return WM_FAIL_IN(group_engine(g), SNAPSHOT_MISMATCH);
 }
 
-/* The number of a function that runs, its code in its instance: its own index there; WM_NONE outside the group. */
-static uint32_t group_number(const Group* g, const WmCode* code, const WmInstance* inst)
-{
-    for (uint32_t i = 0; i < g->count; ++i)
-        if (g->insts[i] == inst)
-            return g->bases[i] + inst->module->func_imports + (uint32_t)(code - inst->module->codes);
-    return WM_NONE;
-}
-
-/*
- * The function a frame of that number runs, its code and instance: an own
- * function of an instance of the group; or (snapshots written before
- * decision 33) an import bound to code, which runs in its instance.
- */
-static int group_code_at(const Group* g, uint32_t number, WmCode** code, WmInstance** inst)
-{
-    for (uint32_t i = 0; i < g->count; ++i)
-    {
-        WmInstance* in = g->insts[i];
-        const WmModule* m = in->module;
-        uint32_t k = number - g->bases[i];
-        if (k >= m->func_count)
-            continue;
-        if (k >= m->func_imports)
-        {
-            *code = &m->codes[k - m->func_imports];
-            *inst = in;
-            return 1;
-        }
-        if (!in->funcs[k]->code)
-            return 0;
-        *code = in->funcs[k]->code;
-        *inst = in->funcs[k]->instance;
-        return 1;
-    }
-    return 0;
-}
-
-/* A frame as a snapshot has it: the function it runs, the offset and side table index it stands at, its first slot. */
+/* A frame: the function it runs, where in the function's bytes and in its code it stands (NOT_BEGUN: at its start), its first slot. */
 typedef struct Place
 {
-    WmCode* code;
     WmInstance* inst;
-    uint32_t offset;
-    uint32_t side;
+    uint32_t func;
+    uint32_t place;
+    uint32_t at;
     uint32_t fp;
+    /* Its slots that may be in use. */
+    uint32_t slots;
+    /* Called from another instance, to come back to (read). */
+    int crossed;
+    /* As its loop goes on from there (read). */
+    WmStand stand;
 } Place;
 
-static int place_of(const WmRuntime* rt, WmCode* code, WmInstance* inst, const uint8_t* pc, const WmSide* st,
-                         const uint32_t* fp, int inplace, Place* out)
-{
-    const WmModule* m = inst->module;
-    out->code = code;
-    out->inst = inst;
-    out->fp = (uint32_t)(fp - rt->stack);
-#if WM_PREDECODE
-    /*
-     * Stopped in the loop in place in a function of the register loop, or a
-     * frame of a function running in place by itself (decision 21, st not
-     * NULL): its own side table, from 0.
-     */
-    if (inplace || (st && WM_RUNS_FAST(m)))
-    {
-        out->offset = (uint32_t)(pc - m->bytes);
-        out->side = code->side + (uint32_t)(st - code->tail->side);
-        return 0;
-    }
-#else
-    (void)inplace;
-#endif
-#if WM_PREDECODE
-    /* A predecoded position is a record (its function on a stack keeps them): written as the instruction it stands for. */
-    if (WM_RUNS_FAST(m))
-        return wm_engine_of_module(m)->fast->position(m, code, (const WmCell*)(const void*)pc,
-                                                               &out->offset, &out->side);
-#endif
-    out->offset = (uint32_t)(pc - m->bytes);
-    out->side = (uint32_t)(st - m->side);
-    return 0;
-}
+/* The place of a function that has not begun. */
+#define NOT_BEGUN 0xFFFFFFFFu
+/* The most fuel a stop leaves unspent: less than a loop's next step costs. */
+#define KEPT_MOST 63u
 
-static void put_place(Stream* s, const Group* g, const Place* p)
-{
-    put32(s, group_number(g, p->code, p->inst));
-    put32(s, p->offset);
-    put32(s, p->side);
-    put32(s, p->fp);
-}
-
-/* Marks the function references among count values of types from slot on; 0, or WM_NONE past the end. */
-static uint32_t mark_refs(const uint8_t* types, uint32_t count, uint32_t slot, uint32_t end, uint8_t* refs)
-{
-    for (uint32_t i = 0; i < count; ++i)
-    {
-        uint8_t type = types[i];
-        uint32_t width = wm_type_slots(type);
-        if (slot + width > end)
-            return WM_NONE;
-        if (type == WM_FUNCREF)
-            refs[slot] = 1;
-        slot += width;
-    }
-    return slot;
-}
-
-/* Whether call index in inst goes into the frame callee: its own function, or an import bound to that code. */
-static int calls(const WmInstance* inst, uint32_t index, const Place* callee)
-{
-    const WmModule* m = inst->module;
-    if (index >= m->func_count)
-        return 0;
-    if (index >= m->func_imports)
-        return callee->inst == inst && callee->code == &m->codes[index - m->func_imports];
-    return inst->funcs[index]->code == callee->code && inst->funcs[index]->instance == callee->inst;
-}
-
-/* Two types of the group's modules (in their bytes) the same. */
-static int same_type(const WmType* a, const WmType* b)
-{
-    return a == b || (wm_types_equal(a->params, a->param_count, b->params, b->param_count) &&
-                      wm_types_equal(a->results, a->result_count, b->results, b->result_count));
-}
-
-/*
- * The frames, outermost first, with what validation says each holds at
- * its position. With check set: each position the start of a reachable
- * instruction with its own side table entry; a caller's position just
- * after a call of the function above it, whose frame starts where the
- * call's arguments are; the outermost frame at base; the stack exactly
- * as high as the innermost frame's code says. With refs (one byte a
- * slot, zeroed), where function references start on the stack.
- */
-static int walk(WmEngine* engine, const Place* places, uint32_t count, uint32_t base, uint32_t stack_slots, int check,
-                uint8_t* refs)
-{
-    int result = 0;
-    WmCodeStack at;
-    WmCodeStack before;
-    memset(&at, 0, sizeof(at));
-    memset(&before, 0, sizeof(before));
-    if (check && (!count || places[0].fp != base))
-        return WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-    for (uint32_t k = 0; k < count && !result; ++k)
-    {
-        const Place* p = &places[k];
-        const WmCode* code = p->code;
-        /* The code's module and its function there (decision 23: a frame may run another module's code). */
-        const WmModule* m = p->inst->module;
-        uint32_t index = (uint32_t)(code - m->codes);
-        const uint8_t* operands;
-        uint32_t operand_count;
-        uint32_t operand_slots;
-        uint32_t end = stack_slots;
-        /* A recursion repeats its frames: what the last one found stays. */
-        if (k == 0 || code != places[k - 1u].code || p->offset != places[k - 1u].offset)
-        {
-            wm_free(at.types), wm_free(at.locals), wm_free(before.types), wm_free(before.locals);
-            memset(&before, 0, sizeof(before));
-            if ((result = wm_code_stack(m, index, p->offset, &at)))
-            {
-                memset(&at, 0, sizeof(at));
-                break;
-            }
-            if (k + 1u < count && (at.prev == WM_NONE || (result = wm_code_stack(m, index, at.prev, &before))))
-            {
-                /* Short of heap it says so (the task waits, wasm-rtos decision 19); a caller not at a call is invalid. */
-                memset(&before, 0, sizeof(before));
-                if (!result)
-                    result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-                break;
-            }
-        }
-        if (check && at.side != p->side)
-            result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-        operands = at.types;
-        operand_count = at.count;
-        operand_slots = at.slots;
-        if (k + 1u < count)
-        {
-            /* A caller: what it held before its call, the call's arguments (and call_indirect's index) aside. */
-            const Place* next = &places[k + 1u];
-            const uint8_t* call = m->bytes + at.prev + 1;
-            uint8_t op = WM_RD8(call - 1);
-            /* call's function index, or call_indirect's type index. */
-            uint32_t index = op == WM_OP_CALL || op == WM_OP_CALL_INDIRECT ? wm_leb_u32(&call) : 0;
-            const WmType* next_type = code_type(next->code, next->inst);
-            uint32_t args = next_type->param_count + (op == WM_OP_CALL_INDIRECT);
-            uint32_t arg_slots = next->code->param_slots + (op == WM_OP_CALL_INDIRECT);
-            if (op != WM_OP_CALL && op != WM_OP_CALL_INDIRECT)
-                result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-            else if (check && op == WM_OP_CALL && !calls(p->inst, index, next))
-                result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-            else if (check && op == WM_OP_CALL_INDIRECT && !same_type(next_type, &m->types[index]))
-                result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-            else if (before.count < args || before.slots < arg_slots)
-                result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-            operands = before.types;
-            operand_count = before.count - args;
-            operand_slots = before.slots - arg_slots;
-            end = next->fp;
-            if (check && next->fp != p->fp + code->param_slots + code->local_slots + operand_slots)
-                result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-        }
-        else if (check && stack_slots != p->fp + code->param_slots + code->local_slots + operand_slots)
-            result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-        if (!result && refs)
-        {
-            uint32_t slot = mark_refs(at.locals, at.local_count, p->fp, end, refs);
-            if (slot == WM_NONE || mark_refs(operands, operand_count, slot, end, refs) == WM_NONE)
-                result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
-        }
-    }
-    wm_free(at.types), wm_free(at.locals), wm_free(before.types), wm_free(before.locals);
-    return result;
-}
-
-/* A position read back, checked roughly against the module and the stack; walk checks the rest. */
-static int get_place(Stream* s, const Group* g, Place* out, uint32_t stack_slots)
-{
-    const WmModule* m;
-    uint32_t index = get32(s);
-    out->offset = get32(s);
-    out->side = get32(s);
-    out->fp = get32(s);
-    if (s->error)
-        return s->error;
-    if (!group_code_at(g, index, &out->code, &out->inst))
-        return WM_FAIL_IN(group_engine(g), SNAPSHOT_MISMATCH);
-    m = out->inst->module;
-    if (out->offset >= m->size || out->code->body > m->bytes + out->offset ||
-        out->code->end < m->bytes + out->offset || out->side > m->side_count || out->fp > stack_slots)
-        return WM_FAIL_IN(group_engine(g), SNAPSHOT_MISMATCH);
-    return 0;
-}
-
-static void set_place(WmRuntime* rt, const Place* p, WmCode** code, WmInstance** inst, const uint8_t** pc,
-                      const WmSide** st, uint32_t** fp)
+static uint32_t params_of(const Place* p) { return WM_TYPE(p->inst->module, p->inst->module->func_types[p->func])->param_slots; }
+/* What a frame has, once it is known where it stands. */
+static void frame_of(Place* p)
 {
     const WmModule* m = p->inst->module;
-    *code = p->code;
-    *inst = p->inst;
-    *fp = rt->stack + p->fp;
-    *pc = m->bytes + p->offset;
-    /* A predecoded module keeps only the count of its side table: to_record makes the position a record. */
-    *st = m->side ? m->side + p->side : NULL;
+    p->slots = p->place == NOT_BEGUN ? params_of(p) : m->loop->frame(m, p->at);
 }
 
-#if WM_PREDECODE
-/*
- * A position in a predecoded function, read as its instruction: now its
- * record. The records are made here, once every frame is on the runtime,
- * so that making some cannot drop others the snapshot stopped in.
- */
-static int to_record(WmCode* code, WmInstance* inst, const uint8_t** pc, const WmSide** st, uint8_t* inplace,
-                          int makes_code)
+/* The call a caller stands after, as its loop tells it. */
+typedef struct Before
 {
-    WmModule* m = inst->module;
-    const WmFast* fast = wm_engine_of_module(m)->fast;
-    int result = 0;
-    if (!WM_RUNS_FAST(m))
-        return 0;
-    if (code->records || makes_code)
-        result = fast->load(m, code);
-    if (!(code->records || makes_code) || result == -WM_ENOMEM)
+    uint32_t at;
+    WmCalling call;
+} Before;
+
+static int before(void* context, const WmCalling* call)
+{
+    Before* b = (Before*)context;
+    b->call = *call;
+    return call->after == b->at;
+}
+
+/* 1: it went into callee, whose frame begins base slots above the caller's own (callee->crossed is set); 0: it did not; or a failure. */
+static int called(const Place* caller, Place* callee, uint32_t base)
+{
+    WmInstance* in = caller->inst;
+    const WmModule* m = in->module;
+    const WmModule* of = callee->inst->module;
+    Before b = {caller->at, {0, 0, 0, 0}};
+    int found = m->loop->calls(m, caller->at, before, &b);
+    if (found != 1 || b.call.base != base)
+        return found < 0 ? found : 0;
+    callee->crossed = callee->inst != in;
+    if (b.call.func == WM_NONE)
     {
-        /* Without records (decision 21): the function runs in place by itself, here too. */
-        WmTail* tail;
-        if ((result = fast->side(m, code, &tail)))
-            return result;
-        *st = tail->side + fast->sides_before(m, code, (uint32_t)(*pc - m->bytes));
-        if (inplace)
-            *inplace = 2;
-        return 0;
+        const WmType* t = &m->types[b.call.type];
+        const WmType* u = WM_TYPE(of, of->func_types[callee->func]);
+        return t == u || (wm_types_equal(t->params, t->param_count, u->params, u->param_count) &&
+                          wm_types_equal(t->results, t->result_count, u->results, u->result_count));
     }
-    if (result)
-        return result;
+    if (b.call.func < m->func_imports)
     {
-        /* A segment's start is its SEG; anywhere else (the top frame only) the loop in place goes on. */
-        WmTail* tail;
-        WmPlace e;
-        uint32_t offset = (uint32_t)(*pc - m->bytes);
-        if (fast->place_near(m, code, offset, &e, NULL) && !e.charge)
-        {
-            *pc = (const uint8_t*)(const void*)(code->records + e.cell);
-            *st = NULL;
-            return 0;
-        }
-        if (!inplace)
-            return WM_FAIL_IN(wm_engine_of_store(inst->owned.store), SNAPSHOT_MISMATCH);
-        if ((result = fast->side(m, code, &tail)))
-            return result;
-        *st = tail->side + fast->sides_before(m, code, offset);
-        *inplace = 1;
-        return 0;
+        const WmFunc* f = in->funcs[b.call.func];
+        callee->crossed = 1;
+        return !f->host && f->instance == callee->inst && f->index == callee->func;
+    }
+    return !callee->crossed && b.call.func == callee->func;
+}
+
+/* ---- Function references on the stack ---- */
+
+typedef struct Refs
+{
+    const Place* places;
+    uint32_t count;
+    uint32_t slots;
+    /* One for each slot of the stack: a reference begins there. */
+    uint8_t* marks;
+    /* The frame asked about. */
+    uint32_t now;
+} Refs;
+
+/* Told of a frame's slot: marked in every frame that stands at the same place. */
+static void saw(void* context, uint32_t slot)
+{
+    Refs* r = (Refs*)context;
+    const Place* at = &r->places[r->now];
+    for (uint32_t i = r->now; i < r->count; ++i)
+    {
+        const Place* p = &r->places[i];
+        uint32_t end = i + 1u < r->count ? p[1].fp : r->slots;
+        if (p->inst->module != at->inst->module || p->func != at->func || p->place != at->place)
+            continue;
+        if (slot == WM_NONE)
+            memset(r->marks + p->fp, 0, end - p->fp);
+        else if (p->fp + slot + WM_REF_SLOTS <= end)
+            r->marks[p->fp + slot] = 1;
     }
 }
-#endif
+
+/* Marks where function references begin on the stack of these frames, outermost first. */
+static int find_refs(Refs* r)
+{
+    const Place* last = &r->places[r->count - 1u];
+    const WmModule* m = last->inst->module;
+    for (r->now = 0; r->now < r->count; ++r->now)
+    {
+        const Place* p = &r->places[r->now];
+        const WmModule* of = p->inst->module;
+        int seen = !of->stack_refs || p->place == NOT_BEGUN, result;
+        for (uint32_t k = 0; !seen && k < r->now; ++k)
+            seen = r->places[k].func == p->func && r->places[k].place == p->place && r->places[k].inst->module == of;
+        if (!seen && (result = of->loop->refs(of, p->func, p->place, saw, r)))
+            return result;
+    }
+    if (last->place == NOT_BEGUN)
+    {
+        /* Not begun: its parameters. */
+        const WmType* t = WM_TYPE(m, m->func_types[last->func]);
+        for (uint32_t i = 0, slot = last->fp; i < t->param_count; slot += wm_type_slots(WM_RD8(t->params + i++)))
+            r->marks[slot] = WM_RD8(t->params + i) == WM_FUNCREF;
+    }
+    return 0;
+}
 
 /* funcref: the function's number plus one, 0 for null; externref as it is. WM_NONE: not the group's. */
 static uint64_t put_ref_index(const Group* g, uint8_t type, uintptr_t ref)
@@ -596,12 +419,85 @@ static int get_ref_index(const Group* g, uint8_t type, uint64_t value, uintptr_t
 /* The memory section of a state snapshot: the memory stays where it is. */
 #define KEPT_MEMORY 0xFFFFFFFFu
 
+/*
+ * A memory's bytes in their order, a piece at a time: the one block, or a frame. A frame never touched is zeros and is not made; one in
+ * the pager's storage comes to RAM.
+ */
+typedef struct Bytes
+{
+    WmMemory* memory;
+    /* Those from FROM to TO, NULL for zeros. */
+    const uint8_t* piece;
+    wm_size from;
+    wm_size to;
+    int error;
+} Bytes;
+
+static void find_piece(Bytes* b, wm_size at)
+{
+    b->piece = b->memory->data;
+    b->from = 0;
+    b->to = WM_MEMORY_SIZE(b->memory);
+#if WM_HAS_MMU
+    if (!b->memory->data)
+    {
+        WmEngine* engine = wm_engine_of_store(b->memory->owned.store);
+        int untouched;
+        b->piece = engine->paging->peek(b->memory, (uint32_t)(at >> WM_FRAME_LOG2), &untouched);
+        b->from = at >> WM_FRAME_LOG2 << WM_FRAME_LOG2;
+        if (b->to - b->from > WM_FRAME)
+            b->to = b->from + WM_FRAME;
+        if (!b->piece && !untouched)
+            b->error = engine->pager.frame_error ? engine->pager.frame_error : E_MEMORY_IN(engine);
+    }
+#endif
+    (void)at;
+}
+
+/* Where the zeros from AT on end, at END at the latest. */
+static wm_size zeros_to(Bytes* b, wm_size at, wm_size end)
+{
+    while (at < end)
+    {
+        const uint8_t *p, *last;
+        if (at < b->from || at >= b->to)
+            find_piece(b, at);
+        if (!b->piece)
+        {
+            at = b->to;
+            continue;
+        }
+        p = b->piece + (at - b->from);
+        last = b->piece + ((end < b->to ? end : b->to) - b->from);
+        while (p != last && !*p)
+            ++p;
+        at = b->from + (wm_size)(p - b->piece);
+        if (p != last)
+            return at;
+    }
+    return end;
+}
+
+/* Where the data from AT on ends: before the next MIN_ZERO_RUN zeros in a row, or before those up to SIZE. */
+static wm_size data_to(Bytes* b, wm_size at, wm_size size)
+{
+    wm_size end = at;
+    for (; at < size && at - end < MIN_ZERO_RUN; ++at)
+    {
+        if (at < b->from || at >= b->to)
+            find_piece(b, at);
+        if (b->piece && b->piece[at - b->from])
+            end = at + 1u;
+    }
+    return end;
+}
+
 static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context,
                                int with_memory)
 {
     WmEngine* engine = wm_engine_of_store(rt->owned.store);
-    const WmSuspended* saved = &rt->saved;
-    uint32_t stack_slots;
+    const WmFiber* f = &rt->first;
+    uint32_t stack_slots, depth = 0;
     Stream s = {write, NULL, context, 0, 0xFFFFFFFFu};
     Group g;
     Place* places;
@@ -613,44 +509,63 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
     memset(&g, 0, sizeof(g));
     if ((result = group_make(&g, (WmInstance*)(uintptr_t)inst)))
         return result;
-    if (!rt->suspended || saved->entry_depth != 0 || group_index(&g, saved->entry) == WM_NONE)
+    if (!rt->suspended)
     {
         group_free(&g);
         return WM_FAIL_IN(wm_runtime_engine(rt), SNAPSHOT_NOT_SUSPENDED);
     }
-    stack_slots = (uint32_t)(saved->sp - rt->stack);
-#if WM_PREDECODE
-    /* Stopped at a segment of the register loop: where its stack's top is, the records' map says. */
-    if (!saved->inplace && saved->pc && WM_RUNS_FAST(saved->inst->module))
-    {
-        const WmCode* code = saved->code;
-        const WmCell* ip = (const WmCell*)(const void*)saved->pc;
-        WmPlace e;
-        if ((ip->u32 & 0xFFFFu) == engine->fast->handlers()[WM_R_SEG] &&
-            engine->fast->place_at_cell(saved->inst->module, code, (uint32_t)(ip - code->records), &e, NULL))
-            stack_slots = (uint32_t)(saved->fp + e.top - rt->stack);
-    }
-#endif
-    places = (Place*)wm_engine_malloc(engine, ((size_t)rt->depth + 1u) * sizeof(Place));
+    for (WmWalk w = wm_walk(rt, f); wm_walk_out(&w);)
+        ++depth;
+    places = (Place*)wm_engine_malloc(engine, ((size_t)depth + 1u) * sizeof(Place));
     if (!places)
-        result = E_MEMORY_IN(wm_runtime_engine(rt));
-    for (uint32_t i = 0; !result && i <= rt->depth; ++i)
+        result = E_MEMORY_IN(engine);
+    else
     {
-        const WmFrame* f = &rt->frames[i];
-        if (group_number(&g, i == rt->depth ? saved->code : f->code, i == rt->depth ? saved->inst : f->inst) == WM_NONE)
-            result = WM_FAIL_IN(wm_runtime_engine(rt), CALL_OF_UNLINKED_INSTANCE);
-        else if (i == rt->depth)
-            result = place_of(rt, saved->code, saved->inst, saved->pc, saved->st, saved->fp, saved->inplace, &places[i]);
-        else
-            result = place_of(rt, f->code, f->inst, f->pc, f->st, f->fp, 0, &places[i]);
+        WmWalk w = wm_walk(rt, f);
+        uint32_t fp = f->fp, i = depth;
+        for (;;)
+        {
+            Place* p = &places[i];
+            uint32_t k = 0;
+            while (k < g.count && g.insts[k] != w.in)
+                ++k;
+            if (k == g.count)
+                result = WM_FAIL_IN(engine, CALL_OF_UNLINKED_INSTANCE);
+            p->inst = w.in;
+            p->func = wm_func_of(w.in->module, w.pos);
+            p->at = w.pos;
+            p->fp = fp;
+            /* A caller stands after its call; the innermost before a segment, or its function has not begun. */
+            if (i == depth && !f->at_seg && w.pos == WM_ENTRY(w.in->module, p->func))
+                p->place = NOT_BEGUN;
+            else if (!result && ((i == depth && !f->at_seg && !w.in->module->loop->beside) || !w.in->module->loop->tell(w.in->module, w.pos, &p->place)))
+                result = WM_FAIL_IN(engine, SNAPSHOT_NOT_SUSPENDED);
+            if (!result)
+            {
+                frame_of(p);
+                /* What a loop had on its way there is nothing of the program's. */
+                if (p->slots > WM_FRAME_NEAR)
+                    memset(rt->stack + fp + params_of(p), 0, WM_NEAR * sizeof(uint32_t));
+            }
+            if (!i--)
+                break;
+            wm_walk_out(&w);
+            fp -= w.base;
+        }
     }
-    /* Function references on the stack become numbers: where they are, the code says. */
+    /* A loop that knows how much is in use says so. */
+    stack_slots = result ? 0 : places[depth].fp + places[depth].slots;
+    if (!result && places[depth].place != NOT_BEGUN && f->in->module->loop->beside)
+        stack_slots = f->sp;
     if (!result && g.stack_refs)
     {
         if (!(refs = (uint8_t*)wm_engine_calloc(engine, stack_slots + 1u, 1)))
-            result = E_MEMORY_IN(wm_runtime_engine(rt));
+            result = E_MEMORY_IN(engine);
         else
-            result = walk(wm_runtime_engine(rt), places, rt->depth + 1u, (uint32_t)(saved->base - rt->stack), stack_slots, 0, refs);
+        {
+            Refs r = {places, depth + 1u, stack_slots, refs, 0};
+            result = find_refs(&r);
+        }
     }
     if (result)
     {
@@ -666,22 +581,30 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
     put32(&s, g.stack_refs ? WM_REF_SLOTS : 0u);
     put32(&s, g.count);
     for (uint32_t i = 0; i < g.count; ++i)
-        put32(&s, module_hash(g.insts[i]->module));
+        put32(&s, wm_module_hash(g.insts[i]->module));
     put32(&s, g.memory_count);
     for (uint32_t i = 0; i < g.memory_count; ++i)
     {
         put32(&s, g.memories[i]->page_log2);
         put32(&s, g.memories[i]->pages);
     }
-    put32(&s, stack_slots);
-    put32(&s, rt->depth);
-
-    put32(&s, group_index(&g, saved->entry));
-    put32(&s, (uint32_t)(saved->base - rt->stack));
-    put_place(&s, &g, &places[rt->depth]);
-    for (uint32_t i = 0; i < rt->depth; ++i)
-        put_place(&s, &g, &places[i]);
-    wm_free(places);
+    {
+        const Place* p = &places[depth];
+        put32(&s, stack_slots);
+        put32(&s, depth + 1u);
+        put32(&s, rt->kept);
+        put32(&s, p->place != NOT_BEGUN && rt->answer >= p->fp && rt->answer < stack_slots ? rt->answer : WM_NONE);
+    }
+    for (uint32_t i = 0; i <= depth; ++i)
+    {
+        const Place* p = &places[i];
+        uint32_t k = 0;
+        while (g.insts[k] != p->inst)
+            ++k;
+        put32(&s, g.bases[k] + p->func);
+        put32(&s, p->place);
+        put32(&s, p->fp);
+    }
     for (uint32_t i = 0; i < stack_slots; ++i)
     {
         if (refs && refs[i])
@@ -700,6 +623,7 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
         }
         put32(&s, rt->stack[i]);
     }
+    wm_free(places);
     wm_free(refs);
 
     for (uint32_t i = 0; i < g.memory_count; ++i)
@@ -711,61 +635,44 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             put32(&s, KEPT_MEMORY);
             continue;
         }
-#if WM_HAS_MMU
-#define MEMORY_BYTE(AT) (data ? data[AT] : byte(memory, (uint32_t)(AT)))
-#else
-#define MEMORY_BYTE(AT) (data[AT])
-#endif
         {
-            const uint8_t* data = memory->data;
-#if WM_HAS_MMU
-            uint8_t (*byte)(WmMemory*, uint32_t) = data ? NULL : wm_engine_of_store(memory->owned.store)->paging->byte;
-#endif
-            wm_size size = WM_MEMORY_SIZE(memory);
+            const wm_size size = WM_MEMORY_SIZE(memory);
+            Bytes b = {memory, NULL, 0, 0, 0};
             wm_size at = 0;
-            while (at < size)
+            while (at < size && !s.error)
             {
-                wm_size zeros = at;
+                wm_size zeros = zeros_to(&b, at, size) - at;
                 wm_size end;
-                while (zeros < size && MEMORY_BYTE(zeros) == 0)
-                    ++zeros;
-                zeros -= at;
                 if (zeros < MIN_ZERO_RUN && at + zeros < size)
                     zeros = 0;
                 at += zeros;
-                /* Data up to the next long run of zeros. */
-                end = at;
-                while (end < size)
-                {
-                    wm_size run = end;
-                    while (run < size && MEMORY_BYTE(run) == 0 && run - end < MIN_ZERO_RUN)
-                        ++run;
-                    if (run - end >= MIN_ZERO_RUN || run == size)
-                        break;
-                    end = run + 1u;
-                }
+                end = data_to(&b, at, size);
+                if ((s.error = b.error))
+                    break;
                 put32(&s, (uint32_t)zeros);
                 put32(&s, (uint32_t)(end - at));
 #if WM_HAS_MMU
-                if (!data)
+                if (!memory->data)
                 {
-                    /* Paged: through a buffer, the same bytes as from one block. */
+                    /* Through a buffer: the host may need RAM while it writes, and take the frame. */
                     uint8_t chunk[64];
-                    for (wm_size k = at; k < end;)
+                    for (wm_size k = at; k < end && !s.error;)
                     {
-                        uint32_t n = end - k < sizeof(chunk) ? (uint32_t)(end - k) : (uint32_t)sizeof(chunk);
-                        wm_memory_read(memory, (uint32_t)k, chunk, n);
+                        const uint32_t n = end - k < sizeof(chunk) ? (uint32_t)(end - k) : (uint32_t)sizeof(chunk);
+                        const int failed = wm_memory_read(memory, (uint32_t)k, chunk, n);
                         put(&s, chunk, n);
+                        if (failed)
+                            s.error = failed;
                         k += n;
                     }
+                    b.from = b.to = 0;
                 }
                 else
 #endif
-                    put(&s, data + at, (uint32_t)(end - at));
+                    put(&s, memory->data + at, (uint32_t)(end - at));
                 at = end;
             }
         }
-#undef MEMORY_BYTE
     }
 
     for (uint32_t i = 0; i < g.global_count; ++i)
@@ -817,10 +724,9 @@ int wm_snapshot_write_state(const WmRuntime* rt, const WmInstance* inst, WmSnaps
 static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
 {
     WmEngine* engine = wm_engine_of_store(rt->owned.store);
-    WmSuspended* saved = &rt->saved;
+    WmFiber* f = &rt->first;
     uint32_t* pages = NULL;
-    uint32_t stack_slots, depth, entry, base;
-    WmFunc* entry_func = NULL;
+    uint32_t stack_slots = 0, given, count, kept_fuel, answer, need = 0, back = 0;
     int result = 0;
     Place* places;
     uint8_t* refs = NULL;
@@ -829,12 +735,12 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         get32(s) != g->count)
         return s->error ? s->error : -WM_EMISMATCH;
     for (uint32_t i = 0; i < g->count; ++i)
-        if (get32(s) != module_hash(g->insts[i]->module))
+        if (get32(s) != wm_module_hash(g->insts[i]->module))
             return s->error ? s->error : -WM_EMISMATCH;
     if (get32(s) != g->memory_count)
         return s->error ? s->error : -WM_EMISMATCH;
     if (!(pages = (uint32_t*)wm_engine_malloc(engine, ((size_t)g->memory_count + 1u) * sizeof(uint32_t))))
-        return E_MEMORY_IN(wm_runtime_engine(rt));
+        return E_MEMORY_IN(engine);
     for (uint32_t i = 0; !result && i < g->memory_count; ++i)
     {
         const WmMemory* memory = g->memories[i];
@@ -844,64 +750,92 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                           (memory->max_pages != WM_NONE && pages[i] > memory->max_pages)))
             result = WM_FAIL_IN(wm_runtime_engine(rt), SNAPSHOT_MISMATCH);
     }
-    stack_slots = get32(s);
-    depth = get32(s);
-    entry = get32(s);
-    base = get32(s);
+    given = get32(s);
+    count = get32(s);
+    kept_fuel = get32(s);
+    answer = get32(s);
     if (!result)
         result = s->error;
-    /* The call's function: its object, as the host called it. */
-    if (!result)
-        result = group_func(g, entry, &entry_func);
-    if (!result && (stack_slots > rt->stack_limit || depth > rt->frames_limit || base > stack_slots ||
-                    !entry_func->code))
-        result = WM_FAIL_IN(wm_runtime_engine(rt), SNAPSHOT_MISMATCH);
+    if (!result && (!count || count > rt->limit || given > rt->limit || kept_fuel > KEPT_MOST))
+        result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
     if (result)
     {
         wm_free(pages);
         return result;
     }
 
-    /* The frames, outermost first, then the stack: checked before anything of the instances changes. */
-    places = (Place*)wm_engine_malloc(engine, ((size_t)depth + 1u) * sizeof(Place));
+    /* The frames, then the stack: checked before anything of the instances changes. */
+    places = (Place*)wm_engine_malloc(engine, (size_t)count * sizeof(Place));
     if (!places)
     {
         wm_free(pages);
-        return E_MEMORY_IN(wm_runtime_engine(rt));
+        return E_MEMORY_IN(engine);
     }
-    result = get_place(s, g, &places[depth], stack_slots);
-    for (uint32_t i = 0; !result && i < depth; ++i)
-        result = get_place(s, g, &places[i], stack_slots);
-    /*
-     * The stack and the frames as large as the call's (decision 27), and as
-     * each of its functions may still use: room a call checks for as it
-     * enters (its locals and its operands' most), which a stack read back
-     * small has not.
-     */
+    for (uint32_t i = 0; !result && i < count; ++i)
+    {
+        Place* p = &places[i];
+        uint32_t number = get32(s), k = 0, room;
+        WmModule* m;
+        int right;
+        p->place = get32(s);
+        p->fp = get32(s);
+        if ((result = s->error))
+            break;
+        while (k < g->count && number - g->bases[k] >= g->insts[k]->module->func_count)
+            ++k;
+        result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
+        if (k == g->count || number - g->bases[k] < g->insts[k]->module->func_imports || p->fp > given)
+            break;
+        p->inst = g->insts[k];
+        p->func = number - g->bases[k];
+        m = p->inst->module;
+        p->at = WM_ENTRY(m, p->func);
+        memset(&p->stand, 0, sizeof(p->stand));
+        if (p->place != NOT_BEGUN)
+        {
+            if ((result = m->loop->find(m, p->func, p->place, i + 1u == count, &p->stand)))
+                break;
+            p->at = p->stand.pos;
+        }
+        p->crossed = 0;
+        right = i ? (p->fp < p[-1].fp ? 0 : called(p - 1, p, p->fp - p[-1].fp)) : !p->fp;
+        if (right <= 0 || (i + 1u < count && p->place == NOT_BEGUN))
+        {
+            result = right < 0 ? right : WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
+            break;
+        }
+        /* The room its call made sure of as it began: its frame, and return addresses down to it. */
+        back += !i ? 0 : p->crossed ? WM_CROSSED : WM_CALLED;
+        frame_of(p);
+        room = p->fp + m->loop->frame(m, p->at) + WM_CROSSED + back;
+        if (room > need)
+            need = room;
+        result = 0;
+    }
     if (!result)
     {
-        size_t need = stack_slots;
-        for (uint32_t i = 0; i <= depth; ++i)
+        const Place* p = &places[count - 1u];
+        /* Slots that nothing is in yet need not be there. */
+        stack_slots = p->fp + p->slots;
+        if (given > stack_slots || given < p->fp || (answer != WM_NONE && (p->place == NOT_BEGUN || answer >= given || answer < p->fp)))
+            result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
+        else
+            result = wm_stack_room(rt, need);
+    }
+    if (!result && g->stack_refs)
+    {
+        if (!(refs = (uint8_t*)wm_engine_calloc(engine, stack_slots + 1u, 1)))
+            result = E_MEMORY_IN(engine);
+        else
         {
-            const WmCode* code = places[i].code;
-            size_t top = (size_t)places[i].fp + code->param_slots + code->local_slots + code->max_stack;
-            if (top > need)
-                need = top;
+            Refs r = {places, count, stack_slots, refs, 0};
+            result = find_refs(&r);
         }
-        if (depth > rt->max_frames || need > (size_t)(rt->stack_end - rt->stack))
-            result = wm_stack_room(rt, need, depth);
     }
     for (uint32_t i = 0; !result && i < stack_slots; ++i)
-        rt->stack[i] = get32(s);
+        rt->stack[i] = i < given ? get32(s) : 0;
     if (!result)
         result = s->error;
-    if (!result && WM_HAS_VALIDATION &&
-        (places[0].code != entry_func->code || places[0].inst != entry_func->instance))
-        result = WM_FAIL_IN(wm_runtime_engine(rt), SNAPSHOT_MISMATCH);
-    if (!result && g->stack_refs && !(refs = (uint8_t*)wm_engine_calloc(engine, stack_slots + 1u, 1)))
-        result = E_MEMORY_IN(wm_runtime_engine(rt));
-    if (!result && (WM_HAS_VALIDATION || refs))
-        result = walk(wm_runtime_engine(rt), places, depth + 1u, base, stack_slots, WM_HAS_VALIDATION, refs);
     /* Function references back from their numbers. */
     for (uint32_t i = 0; !result && refs && i < stack_slots; ++i)
         if (refs[i])
@@ -909,23 +843,47 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
             uintptr_t ref;
             for (uint32_t k = 1; k < WM_REF_SLOTS; ++k)
                 if (rt->stack[i + k])
-                    result = WM_FAIL_IN(wm_runtime_engine(rt), SNAPSHOT_MISMATCH);
+                    result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
             if (!result && !(result = get_ref_index(g, WM_FUNCREF, rt->stack[i], &ref)))
-                memcpy(&rt->stack[i], &ref, sizeof(ref) < WM_REF_SLOTS * 4u ? sizeof(ref) : WM_REF_SLOTS * 4u);
+                memcpy(&rt->stack[i], &ref, sizeof(ref));
             i += WM_REF_SLOTS - 1u;
         }
     if (!result)
     {
-        saved->entry = entry_func;
-        saved->base = rt->stack + base;
-        saved->entry_depth = 0;
-        saved->sp = rt->stack + stack_slots;
-        set_place(rt, &places[depth], &saved->code, &saved->inst, &saved->pc, &saved->st, &saved->fp);
-        for (uint32_t i = 0; i < depth; ++i)
+        const Place* p = &places[count - 1u];
+        uint32_t rp = rt->slots;
+        for (uint32_t i = 1; i < count; ++i)
         {
-            WmFrame* f = &rt->frames[i];
-            set_place(rt, &places[i], &f->code, &f->inst, &f->pc, &f->st, &f->fp);
+            const Place *to = &places[i], *by = to - 1;
+            uint32_t base = to->fp - by->fp;
+            uint32_t* a = rt->stack + (rp -= to->crossed ? WM_CROSSED : WM_CALLED);
+            a[0] = to->crossed ? WM_BACK : by->at;
+            a[1] = base;
+            if (to->crossed)
+            {
+                memcpy(a + 2, &by->inst, sizeof(WmInstance*));
+                a[4] = by->at, a[5] = by->stand.beside, a[6] = by->stand.slots;
+            }
+            else if (by->inst->module->loop->beside)
+                a[0] = WM_WAY(by->at - WM_ENTRY(by->inst->module, by->func), base), a[1] = by->stand.beside;
         }
+        f->in = p->inst;
+        f->rt = rt;
+        f->v = rt->stack;
+        f->cap = (uint16_t)rt->slots;
+        f->rp = (uint16_t)rp;
+        f->fp = (uint16_t)p->fp;
+        f->pos = (wm_place_t)p->at;
+        f->at_seg = p->place != NOT_BEGUN && !p->inst->module->loop->beside;
+        f->beside = p->place == NOT_BEGUN ? p->func : p->stand.beside;
+        f->sp = (uint16_t)(p->place == NOT_BEGUN ? WM_TO_BEGIN : p->fp + p->stand.slots);
+        WM_SAY(f->requested, 0);
+        rt->kept = (uint8_t)kept_fuel;
+        rt->answer = answer == WM_NONE ? 0 : (uint16_t)answer;
+        /* The call's function: its object, as the host called it. */
+        rt->entry = wm_instance_func(places[0].inst, places[0].func);
+        if (!rt->entry)
+            result = E_MEMORY_IN(engine);
     }
     wm_free(places);
     wm_free(refs);
@@ -933,7 +891,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
     {
         WmMemory* memory = g->memories[i];
         if (pages[i] != memory->pages && wm_memory_grow(memory, pages[i] - memory->pages) == WM_NONE)
-            result = E_MEMORY_IN(wm_runtime_engine(rt));
+            result = E_MEMORY_IN(engine);
     }
     wm_free(pages);
     if (result)
@@ -981,7 +939,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                     uint32_t n = length - k < sizeof(chunk) ? length - k : (uint32_t)sizeof(chunk);
                     get(s, chunk, n);
                     if (wm_memory_write(memory, (uint32_t)at + k, chunk, n))
-                        return E_MEMORY_IN(wm_runtime_engine(rt));
+                        return E_MEMORY_IN(engine);
                     k += n;
                 }
             }
@@ -1020,7 +978,7 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
                 return WM_FAIL_IN(wm_runtime_engine(rt), SNAPSHOT_MISMATCH);
             elems = (uintptr_t*)wm_realloc(t->elems, ((size_t)size + 1u) * sizeof(uintptr_t));
             if (!elems)
-                return E_MEMORY_IN(wm_runtime_engine(rt));
+                return E_MEMORY_IN(engine);
             t->elems = elems;
             t->size = size;
         }
@@ -1048,23 +1006,8 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         return s->error;
     for (uint32_t i = 0; i < g->count; ++i)
         g->insts[i]->started = 1;
-    rt->depth = depth;
-    rt->sp = saved->sp;
+    rt->trapped.in = NULL;
     rt->suspended = 1;
-#if WM_PREDECODE
-    saved->inplace = 0;
-    result = to_record(saved->code, saved->inst, &saved->pc, &saved->st, &saved->inplace, rt->makes_code);
-    for (uint32_t i = 0; !result && i < depth; ++i)
-        result = to_record(rt->frames[i].code, rt->frames[i].inst, &rt->frames[i].pc, &rt->frames[i].st, NULL,
-                           rt->makes_code);
-    if (result)
-    {
-        rt->depth = 0;
-        rt->sp = rt->stack;
-        rt->suspended = 0;
-        return result;
-    }
-#endif
     return 0;
 }
 
@@ -1073,7 +1016,7 @@ int wm_snapshot_read(WmRuntime* rt, WmInstance* inst, WmSnapshotRead read, void*
     Stream s = {NULL, read, context, 0, 0xFFFFFFFFu};
     Group g;
     int result;
-    if (rt->suspended || rt->depth || rt->nesting)
+    if (rt->suspended || rt->nesting)
         return WM_FAIL_IN(wm_runtime_engine(rt), SNAPSHOT_RUNTIME_NOT_RUNNING);
     if (wm_engine_of_store(rt->owned.store) != wm_engine_of_store(inst->owned.store))
         return WM_FAIL_IN(wm_runtime_engine(rt), SNAPSHOT_MISMATCH);
@@ -1084,3 +1027,21 @@ int wm_snapshot_read(WmRuntime* rt, WmInstance* inst, WmSnapshotRead read, void*
     group_free(&g);
     return result;
 }
+
+#else
+
+int wm_snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context)
+{
+    (void)inst, (void)write, (void)context;
+    return WM_FAIL_IN(wm_runtime_engine(rt), NO_SNAPSHOTS);
+}
+int wm_snapshot_write_state(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context)
+{
+    return wm_snapshot_write(rt, inst, write, context);
+}
+int wm_snapshot_read(WmRuntime* rt, WmInstance* inst, WmSnapshotRead read, void* context)
+{
+    (void)inst, (void)read, (void)context;
+    return WM_FAIL_IN(wm_runtime_engine(rt), NO_SNAPSHOTS);
+}
+#endif

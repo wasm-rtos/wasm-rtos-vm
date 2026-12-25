@@ -1,5 +1,5 @@
 ;; A program for fuzz_snapshot: stopped deep in a recursion through a
-;; table, with globals of three types, locals of i64 and f64 in every frame
+;; table, with globals of three types, locals of i64, f64 and funcref in frames
 ;; and writes to memory, so a snapshot of it has all of these to read back.
 (module
   (type $step (func (param i32) (result i32)))
@@ -14,10 +14,12 @@
     (global.set $sum (i64.add (global.get $sum) (i64.extend_i32_u (local.get $n))))
     (global.set $half (f64.add (global.get $half) (f64.const 0.5)))
     (i32.store (i32.and (i32.mul (local.get $n) (i32.const 4)) (i32.const 0xFFFC)) (local.get $n)))
-  (func $even (param $n i32) (result i32) (local $wide i64) (local $real f64)
+  (func $even (param $n i32) (result i32) (local $wide i64) (local $real f64) (local $next funcref)
+    (local.set $next (ref.func $odd))
     (call $count (local.get $n))
     (local.set $wide (i64.mul (i64.extend_i32_u (local.get $n)) (i64.const 3)))
     (local.set $real (f64.convert_i32_u (local.get $n)))
+    (table.set (i32.const 1) (local.get $next))
     (if (result i32) (i32.eqz (local.get $n))
       (then (i32.const 1))
       (else (i32.add

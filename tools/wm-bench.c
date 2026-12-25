@@ -66,7 +66,6 @@ static int resolve(void* c, const char* mo, uint32_t ml, const char* n, uint32_t
 int main(int argc, char** argv)
 {
     wm_part_attach(&wm_error_texts.part);
-    wm_fast_add();
     wm_paging_add();
     uint32_t slice = argc > 2 ? (uint32_t)atoi(argv[2]) : 10000u;
     FILE* f = fopen(argc > 1 ? argv[1] : "", "rb");
@@ -84,11 +83,9 @@ int main(int argc, char** argv)
     float score;
     if (!f)
     {
-        fprintf(stderr, "usage: %s program.wasm [slice] [code cache bytes]\n", argv[0]);
+        fprintf(stderr, "usage: %s program.wasm [slice]\n", argv[0]);
         return 2;
     }
-    if (argc > 3)
-        wm_code_cache_limit((size_t)strtoul(argv[3], NULL, 0));
     if (getenv("WM_BENCH_CLOCK_STEP"))
         g_clock_step = (uint32_t)strtoul(getenv("WM_BENCH_CLOCK_STEP"), NULL, 0);
     size = fread(bytes, 1, sizeof bytes, f);
@@ -124,7 +121,6 @@ int main(int argc, char** argv)
         printf("%llu instructions, %.3f ns each\n", (unsigned long long)instructions,
                (double)elapsed * 1e6 / (double)instructions);
     }
-    /* Side table, records and local offsets: the records only of the functions that ran. */
     printf("code %u bytes besides the module\n", wm_module_code_bytes(m));
     return 0;
 }

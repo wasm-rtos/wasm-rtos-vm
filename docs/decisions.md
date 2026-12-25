@@ -4903,3 +4903,246 @@ the test pagers keep copies by memory and index (`test/test.h`). Setting
 the copy bit was turned off once (swap, unstore and clean fail), and the
 kernel's lookup pointed at the wrong run once (five kernel paging tests
 fail).
+
+## 72. One loop: a tape of segments
+
+**Built**; since decision 73 the tape is one of two loops · 2026-12-24.
+Replaces the two loops (2, 3, 14, 15, 16, 28 and what of 8 and 13 is about
+them). How it works:
+[internals.md](internals.md#the-tape); the way there:
+[experiments.md](experiments.md#a-tape-of-segments).
+
+A module is translated whole when it loads, into segments of at most 32
+instructions; between two the state is WebAssembly's. One loop runs it on
+every board. The register loop, the loop in place, the code cache, its area
+and code images are gone.
+
+**Why.** For a real-time system a stop matters more than speed. The
+register loop translated at a function's first call and, stopped inside a
+segment, handed over to the loop in place; two loops had to agree in fuel,
+stops and snapshots.
+
+**What is lost.**
+
+- **RAM.** The whole tape is in RAM while the module is loaded: it is not
+  dropped when memory runs short, and does not run from flash. The loop in
+  place needed no RAM for code but its side table.
+- **An Uno.** 47,486 bytes of flash of the 32,256 there are, 30,162 before.
+- **Limits**: 4,000 slots of locals (50,000 before), 250 slots of
+  parameters, a function of 256 KB, a tape of a million words, a stack of
+  65,520 words.
+- **Snapshots** have a new format (4); older ones are refused. Builds with
+  another `WM_SEGMENT` do not read each other's.
+- **API**: `wm_fast`, `wm_code_cache_*`, `wm_code_area_bytes`,
+  `wm_code_allocator`, `wm_heap_code_allocator`, `wm_module_predecoded`,
+  `wm_set_makes_code`, `wm_code_images`, `wm_code_image_*`.
+
+**Measured.** CoreMark, the whole engine before and after.
+
+A computer, time (CoreMark a second, two runs):
+
+| | No fuel | Slices of 1,000 | Slices of 37 |
+|---|---:|---:|---:|
+| Register loop | 5,096, 5,129 | 3,240, 3,172 | 428, 446 |
+| Tape | 3,355, 3,394 | 2,990, 2,996 | 1,608, 1,623 |
+
+An emulated Cortex-M4, `-O2`, millions of estimated cycles (no waits of
+flash; a board is not measured with the whole engine yet):
+
+| | Load | Whole | Slices of 1,000 | Slices of 37 |
+|---|---:|---:|---:|---:|
+| Register loop | 1.17 | 119.5 | 189.6 | 1,864 |
+| In place | 1.14 | 433.7 | 437.9 | 546.4 |
+| Tape | 2.70 | 117.9 | 123.6 | 269.9 |
+| Tape, `WM_UNROLL=0` | 2.70 | 343.1 | 348.7 | 495.2 |
+
+The bench's whole image there: 93,920 bytes with the register loop, 55,680
+in place, 74,376 the tape, 66,984 with `WM_UNROLL=0`. Peak heap: 54,936,
+22,432 and 38,824 bytes.
+
+**Checked.** The spec suite, 27,724 of 27,724, in 14 builds under
+AddressSanitizer and UBSan. 23,000 random programs against the loops
+before: the same results, traps, fuel and memory. Calls of imports were
+first counted twice, which those programs, having none, could not show;
+`test/slices.c` now holds the fuel the loop in place counted.
+
+**Open.** The boards, the kernel (it uses the API that is gone), an Uno, a
+tape in flash, segments cut by time.
+
+## 73. Two loops, each a part
+
+**Decided.** The loop programs run in is a part a host lists: `wm_loop_tape`
+or `wm_loop_place`; one not listed is not linked. A module keeps the loop it
+was loaded with; with both listed, modules of both run in one engine and call
+one another. Results, fuel and snapshots are the same in both, and a program
+stopped in one goes on in the other, on any chip.
+
+- **The tape** (decision 72, its words now written as bytes: `wm_tape_code.h`)
+  is shorter than the WebAssembly it is made of, so it can lie over it
+  (`wm_module_load_over`). It is for boards with flash and RAM to spare.
+- **In place** the module's own bytes run, from flash or wherever they lie.
+  Beside them there are a few numbers a function and a table of where branches
+  go. It is for an Uno and other small boards.
+
+`WmLoop` is what a loop gives the rest of the engine: a function to prepare a
+module, one to run a fiber, and what only it knows of a place. Everything
+else is there once: the stack of calls, fuel, calls out of an instance, traps,
+memory, 64-bit numbers and floats, host functions, snapshots.
+
+**Why.** Neither loop alone is right everywhere: the tape's translator does
+not fit an Uno, and in place a program runs four to five times slower. Two
+engines side by side meant every change twice. The whole way here:
+[two-loops.md](two-loops.md); what was tried and lost, with its numbers:
+[experiments.md](experiments.md#from-one-tape-to-two-loops).
+
+**Against the two loops before**, the register loop with its cache and the one
+in place. Better:
+
+- **Stops.** Stopped after every 37 instructions, CoreMark took 15.5 times as
+  long as in one go; on the tape twice (a Black Pill, decision 72's tape).
+  Nothing is translated while a program runs, where a slice of 1,000
+  instructions could take 21.5 ms. A stop can be asked for from an interrupt.
+- **Speed.** CoreMark under the kernel: 14.57 to 19.44 on an ESP32, 11.00 to
+  12.00 on a Black Pill.
+- **RAM.** CoreMark took 22.8 KB besides its memory, 11.5 on the tape.
+- **One loop in a firmware.** The register loop needed the one in place beside
+  it: the Black Pill's checks were 214 KB and are 203 with the tape.
+
+Worse:
+
+- **A tape is in RAM** as long as its module is loaded; images of code in flash
+  are gone. From flash without RAM a program runs in place, 3.5 to 4 times
+  slower on those boards.
+- **A module is translated whole** as it loads. A large one of which little
+  runs can take more RAM than when only that was decoded.
+- **Limits** are narrower (below), snapshots of before are refused, and an
+  AVR's full set is 5.8% larger.
+
+The same: snapshots that go from loop to loop and from chip to chip, calls as
+deep in both loops, and the speed in place (3% more over nine programs than
+the engine before built without its register loop, two of them 9% less).
+
+**A place** in a snapshot is an offset in a function's bytes, the instruction
+it goes on with. The tape can stand only where a segment begins; a function
+another loop stopped elsewhere is made once more with a segment there. When
+the code lies over the module's bytes these are read again from where the
+host says (`wm_module_set_source`), a function at a time.
+
+**A stop from outside.** `wm_ask_stop` may be called from an interrupt or
+another core. The tape sees it at the next segment, for nothing: the table its
+operations are found by is exchanged. In place it is seen between two bites of
+fuel. Both within 32 instructions; memory in bulk stops between pieces of 256
+bytes. Not stopped inside of: `memory.grow`, the table instructions, the
+zeroing of a function's locals.
+
+**`WM_MORE`.** A host function that takes long does a piece a call; between two
+the program can be stopped, saved and moved.
+
+**`wm_answer`.** A host function may stop the program before it has its results
+(a wait). Where they go was the host's to remember, as an offset in the stack;
+but a frame of over 250 slots had six more in the tape than in place, so a
+program saved waiting in the one and gone on in the other got its answer in
+another value's slot. Now the runtime keeps the slot, and a snapshot carries
+it. Found by the kernel's test of a whole system going from loop to loop;
+`test/slices.c` moves a program that waits so, above such a frame and in it.
+
+**The same depth.** In the loops before calls went equally deep. In these, as
+first built, they did not, 575 on the tape against 383 in place of a small
+function in 4 KB: a program could work on one board and exhaust its stack on
+the next. Now every loop lays the stack out alike. A frame is the
+parameters, the locals and the most operands the function has, and in a frame
+of over 250 slots six more, which the tape needs; a call takes two words, one
+into another instance seven, on every chip, whatever its loop has to say there.
+It costs the tape 4 bytes of stack a call and no time, and snapshots lost what
+they did to leave a loop's own slots out. `test/depth.c` has the numbers, the
+same in both loops, with modules in both, and with pointers of 32 and 64 bits.
+Considered: the tape taking one word and counting two; one more load a call,
+and another number where frames of both loops are on one stack.
+
+How often a host's functions may call back in, one inside of another, is
+`WM_NESTED_CALLS`, 255: the count of them is a byte.
+
+**Programs of any size.** What loads in one loop loads in the other, else it
+could not go there; and nothing the loops before ran may be lost. Of 51
+programs of 300 KB to 26 MB they loaded (compilers, language runtimes,
+parsers), the tape refused 23 and in place 7: a call said in 20 bits where to
+come back to, so there was no code past 1 MB; and a jump on the tape is told
+in 16, so a function's code was at most 32 to 64 KB there. Now a call on the
+tape has a word for the place, as it takes two anyway, and in place a caller's
+place is from its function's start. A way too far for 16 bits goes by a jump
+of 32: a comparison becomes its opposite and leaps over that. All 51 load in
+both. The limits are the same for both, and checked in one place: 65,535
+functions, and as many imports; a function of 1 MB, of 250 slots of parameters
+and a frame of 4,000.
+
+It costs nothing: CoreMark takes 102.1 M cycles on an emulated Cortex-M4 where
+it took 102.5, and other programs' code is the same to the byte. Finding how
+short each jump can be is a loop of its own over the lengths now, where every
+operation was looked at again each time, so a module loads 7% faster, with a
+quarter less memory for it. `test/large.c` runs such programs, one with a
+function whose jumps of every kind are far, whole, in slices and from loop to
+loop; with every jump made far on purpose the spec suite, the tests and the
+fuzzers passed too. Considered: far jumps said in 16 bits by way of a piece in
+between, which has to be found a place; and the place in a program divided by
+four, which is 4 MB and code with holes.
+
+**Whose memory it is.** All that loading a module takes is charged to the
+store it is loaded for, what its loop makes of the code included: of
+CoreMark's 11.4 KB in the tape 9.6 were in nobody's account.
+
+**One NaN.** Every operation that gives a NaN gives the same one, so results
+are the same to the bit on every chip.
+
+**Measured.** An emulated Cortex-M4, `-O2`, estimated cycles, nine programs;
+geometric mean of speed against decision 72's tape in words:
+
+| | Speed | Engine's flash, `-O2` / `-Os` | Heap, CoreMark, less its memory |
+|---|---:|---:|---:|
+| Tape | 1.38 | 63.9 / 51.9 KB | 11.9 KB, 2.9 KB over the module's bytes |
+| In place | 0.30 | 38.1 / 31.7 KB | 7.2 KB |
+| Both listed | | 77.8 / 63.0 KB | |
+
+An Uno, in place, without validation, i64, reference types and snapshots
+(`WM_HAS_SNAPSHOTS 0`): 30,548 bytes of 30,720, 126 bytes of static RAM. An
+AVR's full set but for snapshots is larger than with decision 71's loop in
+place, 41,084 bytes against 38,836: stops asked for, memory in bulk in pieces,
+calls out of an instance that every loop shares.
+
+On a computer (arm64), CoreMark in slices of 10,000: 5.62 machine instructions
+each on the tape, 7.39 with the register loop before.
+
+**Checked.** The spec suite, 27,724 of 27,724, and the engine's tests in the
+tape, in place, and with modules in both by turns (`tools/loops.sh`).
+`test/slices.c` moves every call at every instruction from loop to loop;
+`test/group.c` a program and its library through all sixteen mixes. The
+fuzzer runs random modules in both loops and compares them. The kernel's 93
+tests pass in each loop; nine programs that wait in every way a program can
+went 73 times from a system with the one to a system with the other.
+
+**A paged memory in a snapshot** was read a byte at a time, each through the
+pager's tables, and what a program had never touched too: saving and loading
+a program of 384 KB of memory 12,108 times took 46 s where one block took 3.8.
+Now it is read a frame at a time and an untouched frame is passed over: 4.2 s,
+the same bytes. That a frame could not come back from storage was not told,
+and zeros were saved for it; the snapshot fails now (`test/swap.c`).
+
+**Open.** A snapshot from the tape holds the whole frame of the innermost
+function, slots nothing is in too, so the same state is not the same bytes in
+both. In place a function has at most 65,534 branches, of a table each. On 64
+bits a reference on the stack is as wide as a pointer, so with them calls go
+less deep there. A call a host's function makes back in has only the room the
+stack has grown to.
+
+**On boards.** A Black Pill (STM32F411, 100 MHz), under the kernel, `-O2`:
+CoreMark 12.00 on the tape and 3.04 in place, 11.00 with the register loop
+before; fib(24) 284, 963 and 304 ms. An ESP32 (240 MHz, code from flash, one
+layout, so a few percent say nothing): 19.44, 5.52 and 14.57; 165, 517 and
+194 ms. Before programs could be of any size the Black Pill had 12.25 and
+3.08, 276 and 929 ms: the frequent operations are the same instructions, but
+begin elsewhere in the flash's lines.
+
+**Real programs.** A C compiler of 24 MB, an assembler, a linker and an object
+copier, built as WebAssembly, run in both loops and give the same files as in
+another runtime, to the byte: 529 million instructions for a small program,
+0.5 s on the tape and 2.1 in place on a computer. The compiler went 60 times
+from loop to loop on the way, for the same result.

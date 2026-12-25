@@ -11,7 +11,7 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
   WebAssembly instruction of the module. Programs are not rewritten or
   instrumented on a computer first: any `.wasm` from any compiler is
   counted, and the same program uses the same fuel on every device.
-- **Every instruction boundary is a safe point.** A call stops when the
+- **A call stops anywhere.** It stops exactly at the instruction where the
   fuel runs out, when a host function asks (`wm_yield`), or when memory it
   touches is still on its way from storage. Everything about the stopped
   program is plain data in the runtime: no host stack, no native state.
@@ -24,24 +24,20 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
   frames (4 KiB by default) and a pager of the host's moves them to an SD
   card, SPI RAM, FRAM or flash and back, in the background if it can. A
   program sees nothing but time.
-- **Code as a cache.** With the fast loop listed (`wm_fast`;
-  a host that does not list it carries none of it, about 37 KB of flash on
-  a Cortex-M4, and runs every module in place), a function is decoded for
-  it at its first call, and the decoded form is dropped again when memory runs short, so
-  only the code that runs takes RAM, and a board too small for all of it
-  still runs fast. Written once to flash or PSRAM as a code image, the
-  decoded code runs from there with no RAM at all (CoreMark 3% slower on
-  an ESP32), and RAM holds copies of the hot functions only.
-- **Built from parts.** A host lists what it is made of: the fast loop,
-  paging, tables of host functions, lists inside lists (a board, a set of
+- **Two loops to choose from, one behaviour.** A host lists the loop its
+  programs run in: `wm_loop_tape` translates a module as it loads, the
+  fastest; `wm_loop_place` runs the module's bytes as they are, from flash,
+  the smallest (an Uno). Results, fuel and snapshots are the same: a program
+  stopped in one goes on in the other, on another board. One not listed is
+  not linked.
+- **Built from parts.** A host lists what it is made of: paging, tables of host functions, lists inside lists (a board, a set of
   libraries); what no list names is not linked. Host functions are listed
   by module, name and signature and made once for every module.
-- **Small.** On an ATmega328P (Uno): 38.2 KB of flash and 82 B of static
-  RAM for the whole standard; less without the parts a program does not
-  need. Values live in 32-bit slots, so stacks stay small on 8- and 32-bit
-  chips.
+- **Small values.** Values live in 32-bit slots, so stacks stay small on 8-
+  and 32-bit chips.
 
-How these work inside: [docs/internals.md](docs/internals.md).
+How these work inside: [docs/internals.md](docs/internals.md). How it came to
+have two loops: [docs/two-loops.md](docs/two-loops.md).
 
 ## Status
 
@@ -92,35 +88,27 @@ checks build it).
 | `WM_HAS_I64` | 1 | 64-bit integers |
 | `WM_HAS_REF_TYPES` | 1 | reference types and table instructions (`call_indirect` stays) |
 | `WM_HAS_VALIDATION` | 1 | check modules as the standard requires; 0 trusts them (smaller, faster to load) |
-| `WM_SMALL_PROGRAMS` | 0 | 1: programs below 64 KiB, the side table and a block's counts in 16 bits a field, half the RAM |
-| `WM_PREDECODE` | as `WM_COMPUTED_GOTO` | the register loop can be listed (`wm_fast`): 2–3 times faster than in place, costs RAM for decoded code; linked only when listed |
-| `WM_COMPUTED_GOTO` | 1 where the compiler speaks GNU C | dispatch by computed goto; 0: a `switch`, smaller |
-| `WM_INLINE_OPS` | 1 | numeric functions built into the loop; 0: one copy of each, smaller, and a compact loop where code runs through a small cache |
-| `WM_FUSE` | 1 | the loop in place fuses the commonest pairs: faster on microcontrollers, 0 faster where branch prediction makes dispatch cheap |
+| `WM_HAS_SNAPSHOTS` | 1 | snapshots and `wm_module_stack_need`; 0 leaves out what loops carry for them |
+| `WM_SMALL_PROGRAMS` | 0 | 1: programs below 64 KiB, places and counts in 16 bits |
+| `WM_COMPUTED_GOTO` | as `WM_UNROLL` where the compiler speaks GNU C | dispatch by computed goto; 0: a `switch`, about 3 KB smaller on a Cortex-M4, the tape 1.2 times slower, in place 2.1 times |
+| `WM_UNROLL` | 1 | 0: the smallest build: no computed goto, and in place immediates and memory are read a byte at a time, 2.2 times slower on a Cortex-M4 |
+| `WM_SEGMENT` | 32 | the most instructions between two places a stop asked for from outside is seen at, up to 60; a snapshot moves between builds that agree on it |
 | `WM_HOT` | empty | an attribute for the interpreter's loop (a section in fast RAM, say) |
-| `WM_IMM` | empty | how a short immediate is read: `WM_ALWAYS_INLINE` where calls cost much |
 | `WM_ROM`, `WM_ROM8`, `WM_ROM32`, `WM_RD8` | plain | where tables are placed and how they and a module's bytes are read (flash plain loads cannot reach) |
-| `WM_STACK_START` | 512 | bytes a runtime's stack starts at (its frames at a 32nd), doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
+| `WM_NESTED_CALLS` | 255 | calls in progress at once on a runtime: the host's and those its functions make back into the program, each on C's stack (about 350 bytes on a Cortex-M4); one more traps |
+| `WM_STACK_START` | 512 | bytes a runtime's stack starts at doubled as calls need up to what it was given; 0: all of it at once, no growing built in |
 | `WM_FRAME_SIZE` | 4096 | frame size of paged memory, a power of two from 256 to 65536, when paging is listed (`wm_paging`, linked only then); 0: memory always in one block, no paging built in |
 | `WM_MAX_PAGES` | 65536 (65535 with 32-bit pointers) | a memory grows no further than this many 64 KiB pages |
 | `WM_TLB_ENTRIES` | 16 | entries of the TLB that caches paged memories' frames, a power of two |
 | `WM_HEAP_MAX_LOG2` | 32; 24 with 32-bit `size_t`, 16 with 16-bit | the sizes `wm_heap` handles, up to 2^this bytes |
 | `WM_HEAP_ALIGN_LOG2` | 3 | `wm_heap`'s blocks aligned to 2^this bytes (1 or 2 on AVR) |
 | `WM_HEAP_SL_LOG2` | 4 | `wm_heap`'s size classes per power of two, as a power of two; fewer, a smaller control |
-| `WM_CODE_SLACK` | 64 | 32-bit cells a chunk of the code area keeps unused at its top before they go back |
-| `WM_REG_PENDING` | 128 | values a translation keeps pending before it writes them to their slots |
 
 A module that needs a part left out is refused when it loads, with
 `-WM_EUNSUPPORTED`.
 
-Flash and static RAM on AVR (ATmega328P, `tools/avr-size.sh` with its set; 1 KB is 1000 bytes):
-
-| Build | Flash | RAM |
-|---|---|---|
-| WebAssembly 2.0, extended constant expressions | 38.2 KB | 82 B |
-| without i64 and reference types | 33.2 KB | 82 B |
-| without validation | 34.6 KB | 82 B |
-| without validation, i64 and reference types (an Uno's) | 29.9 KB | 82 B |
+Flash on AVR (ATmega328P, `tools/avr-size.sh` with its set): 47.5 KB without
+validation, i64 and reference types. It does not fit an Uno (32 KB) yet.
 
 Errors carry no text unless `wm_error_texts` is listed (decision 37): a
 build that lists it has the engine's texts in flash (and, on AVR, in RAM).
@@ -139,8 +127,8 @@ in [wasm-rtos-examples](https://github.com/wasm-rtos/wasm-rtos-examples):
 What a host calls to run programs, with every type, constant and
 structure it needs. `wm.h` and `wm_wasi.h` describe each call in detail,
 and also hold what only a kernel or a linker of modules uses (a store's
-byte count, swapping a whole program out, many stores' bookkeeping, the
-code cache's tuning, reading a module's imports one by one).
+byte count, swapping a whole program out, many stores' bookkeeping,
+reading a module's imports one by one).
 
 ### Results and types
 
@@ -151,7 +139,7 @@ code cache's tuning, reading a module's imports one by one).
 #define WM_ENOMEM        4      /* out of memory or of call stack */
 #define WM_EUNSUPPORTED 13      /* not in this build, not listed, or not in this state */
 #define WM_EBADPROGRAM  15      /* a module malformed or invalid */
-#define WM_EMISMATCH    19      /* a snapshot or code image of another module or build */
+#define WM_EMISMATCH    19      /* a snapshot of another module or build */
 #define WM_ETRAPPED     20      /* a program's call trapped */
 #define WM_EUNLINKABLE  25      /* a module's imports cannot be linked */
 /* ... the rest in wm.h: WM_EFAULT to WM_EIO */
@@ -159,7 +147,7 @@ code cache's tuning, reading a module's imports one by one).
 #define WM_STOP_FUEL     1      /* a call stopped: out of fuel */
 #define WM_STOP_YIELD    2      /* a host function yielded */
 #define WM_STOP_PAGE     3      /* a frame of its memory is on its way; wm_resume once loaded */
-#define WM_STOP_MEMORY   4      /* no heap for its code; wm_resume once there may be */
+#define WM_STOP_MEMORY   4      /* no heap for its stack; wm_resume once there may be */
 
 int         wm_fail(int code, uint32_t reason);   /* keeps reason, returns -code: how every brick fails */
 uint32_t    wm_last_reason(void);                 /* why the last call failed: WM_REASON_... (wm_reasons.def) */
@@ -219,6 +207,11 @@ typedef struct WmStoreLimit { WmPart part; WmStoreGrowing growing; } WmStoreLimi
 int      wm_module_load(WmModule** out, WmStore* store, const uint8_t* bytes, uint32_t size);
 /* Shared in engine: any store of that engine instantiates it, another engine's refuses (decision 66). */
 int      wm_module_load_in(WmEngine* engine, WmModule** out, const uint8_t* bytes, uint32_t size);
+/* Of bytes that may be written: the tape goes over the functions, so it takes next to no RAM of its own. */
+int      wm_module_load_over(WmModule** out, WmStore* store, uint8_t* bytes, uint32_t size);
+/* Where such a module's bytes can be read again (its file), for a snapshot another loop made; without it that is refused. */
+typedef int WmModuleRead(void* context, uint32_t offset, void* to, uint32_t size);
+void     wm_module_set_source(WmModule* module, WmModuleRead* read, void* context);
 WmEngine* wm_module_engine(const WmModule* module);   /* its store's, or the one it is shared in */
 void     wm_module_free(WmModule* module);
 /* The type a function import declares, for a resolver that makes the function: 0 when it is not one. */
@@ -250,7 +243,7 @@ WmMemory* wm_instance_memory(const WmInstance* instance);
 ```c
 static const WmHostImport functions[] = { { "led", "v(i)", led }, { "millis", "i()", millis } };
 static const WmHostImports env = { &wm_host_imports, "env", functions, WM_COUNT(functions), NULL };
-static const WmPart* const parts[] = { &wm_fast, &wm_paging, &env.part };
+static const WmPart* const parts[] = { &wm_loop_tape, &wm_paging, &env.part };
 
 wm_parts_attach(parts, WM_COUNT(parts));   /* in order, allocators first; an error undoes the call's parts */
 wm_instance_new(&inst, store, module, rt, wm_host_imports_resolve, module);
@@ -276,15 +269,16 @@ int            wm_part_attach(const WmPart* part);    /* later: seen by modules 
 int            wm_part_detach(const WmPart* part);    /* one attached alone, whose kind can detach */
 void           wm_parts_detach_all(void);             /* the last first */
 const WmPart*  wm_part_failed(void);                  /* the part whose attach failed; (*part)->name its kind */
-/* The same for another engine (wm_engine_new): its own allocators, imports, loop; detached when it is freed. */
+/* The same for another engine (wm_engine_new): its own allocators, imports; detached when it is freed. */
 int            wm_parts_attach_in(WmEngine* engine, const WmPart* const* parts, uint32_t count);
 int            wm_part_attach_in(WmEngine* engine, const WmPart* part);
 int            wm_part_detach_in(WmEngine* engine, const WmPart* part);
 const WmPart*  wm_part_failed_in(const WmEngine* engine);
 
-extern const WmPart wm_fast, wm_paging;               /* the register loop, paging: kinds alone */
+extern const WmPart wm_loop_tape, wm_loop_place;       /* the loop modules are loaded for: one is needed */
+extern const WmPart wm_paging;                        /* paging: a kind alone */
 typedef struct WmPartList { WmPart part; const WmPart* const* parts; uint32_t count; } WmPartList;   /* wm_part_list */
-typedef struct WmAllocatorPart { WmPart part; WmAllocator allocator; } WmAllocatorPart;  /* wm_allocator, wm_code_allocator */
+typedef struct WmAllocatorPart { WmPart part; WmAllocator allocator; } WmAllocatorPart;  /* wm_allocator */
 typedef struct WmHeapPart { WmPart part; void* memory; size_t bytes; } WmHeapPart;       /* wm_heap (wm_heap.h) */
 
 /* Host functions: signature "r(pp)", r and p one of i (i32), I (i64), f (f32), F (f64), v (no result). */
@@ -366,10 +360,10 @@ int      wm_table_set(WmTable* table, uint32_t index, WmFunc* func);
 
 ```c
 /* stack_bytes and max_frames are what it may grow to: it starts at WM_STACK_START and grows as calls need */
-WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);
+WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames);   /* values and locals, and calls' return addresses beside them, 8 bytes each; 0: among them */
 void       wm_runtime_free(WmRuntime* runtime);
 uint8_t*   wm_runtime_stack(const WmRuntime* runtime, uint32_t* bytes);   /* the stack now; it moves when it grows */
-uint32_t   wm_runtime_stack_peak(const WmRuntime* runtime);               /* the most bytes of it calls have written */
+uint32_t   wm_runtime_stack_peak(const WmRuntime* runtime);               /* the most bytes of it calls have taken, return addresses too */
 
 int      wm_call(WmRuntime* runtime, WmFunc* func, const uint32_t* args, uint32_t* results);
 int      wm_resume(WmRuntime* runtime, uint32_t* results);   /* go on after a stop */
@@ -380,9 +374,12 @@ void     wm_disable_fuel(WmRuntime* runtime);
 uint32_t wm_get_fuel(const WmRuntime* runtime);
 int      wm_is_fuel_enabled(const WmRuntime* runtime);
 
+void     wm_ask_stop(WmRuntime* runtime);                    /* from an interrupt, a timer, another core: WM_STOP_YIELD within 32 instructions */
 int      wm_yield(WmRuntime* runtime);                       /* from a host function: stop after it */
+uint32_t* wm_answer(WmRuntime* runtime);                     /* where its results go, for one that has them only later */
 int      wm_trap(WmRuntime* runtime, int trap);               /* from a host function: trap after it (a failure, wm_fail) */
-
+/* What a long host function returns while it has more to do: it is called again with its slots as it left them, and may be stopped between. */
+#define WM_MORE 5
 
 uint32_t    wm_trace(const WmRuntime* runtime, WmTraceFrame* out, uint32_t max);   /* after a trap: module, index */
 const char* wm_func_name(const WmModule* module, uint32_t index, uint32_t* length);
@@ -451,22 +448,12 @@ uint8_t* wm_frame_get(void);
 void     wm_frame_put(uint8_t* frame);
 ```
 
-### Allocation and code in flash
+### Allocation
 
 ```c
 typedef void* (*WmAllocator)(void* ptr, size_t size);   /* realloc; size 0 frees */
-/* WmAllocatorPart, anywhere in a list, before anything is allocated: every allocation of the engine from the host's heap (wm_code_allocator: code);
- * WmHeapPart: the engine's own heap in memory the host gives, both allocators (wm_heap.h) */
-void   wm_code_cache_limit(size_t bytes);               /* RAM for decoded code; 0: as much as memory allows */
-
-/* Code images: a module's decoded code written once to storage the processor reads (flash, PSRAM), then run from there. */
-int      wm_code_image_write(WmModule* module, WmSnapshotWrite write, void* context);
-int      wm_code_image_map(WmModule* module, const void* image, uint32_t size);   /* 4-byte aligned */
-extern const char wm_code_image_invalid[];   /* another module or build, or damaged: write a new one */
-/* Whoever keeps images is told of every module loaded (map or note it) and freed (forget it); not listed: none.
-   An object of kind wm_code_images: loaded(module, bytes) v(hb), freed(module) v(H), both needed. The bytes
-   live as long as the module. */
-enum { WM_CODE_LOADED, WM_CODE_FREED };
+/* WmAllocatorPart, anywhere in a list, before anything is allocated: every allocation of the engine from the host's heap;
+ * WmHeapPart: the engine's own heap in memory the host gives (wm_heap.h) */
 ```
 
 ### WASI without files (`wm_wasi.h`)
@@ -509,7 +496,7 @@ checks that they are only added.
 ## Tests
 
 [docs/testing.md](docs/testing.md): the spec suite, fuel, snapshots
-between builds, swapping, the code cache and the wasm-rtos kernel's tests,
+between builds, swapping and the wasm-rtos kernel's tests,
 all run by `tools/check.sh`.
 
 ## License

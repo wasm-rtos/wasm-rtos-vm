@@ -1,7 +1,7 @@
 /*
  * Parts (decision 35): what is attached, kinds marked first before the
- * others whatever the order of a list (decision 38), lists of parts as one part, and the engine's own parts (the fast loop, paging,
- * allocators, the profile, the pager, code images, the store's limit).
+ * others whatever the order of a list (decision 38), lists of parts as one part, and the engine's own parts (paging,
+ * allocators, the profile, the pager, the store's limit).
  * Each kind attaches its parts itself: nothing here knows any kind but the
  * list.
  */
@@ -262,21 +262,13 @@ const WmPartKind wm_part_list = {.name = "part list", .attach = list_attach, .de
 
 /* ---- The engine's own parts ---------------------------------------------------------------------------------- */
 
-static int fast_attach(WmEngine* engine, const WmPart* part)
-{
-    (void)part;
-    return wm_fast_add_in(engine);
-}
-
 static int paging_attach(WmEngine* engine, const WmPart* part)
 {
     (void)part;
     return wm_paging_add_in(engine);
 }
 
-static const WmPartKind fast_kind = {.name = "fast loop", .attach = fast_attach};
 static const WmPartKind paging_kind = {.name = "paging", .attach = paging_attach};
-const WmPart wm_fast = &fast_kind;
 const WmPart wm_paging = &paging_kind;
 
 /* Before the first allocation, and once: a block is freed by the allocator that made it. */
@@ -285,26 +277,7 @@ static int allocator_attach(WmEngine* engine, const WmPart* part)
     return wm_allocator_bind(engine, ((const WmAllocatorPart*)part)->allocator, NULL);
 }
 
-static int code_allocator_attach(WmEngine* engine, const WmPart* part)
-{
-#if WM_PREDECODE
-    WmAllocator allocator = ((const WmAllocatorPart*)part)->allocator;
-    /* Live chunks must be resized and freed by the allocator that made them. */
-    if (allocator != engine->code_cache.allocator && engine->code_area.bytes)
-    {
-        engine->last_reason = WM_REASON_ALLOCATOR_COMES_FIRST;
-        return -WM_EUNSUPPORTED;
-    }
-    engine->code_cache.allocator = allocator;
-#else
-    (void)engine;
-    (void)part;
-#endif
-    return 0;
-}
-
 const WmPartKind wm_allocator = {.name = "allocator", .attach = allocator_attach, .first = 1};
-const WmPartKind wm_code_allocator = {.name = "code allocator", .attach = code_allocator_attach, .first = 1};
 
 static int profile_attach(WmEngine* engine, const WmPart* part)
 {
@@ -358,26 +331,6 @@ static int frame_pool_detach(WmEngine* engine, const WmPart* part)
 }
 
 const WmPartKind wm_frame_pool = {.name = "frame pool", .attach = frame_pool_attach, .detach = frame_pool_detach};
-
-static int code_images_attach(WmEngine* engine, const WmPart* part)
-{
-    const WmObject* images = (const WmObject*)part;
-    if (!images->calls[WM_CODE_LOADED] || !images->calls[WM_CODE_FREED])
-        return WM_FAIL_IN(engine, OBJECT_METHOD_MISSING);
-    engine->code_images = images;
-    return 0;
-}
-
-static int code_images_detach(WmEngine* engine, const WmPart* part)
-{
-    if (engine->code_images == (const WmObject*)part)
-        engine->code_images = NULL;
-    return 0;
-}
-
-static const WmMethod code_images_methods[] = {{"loaded", "v(hb)"}, {"freed", "v(H)"}};
-const WmPartKind wm_code_images = {.name = "code images", .attach = code_images_attach, .detach = code_images_detach,
-                                   .methods = code_images_methods, .method_count = WM_COUNT(code_images_methods)};
 
 static int store_limit_attach(WmEngine* engine, const WmPart* part)
 {

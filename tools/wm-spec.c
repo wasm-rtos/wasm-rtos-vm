@@ -67,83 +67,7 @@ static WmInstance* g_current;
 static WmModule* g_modules[MAX_INSTANCES];
 static int g_module_count;
 static uint8_t* g_bytes[MAX_INSTANCES];
-#ifdef WM_SPEC_IMAGE
-/*
- * -DWM_SPEC_IMAGE: every module's code image written and mapped before its
- * instance; 1 runs every function from the image (the cache gets no
- * memory), 2 copies them in through a cache of one byte.
- */
-static uint32_t* g_images[MAX_INSTANCES];
-static uint32_t g_image_size;
-static int g_code_refused;
 
-static void* code_allocator(void* ptr, size_t size)
-{
-    if (!size)
-    {
-        free(ptr);
-        return NULL;
-    }
-    return g_code_refused ? NULL : realloc(ptr, size);
-}
-
-static int image_put(void* context, const void* data, uint32_t size)
-{
-    uint32_t** image = (uint32_t**)context;
-    uint32_t* grown = (uint32_t*)realloc(*image, g_image_size + size);
-    if (!grown)
-        return wm_fail(WM_ENOMEM, WM_REASON_NONE); /* out of memory for an image */
-    memcpy((uint8_t*)grown + g_image_size, data, size);
-    *image = grown;
-    g_image_size += size;
-    return 0;
-}
-
-/* The module's image, written and mapped; a module that cannot be predecoded goes on without. */
-static void map_image(WmModule* module, uint32_t at)
-{
-    int result;
-    g_code_refused = 0;
-    g_image_size = 0;
-    result = wm_code_image_write(module, image_put, &g_images[at]);
-    if (!result && (result = wm_code_image_map(module, g_images[at], g_image_size)))
-        printf("error image: %s\n", text_of(result));
-    g_code_refused = WM_SPEC_IMAGE == 1;
-}
-#endif
-
-#ifdef WM_SPEC_IN_PLACE
-/*
- * -DWM_SPEC_IN_PLACE (decision 21): 1, the runtime makes no records, so
- * every function runs in place by itself; 2, each call at random as usual,
- * making no records, or with every allocation for records refused (after
- * the module's predecoding was tried), so the records of earlier calls stay
- * and functions with records and functions in place call each other.
- */
-static int g_refusing;
-static uint32_t g_random = 12345u;
-
-static void* refusing_allocator(void* ptr, size_t size)
-{
-    if (!size)
-    {
-        free(ptr);
-        return NULL;
-    }
-    return g_refusing ? NULL : realloc(ptr, size);
-}
-
-static void call_mode(void)
-{
-    uint32_t mode;
-    if (WM_SPEC_IN_PLACE != 2)
-        return;
-    g_random = g_random * 1103515245u + 12345u;
-    mode = (g_random >> 16) % 3u;
-    wm_set_makes_code(g_runtime, mode != 1u);
-    g_refusing = mode == 2u;
-}
-#endif
 
 static WmFunc* g_print[8];
 static WmGlobal* g_globals[4];
@@ -338,7 +262,13 @@ static void command(char* line)
             printf("error cannot read %s\n", words[1]);
             return;
         }
-        result = wm_module_load(&module, NULL, bytes, size);
+        result = 
+#ifdef OVER
+            wm_module_load_over(&module, NULL, bytes, size)
+#else
+            wm_module_load(&module, NULL, bytes, size)
+#endif
+            ;
         if (result || words[0][0] == 'c')
         {
             printf(result ? "error %s\n" : "ok\n", result ? text_of(result) : "");
@@ -348,9 +278,6 @@ static void command(char* line)
             return;
         }
         g_modules[g_module_count] = module;
-#ifdef WM_SPEC_IMAGE
-        map_image(module, g_module_count);
-#endif
         g_bytes[g_module_count++] = bytes;
         result = wm_instance_new(&instance, test_store(), module, g_runtime, resolve, NULL);
         if (result)
@@ -441,13 +368,7 @@ static void command(char* line)
                     at += WM_REF_SLOTS;
                 }
             }
-#ifdef WM_SPEC_IN_PLACE
-            call_mode();
-#endif
             result = wm_call(g_runtime, f, args, results);
-#ifdef WM_SPEC_IN_PLACE
-            g_refusing = 0;
-#endif
             if (result)
             {
                 printf("error %s\n", text_of(result));
@@ -573,7 +494,6 @@ int main(void)
 {
     wm_part_attach(&wm_error_texts.part);
 #ifndef WM_SPEC_BARE
-    wm_fast_add();
     wm_paging_add();
 #endif
     static char line[1 << 20];
@@ -581,22 +501,7 @@ int main(void)
     wm_set_pager(&g_test_pager);
     atexit(show_paging);
 #endif
-#ifdef WM_SPEC_CODE_LIMIT
-    /* -DWM_SPEC_CODE_LIMIT=bytes: a code cache that small; 1 keeps only the records of functions on the stack. */
-    wm_code_cache_limit(WM_SPEC_CODE_LIMIT);
-#endif
-#ifdef WM_SPEC_IMAGE
-    wm_set_code_allocator(code_allocator);
-    if (WM_SPEC_IMAGE == 2)
-        wm_code_cache_limit(1);
-#endif
     g_runtime = wm_runtime_new(test_store(), 64u * 1024u, 1000u);
-#ifdef WM_SPEC_IN_PLACE
-    if (WM_SPEC_IN_PLACE == 1)
-        wm_set_makes_code(g_runtime, 0);
-    else
-        wm_set_code_allocator(refusing_allocator);
-#endif
     make_spectest();
     setvbuf(stdout, NULL, _IOLBF, 0);
     while (fgets(line, sizeof(line), stdin))

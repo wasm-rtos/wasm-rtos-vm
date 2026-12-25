@@ -12,7 +12,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     WmRuntime* rt;
     int r;
     fuzz_init();
-    if (fuzz_instantiate(data, size, 0, &imports, &inst))
+    if (fuzz_instantiate(data, size, &imports, &inst))
         return 0;
     rt = wm_runtime_new(test_store(), 64u * 1024u, 1000u);
     if (!rt)

@@ -3,26 +3,32 @@
  * call's result or trap, on the fuel spent by calls that did not trap, and
  * at the end on its exported globals and every byte of its memory.
  *
- *   FAST     predecoded, each call in one slice of fuel
- *   IN_PLACE the loop over the module's bytes
- *   SLICED   predecoded, in small slices; at the first stop of each call a
- *            snapshot is written and read into a fresh runtime, which goes on
+ *   WHOLE   each call in one slice of fuel
+ *   STEPS   an instruction at a time
+ *   SLICED  in small slices; at the first stops of each call a snapshot is
+ *           written and read into a fresh runtime, which goes on
+ *
+ * WHOLE in the tape, STEPS in place, SLICED in the one or the other as the
+ * input says: so the two loops must agree too, also in how deep calls go.
+ * Only a module one of them has no room for is not compared.
  *
  * A difference aborts: one of them is wrong, whichever is right.
  */
 #include <stdio.h>
 
 #include "fuzz.h"
+#include "../loop.h"
 
 enum
 {
-    FAST,
-    IN_PLACE,
+    WHOLE,
+    STEPS,
     SLICED,
     WAYS
 };
 
 #define FUZZ_CALLS 32u
+#define SNAPSHOTS 8
 
 typedef struct Call
 {
@@ -125,7 +131,7 @@ static uint64_t globals_hash(WmInstance* inst)
     return h;
 }
 
-/* One call with FUZZ_FUEL in slices of slice (0: one slice), a snapshot at its first stop if asked. */
+/* One call with FUZZ_FUEL in slices of slice (0: one slice), a snapshot at each of its first stops. */
 static void call(WmRuntime** rt, WmInstance* inst, WmFunc* f, uint32_t slice, int snapshot, Call* out)
 {
     uint32_t args[FUZZ_RESULT_SLOTS] = {0};
@@ -141,7 +147,7 @@ static void call(WmRuntime** rt, WmInstance* inst, WmFunc* f, uint32_t slice, in
         {
             Buffer b = {NULL, 0, 0};
             WmRuntime* fresh;
-            snapshot = 0;
+            --snapshot;
             if (!wm_snapshot_write(*rt, inst, buffer_write, &b) && (fresh = wm_runtime_new(test_store(), 64u * 1024u, 1000u)))
             {
                 int read = wm_snapshot_read(fresh, inst, buffer_read, &b);
@@ -176,7 +182,7 @@ static void run(const uint8_t* data, size_t size, int way, uint32_t slice, Outco
     WmInstance* inst;
     WmRuntime* rt;
     memset(o, 0, sizeof(*o));
-    o->instantiated = fuzz_instantiate(data, size, way == IN_PLACE, &imports, &inst);
+    o->instantiated = fuzz_instantiate(data, size, &imports, &inst);
     o->instantiated_why = o->instantiated < 0 ? wm_last_reason() : 0;
     if (o->instantiated)
         return;
@@ -195,7 +201,7 @@ static void run(const uint8_t* data, size_t size, int way, uint32_t slice, Outco
             wm_runtime_free(rt);
             if (!(rt = wm_runtime_new(test_store(), 64u * 1024u, 1000u)))
                 break;
-            call(&rt, inst, f, way == SLICED ? slice : 0, way == SLICED, &o->calls[o->call_count++]);
+            call(&rt, inst, f, way == SLICED ? slice : way == STEPS ? 1u : 0, way == SLICED ? SNAPSHOTS : 0, &o->calls[o->call_count++]);
         }
         if (rt)
             wm_runtime_free(rt);
@@ -210,8 +216,8 @@ static int same_result(int a, uint32_t why_a, int b, uint32_t why_b) { return a 
 
 static void differ(int way, const char* what, uint32_t at)
 {
-    static const char* const names[] = {"predecoded", "in place", "in slices with a snapshot"};
-    fprintf(stderr, "fuzz_diff: %s and %s differ: %s (call %u)\n", names[FAST], names[way], what, at);
+    static const char* const names[] = {"whole", "an instruction at a time", "in slices with a snapshot"};
+    fprintf(stderr, "fuzz_diff: %s and %s differ: %s (call %u)\n", names[WHOLE], names[way], what, at);
     for (int w = 0; w < WAYS; ++w)
     {
         const Outcome* o = &g_outcomes[w];
@@ -222,18 +228,31 @@ static void differ(int way, const char* what, uint32_t at)
     abort();
 }
 
+/* A limit of a loop's own, or no memory: says nothing of the other. */
+static int is_limit(int r, uint32_t why)
+{
+    return r < 0 && (why == WM_REASON_FRAME_TOO_LARGE || why == WM_REASON_FUNCTION_TOO_LARGE || why == WM_REASON_TOO_MANY_LOCALS ||
+                     why == WM_REASON_PROGRAM_TOO_BIG || why == WM_REASON_OPERAND_TOO_LARGE || why == WM_REASON_OUT_OF_MEMORY);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     /* Slices of 7 to 103 instructions, chosen by the input. */
     uint32_t slice = 7u + (size ? data[size / 2u] % 97u : 0u);
     fuzz_init();
     for (int way = 0; way < WAYS; ++way)
+    {
+        test_set_loop(way == WHOLE || (way == SLICED && size && data[size - 1u] & 1u) ? &wm_loop_tape : &wm_loop_place);
         run(data, size, way, slice, &g_outcomes[way]);
+        if (is_limit(g_outcomes[way].instantiated, g_outcomes[way].instantiated_why))
+            return 0;
+    }
     for (int way = 1; way < WAYS; ++way)
     {
-        const Outcome* a = &g_outcomes[FAST];
+        const Outcome* a = &g_outcomes[WHOLE];
         const Outcome* b = &g_outcomes[way];
-        if (!same_result(a->instantiated, a->instantiated_why, b->instantiated, b->instantiated_why))
+        /* A module refused is refused by both; which of its faults is met first is each loop's own. */
+        if (a->instantiated != b->instantiated)
             differ(way, "instantiation", 0);
         if (a->call_count != b->call_count)
             differ(way, "number of calls", 0);
@@ -241,6 +260,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         {
             const Call* x = &a->calls[c];
             const Call* y = &b->calls[c];
+            if (is_limit(x->r, x->why) || is_limit(y->r, y->why))
+                return 0;
             if (!same_result(x->r, x->why, y->r, y->why))
                 differ(way, "result or trap", c);
             /* After a trap the fuel left is not defined (wm.h). */
@@ -248,6 +269,9 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
                 differ(way, "fuel spent", c);
             if (!x->r && memcmp(x->results, y->results, x->result_slots * sizeof(uint32_t)))
                 differ(way, "results", c);
+            /* Out of all its fuel: the tape stands where it could not pay a segment, in place at the very instruction. */
+            if (x->r == WM_STOP_FUEL)
+                return 0;
         }
         if (a->globals != b->globals)
             differ(way, "exported globals", 0);

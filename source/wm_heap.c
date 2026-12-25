@@ -523,9 +523,6 @@ static int heap_attach(WmEngine* engine, const WmPart* part)
     attached->allocator = (WmContextAllocator){heap_resize, &attached->heap};
     if ((error = wm_allocator_bind(engine, NULL, &attached->allocator)) != 0)
         return error;
-    /* The code cache still belongs to the default engine. */
-    if (engine == &wm_engine)
-        wm_set_code_allocator(wm_heap_code_allocator);
     return 0;
 }
 
@@ -542,12 +539,4 @@ WmHeap* wm_heap_current(void)
 void* wm_heap_allocator(void* ptr, size_t size)
 {
     return heap_resize(wm_heap_current(), ptr, size);
-}
-
-void* wm_heap_code_allocator(void* ptr, size_t size)
-{
-    WmHeap* heap = wm_heap_current();
-    if (size && !ptr)
-        return wm_heap_malloc_high(heap, size);
-    return heap_resize(heap, ptr, size);
 }

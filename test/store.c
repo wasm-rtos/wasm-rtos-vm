@@ -12,9 +12,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "test.h"
+#include "loop.h"
 
 /* The host's heap, counted: what the engine holds now. */
-static size_t g_live;
+static size_t g_live, g_blocks;
 static int g_allocate_from_callback;
 static void* g_callback_allocation;
 
@@ -28,7 +29,7 @@ static void* counted(void* pointer, size_t size)
         g_callback_allocation = wm_allocate(NULL, 16);
     }
     if (header)
-        g_live -= header[0];
+        g_live -= header[0], --g_blocks;
     if (size == 0)
     {
         free(header);
@@ -37,11 +38,12 @@ static void* counted(void* pointer, size_t size)
     if (!(moved = (size_t*)realloc(header, size + 2 * sizeof(size_t))))
     {
         if (header)
-            g_live += header[0];
+            g_live += header[0], ++g_blocks;
         return NULL;
     }
     moved[0] = size;
     g_live += size;
+    ++g_blocks;
     return moved + 2;
 }
 
@@ -85,6 +87,8 @@ static int deny_reservation(void* context, int32_t frames)
 static void paging_owners(void)
 {
     WmEngine paged = {0}, plain = {0};
+    test_give_loop(&paged);
+    test_give_loop(&plain);
     const WmContextAllocator allocator = {frame_heap, NULL};
     unsigned reservations = 0;
     const WmPager pager = {.part = &wm_pager, .context = &reservations, .reserve = deny_reservation};
@@ -160,6 +164,8 @@ static void pager_drop(void* context, WmMemory* memory, uint32_t index)
 static void pager_owners(void)
 {
     WmEngine first = {0}, second = {0};
+    test_give_loop(&first);
+    test_give_loop(&second);
     TestPager first_storage = {0}, second_storage = {0};
     uint8_t first_frames[2u * WM_FRAME], second_frames[2u * WM_FRAME];
     const WmFramePool first_pool = {&wm_frame_pool, first_frames, 2};
@@ -222,6 +228,7 @@ static void pager_owners(void)
 static void address_space_owners(void)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     WmStore* store = wm_store_new_in(&other, NULL);
     WmMemory* first = wm_memory_new(NULL, 1, 1, 16);
     WmMemory* second = store ? wm_memory_new(store, 1, 1, 16) : NULL;
@@ -243,110 +250,6 @@ static void address_space_owners(void)
         check(0, "both engines make paged memories");
     wm_memory_free(first);
     wm_store_free(store);
-}
-#endif
-
-#if WM_PREDECODE
-static int count_image(void* context, const void* data, uint32_t size)
-{
-    size_t* total = context;
-    (void)data;
-    *total += size;
-    return 0;
-}
-
-static void module_owners(const uint8_t* bytes, uint32_t size)
-{
-    WmEngine other = {0};
-    WmModule* module = NULL;
-    WmModule* control = NULL;
-    WmInstance* inst = NULL;
-    unsigned calls = 0;
-    const WmContextAllocator port = {other_resize, &calls};
-    check(!wm_allocator_bind(&other, NULL, &port), "the alternate module engine selects its allocator");
-    WmStore* store = wm_store_new_in(&other, NULL);
-    if (!store || wm_module_load(&module, store, bytes, size))
-    {
-        check(0, "the alternate store loads a module");
-        wm_store_free(store);
-        return;
-    }
-    if (wm_fast_handlers())
-    {
-        check(!wm_module_load(&control, NULL, bytes, size), "the default engine loads a control module");
-        if (control)
-        {
-            wm_module_predecode(control);
-            check(!wm_code_load(control, &control->codes[0]) && control->codes[0].records,
-                  "the default engine has live translated records");
-        }
-    }
-    WmModule* default_modules = wm_engine.code_cache.modules;
-    size_t default_bytes = wm_code_cache_bytes(), default_area = wm_code_area_bytes();
-    check(wm_instance_new(&inst, NULL, module, NULL, NULL, NULL) != 0 && !inst,
-          "a module can only be instantiated within its engine");
-    check(!wm_instance_new(&inst, store, module, NULL, NULL, NULL) &&
-          wm_module_predecoded(module) != 0 && !other.code_cache.modules &&
-          wm_engine.code_cache.modules == default_modules,
-          "an engine without the fast part ignores the default engine's fast loop");
-    wm_instance_free(inst);
-    wm_module_free(module);
-
-    check(!wm_part_attach_in(&other, &wm_fast) && other.fast, "the fast part attaches to the selected engine");
-    if (other.fast && wm_fast_handlers())
-    {
-        WmRuntime* rt = wm_runtime_new(NULL, 4096, 128);
-        unsigned refused = g_default_refusals;
-        g_refuse_default = 1;
-        if (wm_module_load(&module, store, bytes, size))
-            check(0, "the alternate engine reloads the module while the default allocator refuses memory");
-        else
-        {
-            size_t peak = wm_store_peak_bytes(store);
-            size_t image_bytes = 0;
-            uint32_t stack_bytes, frames;
-            WmCodeStack at = {0};
-            wm_module_predecode(module);
-            check(!wm_module_predecoded(module) && wm_store_peak_bytes(store) == peak,
-                  "predecoding uses the alternate engine without charging its store");
-            check(!wm_module_stack_need(module, "bump", 4, &stack_bytes, &frames) && stack_bytes && frames == 0 &&
-                  !wm_code_stack(module, 0, (uint32_t)(module->codes[0].body - module->bytes), &at),
-                  "stack analysis and revalidation use the module's engine");
-            wm_free(at.types);
-            wm_free(at.locals);
-            check(!wm_code_image_write(module, count_image, &image_bytes) && image_bytes &&
-                  wm_store_peak_bytes(store) == peak,
-                  "writing a code image uses uncharged memory of the module's engine");
-            check(!wm_instance_new(&inst, store, module, NULL, NULL, NULL) && !wm_module_predecoded(module) &&
-                  other.code_cache.modules == module && wm_engine.code_cache.modules == default_modules,
-                  "predecoding registers the module only in its engine's cache");
-            check(!wm_code_load(module, &module->codes[0]) && other.code_cache.bytes && other.code_area.bytes &&
-                  wm_code_cache_bytes() == default_bytes && wm_code_area_bytes() == default_area,
-                  "translated records are charged only to the module's engine");
-            WmFunc* bump = inst ? export_func(inst, "bump") : NULL;
-            uint32_t result;
-            check(rt && bump && wm_call(rt, bump, NULL, &result) == -WM_EUNSUPPORTED,
-                  "the default runtime refuses a function owned by another engine");
-            while (wm_code_drop_one_in(&other))
-                ;
-            check(!other.code_cache.bytes && !module->codes[0].records &&
-                  wm_code_cache_bytes() == default_bytes && wm_code_area_bytes() == default_area &&
-                  control && control->codes[0].records,
-                  "eviction drops records only from the requested engine");
-            check(!wm_code_load(module, &module->codes[0]) && other.code_cache.bytes,
-                  "the alternate cache can translate the evicted function again");
-        }
-        check(g_default_refusals == refused, "the alternate code paths never ask the default allocator for memory");
-        g_refuse_default = 0;
-        wm_runtime_free(rt);
-    }
-    wm_store_free(store);
-    check(!other.code_cache.modules && !other.code_cache.bytes && !other.code_area.bytes &&
-          wm_engine.code_cache.modules == default_modules &&
-          wm_code_cache_bytes() == default_bytes && wm_code_area_bytes() == default_area,
-          "freeing the alternate store unregisters its modules and releases their code");
-    wm_module_free(control);
-    wm_parts_detach_all_in(&other);
 }
 #endif
 
@@ -373,6 +276,7 @@ static void shared_owners(const uint8_t* bytes, uint32_t size)
     static const WmHostImport hi[] = {{"hi", "i()", shared_hi}};
     static const WmHostImports table = {&wm_host_imports, "env", hi, 1, NULL};
     WmEngine other = {0};
+    test_give_loop(&other);
     WmModule* shared = NULL;
     WmModule* bad = NULL;
     WmInstance *a = NULL, *b = NULL, *foreign = NULL;
@@ -443,6 +347,7 @@ done:
 static void uncharged_owner(void)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     unsigned calls = 0;
     const WmContextAllocator port = {other_resize, &calls};
     size_t live = g_live;
@@ -466,6 +371,7 @@ static int allow_owned_growth(void* host, WmStore* store, uint8_t kind, size_t b
 static void growth_owners(void)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     size_t limit = 7;
     const WmStoreLimit part = {&wm_store_limit, allow_owned_growth};
     WmStore* store = wm_store_new_in(&other, &limit);
@@ -485,6 +391,7 @@ static void growth_owners(void)
 static void runtime_owners(WmModule* program)
 {
     WmEngine other = {0};
+    test_give_loop(&other);
     unsigned calls = 0;
     const WmContextAllocator port = {other_resize, &calls};
     check(!wm_allocator_bind(&other, NULL, &port), "the second runtime's engine selects its allocator");
@@ -496,8 +403,8 @@ static void runtime_owners(WmModule* program)
     }
     WmRuntime* first = wm_runtime_new(NULL, 4096, 128);
     WmRuntime* second = wm_runtime_new(store, 4096, 128);
-    check(first && second && calls == 4, "the alternate allocator makes its store, runtime, stack and frames");
-#if WM_TRACKS_CALLERS
+    check(first && second && calls == 3, "the alternate allocator makes its store, runtime and stack");
+#if WM_HAS_MMU
     check(first && second && wm_engine.runtimes == first && other.runtimes == second && !second->next,
           "each engine tracks its own runtime");
 #endif
@@ -505,7 +412,7 @@ static void runtime_owners(WmModule* program)
     check(first && second && first->tlb == &wm_engine.tlb && second->tlb == &other.tlb,
           "each runtime uses its engine's TLB");
 #endif
-#if WM_TRACKS_CALLERS
+#if WM_HAS_MMU
     if (first && second)
     {
         WmStore* first_store = wm_store_new(NULL);
@@ -523,31 +430,22 @@ static void runtime_owners(WmModule* program)
 #if WM_STACK_START
     if (second)
     {
-        size_t slots = (size_t)(second->stack_end - second->stack);
-        if (slots < second->stack_limit && second->max_frames < second->frames_limit)
-        {
-            check(!wm_stack_room(second, slots + 1u, second->max_frames + 1u) && calls == 7,
-                  "growing the stack and frames uses the alternate allocator");
-        }
+        if (second->slots < second->limit)
+            check(!wm_stack_room(second, second->slots + 1u) && calls == 4, "growing the stack uses the alternate allocator");
     }
 #endif
     int made_second = second != NULL;
     unsigned before = calls;
     wm_store_free(store);
-    check(made_second && calls == before + 4, "releasing the alternate store frees its runtime and its buffers");
-#if WM_TRACKS_CALLERS
+    check(made_second && calls == before + 3, "releasing the alternate store frees its runtime and its buffers");
+#if WM_HAS_MMU
     check(!other.runtimes && wm_engine.runtimes == first, "releasing one engine's runtime leaves the other registered");
 #endif
     wm_runtime_free(first);
 }
 #endif
 
-/* The heap without the code cache, which keeps records of the engine's modules between calls. */
-static size_t heap(void)
-{
-    wm_code_cache_trim(0);
-    return g_live;
-}
+static size_t heap(void) { return g_live; }
 
 static uint8_t* load(const char* path, uint32_t* size)
 {
@@ -583,6 +481,8 @@ static WmMemory* memory_of(WmInstance* inst)
 
 /* Whether this build counts a store's bytes (not where WM_STORE_BYTES is 0, as on AVR): byte checks only then. */
 static int g_counts;
+/* What the engine adds to every allocation there. */
+static size_t g_header;
 #define BYTES(test) (!g_counts || (test))
 
 /* The host of test's stores: the capped one may hold g_cap bytes of memories and tables; what was asked, kept. */
@@ -616,7 +516,6 @@ static void free_unused(void* context, WmModule* module)
 
 int main(void)
 {
-    wm_fast_add();
     wm_paging_add();
     uint32_t prog_size, lib_size, trap_size;
     uint8_t* prog_bytes = load("test/store_prog.wasm", &prog_size);
@@ -631,8 +530,10 @@ int main(void)
     wm_set_allocator(default_counted);
     store = wm_store_new(NULL);
     {
+        size_t live = g_live;
         void* probe = wm_store_allocate(store, NULL, 8);
         g_counts = wm_store_bytes(store) == 8;
+        g_header = g_live - live - 8;
         wm_store_allocate(store, probe, 0);
     }
     wm_store_free(store);
@@ -690,8 +591,12 @@ int main(void)
               "a module of the engine is charged to no store");
         wm_module_free(engine);
     }
-    check(!wm_module_load(&own, store, prog_bytes, prog_size) && BYTES(wm_store_bytes(store) > 0),
-          "a module loaded for the store is charged to it");
+    {
+        size_t live = g_live, blocks = g_blocks;
+        check(!wm_module_load(&own, store, prog_bytes, prog_size) &&
+                  BYTES(wm_store_bytes(store) == g_live - live - (g_blocks - blocks) * g_header),
+              "a module loaded for the store is charged to it, all it takes: what its loop made of the code too");
+    }
     rt = wm_runtime_new(store, 4096, 16);
     check(rt && !wm_instance_new(&p, store, own, rt, NULL, NULL) && call(rt, p, "bump", 0) == 2,
           "an instance of the store's own module");
@@ -744,16 +649,14 @@ int main(void)
         WmRuntime* r1 = wm_runtime_new(store, 4096, 16);
         WmRuntime* r2 = wm_runtime_new(other, 4096, 16);
         WmInstance *a = NULL, *b = NULL;
-        size_t code;
         int refused;
         g_capped = store;
         check(!wm_instance_new(&b, other, prog, r2, NULL, NULL) && call(r2, b, "bump", 0) == 2 && g_asked > 0,
-              "a program in the other store runs, its code made; its host was asked");
-        code = wm_code_cache_bytes();
+              "a program in the other store runs; its host was asked");
         g_cap = 32 * 1024;
         refused = wm_instance_new(&a, store, prog, r1, NULL, NULL);
         check(refused == -WM_ENOMEM && a == NULL && g_kind == WM_EXTERN_MEMORY &&
-                  g_bytes == 64 * 1024 + 2 * sizeof(uintptr_t) && g_host == &g_cap && wm_code_cache_bytes() == code,
+                  g_bytes == 64 * 1024 + 2 * sizeof(uintptr_t) && g_host == &g_cap,
               "refused by the host: no instance, as when the heap is full; it was told the store's memory and table");
         g_cap = 64 * 1024 + 2 * sizeof(uintptr_t);
         check(!wm_instance_new(&a, store, prog, r1, NULL, NULL), "allowed exactly what it holds, it is made");
@@ -818,9 +721,6 @@ int main(void)
     uncharged_owner();
     growth_owners();
     runtime_owners(prog);
-#if WM_PREDECODE
-    module_owners(prog_bytes, prog_size);
-#endif
 #if WM_HAS_MMU
     paging_owners();
     pager_owners();
@@ -832,6 +732,7 @@ int main(void)
     /* A generic resize/free still consults the original store after it has been released. */
     {
         WmEngine other_engine = {0};
+        test_give_loop(&other_engine);
         unsigned other_calls = 0;
         const WmContextAllocator port = {other_resize, &other_calls};
         check(wm_allocator_bind(&other_engine, NULL, &port) == 0, "an engine accepts an allocator with context");

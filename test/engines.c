@@ -11,6 +11,7 @@
 #include <string.h>
 #include "../include/wm.h"
 #include "../include/wm_wasi.h"
+#include "loop.h"
 
 static int g_failures;
 
@@ -64,16 +65,14 @@ static int hi_second(WmRuntime* runtime, void* user, uint32_t* slots, WmMemory* 
 }
 
 static const WmAllocatorPart first_allocator = {&wm_allocator, first_heap};
-static const WmAllocatorPart first_code = {&wm_code_allocator, first_heap};
 static const WmHostImport first_calls[] = {{"hi", "i()", hi_first}};
 static const WmHostImports first_imports = {&wm_host_imports, "env", first_calls, 1, NULL};
-static const WmPart* const first_parts[] = {&first_allocator.part, &first_code.part, &first_imports.part};
+static const WmPart* const first_parts[] = {&first_allocator.part, &first_imports.part};
 
 static const WmAllocatorPart second_allocator = {&wm_allocator, second_heap};
-static const WmAllocatorPart second_code = {&wm_code_allocator, second_heap};
 static const WmHostImport second_calls[] = {{"hi", "i()", hi_second}};
 static const WmHostImports second_imports = {&wm_host_imports, "env", second_calls, 1, NULL};
-static const WmPart* const second_parts[] = {&second_allocator.part, &second_code.part, &second_imports.part};
+static const WmPart* const second_parts[] = {&second_allocator.part, &second_imports.part};
 
 /* A process of one engine: its store, runtime and instance of the shared module. */
 typedef struct Process
@@ -149,7 +148,7 @@ static void check_shutdown_retry(void)
     const WmPart* const nested_parts[] = {&nested.part, &last.part};
     const WmPartList list = {&wm_part_list, nested_parts, WM_COUNT(nested_parts)};
     const WmPart* const parts[] = {&early.part, &list.part};
-    WmEngine* engine = wm_engine_new();
+    WmEngine* engine = test_engine_new();
     int result;
 
     check(engine && !wm_part_attach_in(engine, &first_allocator.part) &&
@@ -202,7 +201,7 @@ static void check_default_engine_parts(void)
     static const WmPart part = &host;
     const WmPart* const parts[] = {&first_imports.part, &part};
     const WmPart* const table[] = {&first_imports.part};
-    WmEngine* engine = wm_engine_new();
+    WmEngine* engine = test_engine_new();
     uint32_t default_reason = wm_last_reason();
     const WmPart* default_failed = wm_part_failed();
     if (!engine)
@@ -229,7 +228,7 @@ static void check_default_engine_parts(void)
  */
 static void check_shared_outlive_table(const uint8_t* bytes, uint32_t size)
 {
-    WmEngine* engine = wm_engine_new();
+    WmEngine* engine = test_engine_new();
     WmModule* module = NULL;
     Process p;
     if (!engine)
@@ -261,7 +260,7 @@ int main(void)
     check(wm_engine_free(engine_default) == -WM_EINVAL && wm_engine_free(NULL) == -WM_EINVAL &&
               wm_last_reason() == WM_REASON_DEFAULT_ENGINE_STAYS,
           "the default engine is never freed");
-    first = wm_engine_new();
+    first = test_engine_new();
     if (!first)
     {
         check(wm_last_reason() == WM_REASON_ENGINE_NEEDS_STORE_BYTES, "without WM_STORE_BYTES, no other engine");
@@ -269,12 +268,10 @@ int main(void)
         printf("%s\n", g_failures ? "FAILED" : "all passed");
         return g_failures != 0;
     }
-    second = wm_engine_new();
+    second = test_engine_new();
     check(second && second != first && second != engine_default, "two engines made");
-    check(!wm_parts_attach_in(first, first_parts, 3) && !wm_parts_attach_in(second, second_parts, 3),
+    check(!wm_parts_attach_in(first, first_parts, WM_COUNT(first_parts)) && !wm_parts_attach_in(second, second_parts, WM_COUNT(second_parts)),
           "each with its allocators and its table of imports");
-    /* The register loop for the first only, where this build has it. */
-    (void)wm_part_attach_in(first, &wm_fast);
 
     check(!wm_module_load_in(first, &first_module, bytes, size) && !wm_module_load_in(second, &second_module, bytes, size) &&
               wm_module_engine(first_module) == first && wm_module_engine(second_module) == second,
@@ -308,8 +305,8 @@ int main(void)
     wm_module_free(first_module);
     check(wm_engine_free(first) == 0 && g_live[0] == 0, "the first freed in turn, every block back");
 
-    second = wm_engine_new();
-    check(second && !wm_parts_attach_in(second, second_parts, 3) &&
+    second = test_engine_new();
+    check(second && !wm_parts_attach_in(second, second_parts, WM_COUNT(second_parts)) &&
               !wm_module_load_in(second, &second_module, bytes, size) && start(&b, second, second_module) &&
               run(&b) == 12,
           "a new engine works where the others were");
@@ -318,7 +315,7 @@ int main(void)
     check(wm_engine_free(second) == 0 && g_live[1] == 0, "and is freed clean");
 
     /* No table of imports: shared host functions made directly still go with the engine. */
-    second = wm_engine_new();
+    second = test_engine_new();
     shared = NULL;
     check(second && !wm_part_attach_in(second, &second_allocator.part) &&
               !wm_host_function_shared_in(second, "i()", extra, &shared) && shared && g_live[1] > 0,

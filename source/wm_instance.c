@@ -261,8 +261,9 @@ static WmFunc* func_init(WmFunc* f, WmInstance* inst, uint32_t index)
     const WmModule* m = inst->module;
     f->instance = inst;
     set_signature(f, WM_TYPE(m, m->func_types[index]));
+    f->index = index;
     if (index >= m->func_imports)
-        f->code = &m->codes[index - m->func_imports];
+        f->entry = WM_ENTRY(m, index);
     return inst->funcs[index] = f;
 }
 
@@ -405,10 +406,6 @@ static int instantiate(WmInstance** out, WmStore* store, WmModule* m, WmRuntime*
         }
     }
 
-#if WM_PREDECODE
-    /* Once the instance has its memory, which matters more than speed. */
-    wm_module_predecode(m);
-#endif
     /* From here on effects can be seen through shared imports, so a failure keeps the instance. */
     *out = inst;
     if ((result = initialize(inst, kept != NULL)))
@@ -671,9 +668,9 @@ int wm_func_equal(const WmFunc* a, const WmFunc* b)
         return 1;
     if (!a || !b)
         return 0;
-    /* A copy of a host function has its function and user; of a module's, its code and instance. */
-    return a->host ? a->host == b->host && a->user == b->user && !b->code
-                   : a->code && a->code == b->code && a->instance == b->instance;
+    /* A copy of a host function has its function and user; of a module's, its place and instance. */
+    return a->host ? a->host == b->host && a->user == b->user && !b->entry
+                   : a->entry && a->entry == b->entry && a->instance == b->instance;
 }
 
 WmTable* wm_table_new(WmStore* store, uint8_t type, uint32_t size, uint32_t max)
@@ -725,8 +722,8 @@ int wm_table_set(WmTable* t, uint32_t index, WmFunc* func)
     return 0;
 }
 
-/* An import's own stub, which nothing has bound: no code, not a host's. */
-static int unlinked(const WmInstance* inst, const WmFunc* f) { return f->instance == inst && !f->code && !f->host; }
+/* An import's own stub, which nothing has bound: no place on a tape, not a host's. */
+static int unlinked(const WmInstance* inst, const WmFunc* f) { return f->instance == inst && !f->entry && !f->host; }
 
 int wm_instance_link_function(WmInstance* inst, uint32_t index, WmFunc* func)
 {

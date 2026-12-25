@@ -115,10 +115,8 @@ static int table_room(WmMemory* memory, uint32_t count)
         return 1;
     while ((uint64_t)count * 4u > (uint64_t)size * 3u)
         size *= 2u;
-    /* Records give way while the heap refuses, as for a frame. */
-    while (!(table = (WmFrameEntry*)wm_store_calloc(memory->owned.store, size, sizeof(WmFrameEntry))))
-        if (!wm_code_drop_one_in(memory_engine(memory)))
-            return 0;
+    if (!(table = (WmFrameEntry*)wm_store_calloc(memory->owned.store, size, sizeof(WmFrameEntry))))
+        return 0;
     memory->table = table;
     memory->table_size = size;
     for (uint32_t i = 0; i < old_size; ++i)
@@ -236,10 +234,8 @@ static int ring_room(WmEngine* engine)
     if (ring->count < ring->size)
         return 1;
     size = ring->size ? 2u * ring->size : 16u;
-    /* Memory before code, as for a frame: records give way while the heap refuses. */
-    while (!(entries = wm_allocator_resize(&engine->allocator, ring->entries, (size_t)size * sizeof(*entries))))
-        if (!wm_code_drop_one_in(engine))
-            return 0;
+    if (!(entries = wm_allocator_resize(&engine->allocator, ring->entries, (size_t)size * sizeof(*entries))))
+        return 0;
     ring->entries = entries;
     ring->size = size;
     return 1;
@@ -320,27 +316,6 @@ static uint32_t frames_for(wm_size size)
 static int frame_in_block(const WmMemory* memory, uint32_t index)
 {
     return memory->block && index < memory->block_frames;
-}
-
-/*
- * Allocations for frames and their tables. When the heap has no room,
- * predecoded code goes first, one function's records at a time: it is
- * made again when called, while a program's memory cannot be refused.
- */
-static void* frames_calloc(WmStore* store, size_t count, size_t size)
-{
-    void* p;
-    while (!(p = wm_store_calloc(store, count, size)) && wm_code_drop_one_in(wm_engine_of_store(store)))
-        ;
-    return p;
-}
-
-static void* frames_realloc(WmStore* store, void* ptr, size_t size)
-{
-    void* p;
-    while (!(p = wm_realloc(ptr, size)) && wm_code_drop_one_in(wm_engine_of_store(store)))
-        ;
-    return p;
 }
 
 /*
@@ -428,8 +403,7 @@ static void frame_free(WmPagePool* pool, uint8_t* frame)
 
 /*
  * A zeroed frame in RAM for frame index of owner, once pager has made room:
- * its choice first (a frame to storage); without a pool the code cache when
- * it has none (records are in the heap, not in the pool).
+ * its choice first (a frame to storage).
  */
 static uint8_t* frame_with_room(WmEngine* engine, const WmPager* pager, WmStore* store, WmMemory* owner, uint32_t index)
 {
@@ -438,8 +412,7 @@ static uint8_t* frame_with_room(WmEngine* engine, const WmPager* pager, WmStore*
     if (pager->room && !pager->room(pager->context, 0))
         return NULL;
     while (!(frame = pool->frames ? pool_take(pool, owner, index) : (uint8_t*)wm_store_calloc(store, WM_FRAME, 1)))
-        if (!(pager->room && pager->room(pager->context, 1)) &&
-            (pool->frames || !wm_code_drop_one_in(engine)))
+        if (!(pager->room && pager->room(pager->context, 1)))
             return NULL;
     ++engine->pager.resident;
     return frame;
@@ -449,13 +422,13 @@ static uint8_t* frame_with_room(WmEngine* engine, const WmPager* pager, WmStore*
 static uint8_t* new_frame(WmEngine* engine, WmMemory* memory, uint32_t index)
 {
     if (!memory->pager)
-        return (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1);
+        return (uint8_t*)wm_store_calloc(memory->owned.store, WM_FRAME, 1);
     return ring_room(engine) ? frame_with_room(engine, memory->pager, memory->owned.store, memory, index) : NULL;
 }
 
 /*
- * Room in the table for one more frame in RAM: as for a frame, records give
- * way first, then a pager makes room (decision 26), so a frame that came
+ * Room in the table for one more frame in RAM: as for a frame, a pager
+ * makes room (decision 26), so a frame that came
  * into RAM never fails for want of its entry while the pager can help.
  */
 static int entry_room(WmMemory* memory)
@@ -616,13 +589,6 @@ static const uint8_t* frame_to_read(WmMemory* memory, uint32_t index, int* untou
     return wm_memory_frame(memory, index, 0);
 }
 
-uint8_t wm_memory_byte(WmMemory* memory, uint32_t address)
-{
-    int untouched;
-    const uint8_t* frame = frame_to_read(memory, address >> WM_FRAME_LOG2, &untouched);
-    return frame ? frame[address & (WM_FRAME - 1u)] : 0;
-}
-
 /* A one-block memory becomes paged: its whole frames stay in the block, a partial last one is copied. */
 static int make_paged(WmMemory* memory, uint32_t frame_count)
 {
@@ -633,7 +599,7 @@ static int make_paged(WmMemory* memory, uint32_t frame_count)
         return 0;
     if (size & (WM_FRAME - 1u))
     {
-        if (!(partial = (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1)))
+        if (!(partial = (uint8_t*)wm_store_calloc(memory->owned.store, WM_FRAME, 1)))
             return 0;
         memcpy(partial, memory->data + ((wm_size)whole << WM_FRAME_LOG2), (size_t)(size & (WM_FRAME - 1u)));
     }
@@ -658,7 +624,7 @@ static int take_pager(WmMemory* memory)
     uint32_t reserved = memory->frame_count - memory->block_frames;
     if (!pager)
         return 1;
-    memory->copies = (uint32_t*)frames_calloc(memory->owned.store, copies_words(memory->frame_count), sizeof(uint32_t));
+    memory->copies = (uint32_t*)wm_store_calloc(memory->owned.store, copies_words(memory->frame_count), sizeof(uint32_t));
     if (!memory->copies || !pager->reserve(pager->context, (int32_t)reserved))
     {
         wm_free(memory->copies);
@@ -709,7 +675,7 @@ static int make_frames(WmMemory* memory, uint32_t first, uint32_t count)
         return 0;
     for (uint32_t i = first; i < count; ++i)
     {
-        uint8_t* frame = (uint8_t*)frames_calloc(memory->owned.store, WM_FRAME, 1);
+        uint8_t* frame = (uint8_t*)wm_store_calloc(memory->owned.store, WM_FRAME, 1);
         if (!frame)
         {
             while (i-- > first)
@@ -735,7 +701,7 @@ static int grow_frames(WmMemory* memory, uint32_t frame_count)
     if (memory->copies)
     {
         size_t had = copies_words(memory->frame_count), words = copies_words(frame_count);
-        uint32_t* copies = (uint32_t*)frames_realloc(memory->owned.store, memory->copies, words * sizeof(uint32_t));
+        uint32_t* copies = (uint32_t*)wm_realloc(memory->copies, words * sizeof(uint32_t));
         if (!copies)
             return 0;
         memset(copies + had, 0, (words - had) * sizeof(uint32_t));
@@ -865,8 +831,7 @@ static int page_fault(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t o
 
 /*
  * page_fault for a frame that needs no reading: one in the pager's
- * storage or on its way back is left to the memory functions (the loop
- * in place reads it as it always has), so this never starts a read.
+ * storage or on its way back is left to the memory functions, so this never starts a read.
  */
 static int page_fill(WmTlb* tlb, WmMemory* memory, uint32_t address, uint32_t offset, uint32_t size, int write)
 {
@@ -1035,23 +1000,16 @@ static int heap_block_in(WmMemory* memory)
  */
 static int memory_in_use(const WmMemory* memory)
 {
-#if WM_TRACKS_CALLERS
     for (const WmRuntime* rt = memory_engine(memory)->runtimes; rt; rt = rt->next)
     {
-        if (!rt->nesting)
+        if (!rt->nesting || !rt->fiber)
             continue;
-        if (rt->caller && rt->caller_inst->memory == memory)
-            return 1;
-        for (const WmNest* n = rt->nest; n; n = n->up)
-            if (n->caller && n->caller_inst->memory == memory)
+        WmWalk w = wm_walk(rt, rt->fiber);
+        do
+            if (w.in->memory == memory)
                 return 1;
-        for (uint32_t i = 0; i < rt->depth; ++i)
-            if (rt->frames[i].inst && rt->frames[i].inst->memory == memory)
-                return 1;
+        while (wm_walk_out(&w));
     }
-#else
-    (void)memory;
-#endif
     return 0;
 }
 
@@ -1588,7 +1546,7 @@ static int paged_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_
 static
 #endif
 const WmPaging wm_default_paging = {paged_make, paged_release, paged_grow,  paged_resident, paged_pointer, paged_read,
-                                  paged_write, paged_fill,  wm_memory_byte, paged_pin,   page_fault,     page_fill};
+                                  paged_write, paged_fill,  frame_to_read,  paged_pin,   page_fault,     page_fill};
 
 int wm_paging_add_in(WmEngine* engine)
 {
