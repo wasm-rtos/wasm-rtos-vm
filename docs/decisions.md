@@ -5096,7 +5096,15 @@ less deep there. A call a host's function makes back in has only the room the
 stack has grown to.
 
 **On boards.** A Black Pill (STM32F411, 100 MHz), under the kernel, `-O2`:
-CoreMark 12.25 on the tape and 3.08 in place, 11.00 with the register loop
-before; fib(24) 276, 929 and 304 ms. An ESP32 (240 MHz, code from flash, one
-layout, so a few percent say nothing): 18.46, 5.56 and 14.57; 167, 498 and
-194 ms.
+CoreMark 12.00 on the tape and 3.04 in place, 11.00 with the register loop
+before; fib(24) 284, 963 and 304 ms. An ESP32 (240 MHz, code from flash, one
+layout, so a few percent say nothing): 19.44, 5.52 and 14.57; 165, 517 and
+194 ms. Before programs could be of any size the Black Pill had 12.25 and
+3.08, 276 and 929 ms: the frequent operations are the same instructions, but
+begin elsewhere in the flash's lines.
+
+**Real programs.** A C compiler of 24 MB, an assembler, a linker and an object
+copier, built as WebAssembly, run in both loops and give the same files as in
+another runtime, to the byte: 529 million instructions for a small program,
+0.5 s on the tape and 2.1 in place on a computer. The compiler went 60 times
+from loop to loop on the way, for the same result.
