@@ -8,11 +8,16 @@
  *   SLICED  in small slices; at the first stops of each call a snapshot is
  *           written and read into a fresh runtime, which goes on
  *
+ * WHOLE in the tape, STEPS in place, SLICED in the one or the other as the
+ * input says: so the two loops must agree too. Only where they may differ is
+ * not compared: a function one has no room for, and how deep calls go.
+ *
  * A difference aborts: one of them is wrong, whichever is right.
  */
 #include <stdio.h>
 
 #include "fuzz.h"
+#include "../loop.h"
 
 enum
 {
@@ -223,18 +228,32 @@ static void differ(int way, const char* what, uint32_t at)
     abort();
 }
 
+/* A limit of a loop's own, or no memory: says nothing of the other. */
+static int is_limit(int r, uint32_t why)
+{
+    return r < 0 && (why == WM_REASON_FRAME_TOO_LARGE || why == WM_REASON_FUNCTION_TOO_LARGE || why == WM_REASON_TOO_MANY_LOCALS ||
+                     why == WM_REASON_PROGRAM_TOO_BIG || why == WM_REASON_OPERAND_TOO_LARGE || why == WM_REASON_OUT_OF_MEMORY ||
+                     why == WM_REASON_CALL_STACK_EXHAUSTED);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
     /* Slices of 7 to 103 instructions, chosen by the input. */
     uint32_t slice = 7u + (size ? data[size / 2u] % 97u : 0u);
     fuzz_init();
     for (int way = 0; way < WAYS; ++way)
+    {
+        test_set_loop(way == WHOLE || (way == SLICED && size && data[size - 1u] & 1u) ? &wm_loop_tape : &wm_loop_place);
         run(data, size, way, slice, &g_outcomes[way]);
+        if (is_limit(g_outcomes[way].instantiated, g_outcomes[way].instantiated_why))
+            return 0;
+    }
     for (int way = 1; way < WAYS; ++way)
     {
         const Outcome* a = &g_outcomes[WHOLE];
         const Outcome* b = &g_outcomes[way];
-        if (!same_result(a->instantiated, a->instantiated_why, b->instantiated, b->instantiated_why))
+        /* A module refused is refused by both; which of its faults is met first is each loop's own. */
+        if (a->instantiated != b->instantiated)
             differ(way, "instantiation", 0);
         if (a->call_count != b->call_count)
             differ(way, "number of calls", 0);
@@ -242,6 +261,8 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
         {
             const Call* x = &a->calls[c];
             const Call* y = &b->calls[c];
+            if (is_limit(x->r, x->why) || is_limit(y->r, y->why))
+                return 0;
             if (!same_result(x->r, x->why, y->r, y->why))
                 differ(way, "result or trap", c);
             /* After a trap the fuel left is not defined (wm.h). */
