@@ -111,8 +111,13 @@ int main(int argc, char** argv)
     change(36, 1);
     check(load(module) == ~0u, "a function there is not: refused");
     memcpy(g_image, image, g_length);
-    change(40, 1);
-    check(load(module) == ~0u, "a place inside of an instruction: refused");
+    {
+        /* Each loop stops where it does: a place no loop can stand at is among the function's locals. */
+        uint32_t place;
+        memcpy(&place, g_image + 40, 4);
+        change(40, 1u - place);
+    }
+    check(load(module) == ~0u, "a place that begins no instruction: refused");
     memcpy(g_image, image, g_length);
     change(44, 1);
     check(load(module) == ~0u, "a frame one slot higher: refused");

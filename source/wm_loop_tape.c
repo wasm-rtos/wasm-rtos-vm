@@ -1,51 +1,7 @@
 /* The loop of the tape: runs a fiber along its module's code (wm_tape_code.h) until it ends, traps or stops; and the loop as a part. */
 #include "wm_tape_code.h"
+#include "wm_num.h"
 
-/* What an operation computes, once, for every form of it. */
-static inline uint32_t rotl32(uint32_t x, uint32_t n) { return n &= 31, x << n | x >> (-n & 31); }
-static uint32_t clz32(uint32_t x) {
-#if WM_HAS_BUILTIN(__builtin_clzl)
-    return x ? (uint32_t)__builtin_clzl(x) - (sizeof(long) * 8 - 32) : 32;
-#endif
-    uint32_t n = 32; while (x) x >>= 1, --n; return n;
-}
-static uint32_t pop32(uint32_t x) { uint32_t n = 0; while (x) x &= x - 1, ++n; return n; }
-static WM_ALWAYS_INLINE uint32_t alu(unsigned k, uint32_t x, uint32_t y)
-{
-    switch (k) {
-    case K_ADD: return x + y;
-    case K_SUB: return x - y;
-    case K_MUL: return x * y;
-    case K_AND: return x & y;
-    case K_OR: return x | y;
-    case K_XOR: return x ^ y;
-    case K_SHL: return x << (y & 31);
-    case K_SHRS: return (uint32_t)((int32_t)x >> (y & 31));
-    case K_SHRU: return x >> (y & 31);
-    case K_ROTL: return rotl32(x, y);
-    case K_ROTR: return rotl32(x, -y);
-    case K_CLZ: return clz32(x);
-    case K_CTZ: return x ? 31 - clz32(x & -x) : 32;
-    case K_POPCNT: return pop32(x);
-    case K_EXT8: return (uint32_t)(int32_t)(int8_t)x;
-    case K_EXT16: return (uint32_t)(int32_t)(int16_t)x;
-    case K_EQ: return x == y;
-    case K_NE: return x != y;
-    case K_LTS: return (int32_t)x < (int32_t)y;
-    case K_GES: return (int32_t)x >= (int32_t)y;
-    case K_LTU: return x < y;
-    case K_GEU: return x >= y;
-    case K_GTS: return (int32_t)x > (int32_t)y;
-    case K_LES: return (int32_t)x <= (int32_t)y;
-    case K_GTU: return x > y;
-    case K_LEU: return x <= y;
-    case K_DIVS: return (uint32_t)((int32_t)x / (int32_t)y);
-    case K_DIVU: return x / y;
-    case K_REMS: return y == ~0u ? 0 : (uint32_t)((int32_t)x % (int32_t)y);
-    case K_REMU: return x % y;
-    default: return y;
-    }
-}
 #define FOR_BIN(X, F) \
     X(ADD, F) X(SUB, F) X(MUL, F) X(AND, F) X(OR, F) X(XOR, F) X(SHL, F) X(SHRS, F) X(SHRU, F) X(ROTL, F) X(ROTR, F) X(Y, F)
 #define FOR_BIN2(X, F) \
@@ -208,18 +164,18 @@ short_of: /* not begun: what is left is kept for the next slice */
 taken: JUMP();
 enter: ENTER_SEG(); NEXT(0);
 
-#define BIN_0(K) { uint32_t x_ = fp[A], y_ = fp[B]; fp[C] = alu(K_##K, x_, y_); NEXT(4); }
-#define BIN_32(K) { uint32_t x_ = fp[A]; fp[C] = alu(K_##K, x_, SB); NEXT(4); }
-#define BIN_64(K) { uint32_t x_ = fp[A]; uint32_t* d_ = fp + B; *d_ = alu(K_##K, x_, (uint32_t)(int32_t)(int16_t)rd16(ip + 3)); NEXT(5); }
+#define BIN_0(K) { uint32_t x_ = fp[A], y_ = fp[B]; fp[C] = wm_alu(K_##K, x_, y_); NEXT(4); }
+#define BIN_32(K) { uint32_t x_ = fp[A]; fp[C] = wm_alu(K_##K, x_, SB); NEXT(4); }
+#define BIN_64(K) { uint32_t x_ = fp[A]; uint32_t* d_ = fp + B; *d_ = wm_alu(K_##K, x_, (uint32_t)(int32_t)(int16_t)rd16(ip + 3)); NEXT(5); }
 #define BIN(K, F) SPEC(K,F): BIN_##F(K)
-#define UN(K, F) SPEC(K,F): fp[B] = alu(K_##K, fp[A], 0); NEXT(3);
+#define UN(K, F) SPEC(K,F): fp[B] = wm_alu(K_##K, fp[A], 0); NEXT(3);
 #define LEN_0 3
 #define LEN_32 3
 #define LEN_64 4
 #define Y_0 fp[B]
 #define Y_32 SB
 #define Y_64 SH
-#define CMPB(K, F) SPECB(K,F): if (alu(K_##K, fp[A], Y_##F)) { ip += LEN_##F; goto taken; } ip += LEN_##F + 2; ENTER_SEG(); NEXT(0);
+#define CMPB(K, F) SPECB(K,F): if (wm_alu(K_##K, fp[A], Y_##F)) { ip += LEN_##F; goto taken; } ip += LEN_##F + 2; ENTER_SEG(); NEXT(0);
     FOR_BIN2(BIN, 0) FOR_BIN2(BIN, 32) FOR_BIN2(BIN, 64) FOR_UN(UN, 0) FOR_CMP(BIN, 0) FOR_CMP(BIN, 32) FOR_CMP(BIN, 64)
     FOR_CMP(CMPB, 0) FOR_CMP(CMPB, 32) FOR_CMP(CMPB, 64)
     SPEC(Y, 0): fp[B] = fp[A]; NEXT(3);
@@ -234,10 +190,10 @@ enter: ENTER_SEG(); NEXT(0);
     div: k = *ip & 31; x = fp[A];
     wide:
         if (k >= K_DIVS && (!y || (k == K_DIVS && x == 0x80000000u && y == ~0u))) { r = y ? WM_TRAP_OF(INTEGER_OVERFLOW) : WM_TRAP_OF(INTEGER_DIVIDE_BY_ZERO); goto trap; }
-        fp[c] = alu(k, x, y); NEXT(n);
+        fp[c] = wm_alu(k, x, y); NEXT(n);
     OP(OP_WIDE): k = A; x = fp[B]; c = C; y = rd32(ip + 4); n = 8; goto wide;
     }
-    OP(OP_WIDE_BR): if (alu(A, fp[B], rd32(ip + 3))) { ip += 7; goto taken; } ip += 9; goto enter;
+    OP(OP_WIDE_BR): if (wm_alu(A, fp[B], rd32(ip + 3))) { ip += 7; goto taken; } ip += 9; goto enter;
 #if !WM_COMPUTED_GOTO
     /* Operations in a row that one piece of code does. */
     default:
@@ -545,17 +501,17 @@ static int refs(const WmModule* m, uint32_t func, uint32_t place, WmRefNote* not
     return result;
 }
 
-static int find(WmModule* m, uint32_t func, uint32_t place, int inner, uint32_t* pos)
+static int find(WmModule* m, uint32_t func, uint32_t place, int inner, WmStand* out)
 {
     int result = 0;
-    *pos = place ? wm_seg_of(m, func, place) : 0;
+    out->pos = place ? wm_seg_of(m, func, place) : 0;
     /* The innermost may stand where another loop stopped it and the code has no segment: then it is made with one. */
-    if (!*pos && inner && place && !(result = wm_code_again(m, func, place)))
-        *pos = wm_seg_of(m, func, place);
-    return *pos || result ? result : WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
+    if (!out->pos && inner && place && !(result = wm_code_again(m, func, place)))
+        out->pos = wm_seg_of(m, func, place);
+    return out->pos || result ? result : WM_FAIL_IN(wm_engine_of_module(m), SNAPSHOT_MISMATCH);
 }
 
-static const WmLoop tape = {prepare, release, bytes, run, wm_func_at, frame, calls, refs, wm_place_of, find};
+static const WmLoop tape = {prepare, release, bytes, run, wm_func_at, frame, calls, refs, wm_place_of, find, 0};
 
 static int attach(WmEngine* engine, const WmPart* part)
 {

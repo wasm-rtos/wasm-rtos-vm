@@ -194,6 +194,15 @@ typedef uint32_t wm_size;
 #define WM_COMPUTED_GOTO 0
 #endif
 #endif
+/*
+ * WM_COPY(TO, FROM, N): memcpy of a few bytes, N a number, that is not a call where the compiler can say so: some boards' flags keep
+ * memcpy a call (-fno-builtin-memcpy), which costs more than the rest of an instruction.
+ */
+#if WM_HAS_BUILTIN(__builtin_memcpy)
+#define WM_COPY(TO, FROM, N) ((void)__builtin_memcpy(TO, FROM, N))
+#else
+#define WM_COPY(TO, FROM, N) ((void)memcpy(TO, FROM, N))
+#endif
 /* ---- Reading what plain loads cannot reach ----------------------------------------------------------------------- */
 
 /*

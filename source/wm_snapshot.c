@@ -268,6 +268,8 @@ typedef struct Place
     /* Its slots that may be in use, and how many of them, from slot own_at on, are its loop's own: no snapshot has those. */
     uint32_t slots;
     uint32_t own;
+    /* As its loop goes on from there (read). */
+    WmStand stand;
 } Place;
 
 /* The place of a function that has not begun. */
@@ -457,7 +459,7 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             /* A caller stands after its call; the innermost before a segment, or its function has not begun. */
             if (i == depth && !f->at_seg && w.pos == WM_ENTRY(w.in->module, p->func))
                 p->place = NOT_BEGUN;
-            else if (!result && ((i == depth && !f->at_seg) || !w.in->module->loop->tell(w.in->module, w.pos, &p->place)))
+            else if (!result && ((i == depth && !f->at_seg && !w.in->module->loop->beside) || !w.in->module->loop->tell(w.in->module, w.pos, &p->place)))
                 result = WM_FAIL_IN(engine, SNAPSHOT_NOT_SUSPENDED);
             if (!result)
                 frame_of(p);
@@ -468,7 +470,10 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             wm_walk_out(&w);
         }
     }
+    /* A loop that knows how much is in use says so. */
     stack_slots = result ? 0 : places[depth].fp + places[depth].slots;
+    if (!result && places[depth].place != NOT_BEGUN && f->in->module->loop->beside)
+        stack_slots = f->sp;
     if (!result && g.stack_refs)
     {
         if (!(refs = (uint8_t*)wm_engine_calloc(engine, stack_slots + 1u, 1)))
@@ -728,15 +733,20 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         p->func = number - g->bases[k];
         m = p->inst->module;
         p->at = WM_ENTRY(m, p->func);
-        if (p->place != NOT_BEGUN && (result = m->loop->find(m, p->func, p->place, i + 1u == count, &p->at)))
-            break;
+        memset(&p->stand, 0, sizeof(p->stand));
+        if (p->place != NOT_BEGUN)
+        {
+            if ((result = m->loop->find(m, p->func, p->place, i + 1u == count, &p->stand)))
+                break;
+            p->at = p->stand.pos;
+        }
         result = WM_FAIL_IN(engine, SNAPSHOT_MISMATCH);
         if ((i + 1u < count && p->place == NOT_BEGUN) || (i ? p->fp < p[-1].fp || !called(p - 1, p, p->fp - p[-1].fp, &crossed) : p->fp != 0))
             break;
         /* The room its call made sure of as it began: its frame, and return addresses down to it. */
-        back += i ? crossed ? WM_CROSSED : 1u : 0;
+        back += i ? (crossed ? WM_CROSSED : 1u) + (p[-1].inst->module->loop->beside ? 1u + (uint32_t)crossed : 0) : 0;
         frame_of(p);
-        room = p->fp + m->loop->frame(m, p->at, &own) + WM_CROSSED + back;
+        room = p->fp + m->loop->frame(m, p->at, &own) + WM_CROSSED + (m->loop->beside ? 2u : 0) + back;
         if (room > need)
             need = room;
         near += p->own;
@@ -792,6 +802,12 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
             uint32_t base = to->fp - to[-1].fp;
             int crossed = 0;
             called(to - 1, to, base, &crossed);
+            if (to[-1].inst->module->loop->beside)
+            {
+                if (crossed)
+                    rt->stack[--rp] = to[-1].stand.slots;
+                rt->stack[--rp] = to[-1].stand.beside | (crossed ? WM_BESIDE_SLOTS : 0);
+            }
             if (crossed)
                 memcpy(&rt->stack[rp - WM_REF_SLOTS], &to[-1].inst, sizeof(WmInstance*)), rp -= WM_REF_SLOTS;
             rt->stack[--rp] = to[-1].at << 12 | base;
@@ -805,7 +821,9 @@ static int snapshot_read(WmRuntime* rt, Group* g, Stream* s)
         f->rp = (uint16_t)rp;
         f->fp = (uint16_t)p->fp;
         f->pos = (wm_place_t)p->at;
-        f->at_seg = p->place != NOT_BEGUN;
+        f->at_seg = p->place != NOT_BEGUN && !p->inst->module->loop->beside;
+        f->beside = p->stand.beside;
+        f->sp = (uint16_t)(p->fp + p->stand.slots);
         WM_SAY(f->requested, 0);
         rt->kept = kept_fuel;
         /* The call's function: its object, as the host called it. */

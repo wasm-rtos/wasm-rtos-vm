@@ -560,13 +560,18 @@ int wm_memory_copy(WmMemory* memory, uint32_t to, uint32_t from, uint32_t length
 
 /*
  * One coroutine: frames grow up from v, return addresses down from its end.
- * A return address is place << 12 | slots between the frames, and then what
- * its loop has beside it (WmLoop.beside). Into another
+ * A return address is place << 12 | slots between the frames. Into another
  * instance there are two: the first leads to its WM_BACK, and after the
  * second comes the caller's instance, in WM_REF_SLOTS words. A call that a
  * host function makes has a fiber above its caller's; the caller's place and
  * instance lie under it, after WM_HOSTED.
+ *
+ * A loop that needs to know more of the caller than its place has a word
+ * beside it, after the return address (WmLoop.beside); where that led into
+ * another instance the word has WM_BESIDE_SLOTS set, and after it is how many
+ * slots of the caller's frame are in use once the call is back.
  */
+#define WM_BESIDE_SLOTS 0x80000000u
 typedef struct WmFiber
 {
     struct WmInstance* in;
@@ -575,8 +580,9 @@ typedef struct WmFiber
     uint16_t cap, fp, rp;
     wm_place_t pos;  /* next operation */
     uint8_t at_seg;  /* set by whoever comes back into it from another instance; more by its loop: the tape's, that pos is a segment's cost, not paid */
-    uint16_t sp;     /* the loop in place: the slots in use, from v, and what it has beside pos */
+    /* Of a loop with a word beside a place: that word where the fiber stopped, and the slots in use, from v. */
     uint32_t beside;
+    uint16_t sp;
     uint32_t bank; /* fuel not used */
     int status;    /* WM_STOP_..., WM_RAN, WM_TRAPS + a reason, or a failure's code */
     uint32_t more;   /* the tape's: fuel over what it counts in, and its code */
@@ -710,6 +716,8 @@ typedef struct WmReader
     WmEngine* engine;
 #endif
 } WmReader;
+/* The first failure of a read stays. */
+void wm_read_fail(WmReader* r, uint32_t reason);
 uint8_t wm_read_u8(WmReader* r);
 uint32_t wm_read_leb(WmReader* r, uint8_t bits, uint8_t is_signed);
 uint8_t wm_read_value_type(WmReader* r);
@@ -728,6 +736,14 @@ typedef struct WmCalling
 typedef int WmCallNote(void* context, const WmCalling* call);
 /* Told of a slot of the frame where a function reference begins. */
 typedef void WmRefNote(void* context, uint32_t slot);
+
+/* Where a frame stands in a loop: its place, and for one that keeps them the word beside it and the slots in use, from the frame's start. */
+typedef struct WmStand
+{
+    uint32_t pos;
+    uint32_t beside;
+    uint32_t slots;
+} WmStand;
 
 /*
  * A loop: a host lists the part of the one its programs run in (wm_loop_tape,
@@ -755,7 +771,9 @@ typedef struct WmLoop
     /* pos as an offset in its function's bytes: 0 when the program does not stand there as WebAssembly has it. */
     int (*tell)(const WmModule* m, uint32_t pos, uint32_t* place);
     /* And back: where func goes on from place; inner: it is the innermost, which another loop may have stopped anywhere. */
-    int (*find)(WmModule* m, uint32_t func, uint32_t place, int inner, uint32_t* pos);
+    int (*find)(WmModule* m, uint32_t func, uint32_t place, int inner, WmStand* out);
+    /* It has a word beside every return address and in a fiber that stopped (WmFiber). */
+    uint8_t beside;
 } WmLoop;
 
 /* The object of function index of inst (decision 33), made the first time it is a value; NULL short of memory. */

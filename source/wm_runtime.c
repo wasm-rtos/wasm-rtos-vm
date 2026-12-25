@@ -13,8 +13,8 @@ WmEngine wm_engine;
 WmRuntime* wm_runtime_new(WmStore* store, uint32_t stack_bytes, uint32_t max_frames)
 {
     WmRuntime* rt = (WmRuntime*)wm_store_calloc(store, 1, sizeof(WmRuntime));
-    /* A word a call, and the room every frame leaves for a call out of its instance. */
-    uint64_t limit = (uint64_t)(stack_bytes / 4u) + max_frames + WM_CROSSED;
+    /* A return address a call and the word beside it, and the room every frame leaves for a call out of its instance. */
+    uint64_t limit = (uint64_t)(stack_bytes / 4u) + 2u * (uint64_t)max_frames + WM_CROSSED + 2u;
     if (!rt)
         return NULL;
     rt->limit = limit > MOST_SLOTS ? MOST_SLOTS : (uint32_t)limit;
@@ -332,6 +332,9 @@ int wm_walk_out(WmWalk* w)
         w->pos = *rp >> 12;
         w->rp = rp + 1;
     }
+    /* What its loop has beside the return address. */
+    if ((*rp & 0xFFFu) != WM_HOSTED && w->in->module->loop->beside)
+        w->rp += *w->rp & WM_BESIDE_SLOTS ? 2 : 1;
     return 1;
 }
 

@@ -39,11 +39,12 @@
 #endif
 
 /* The first failure of a read: its reason kept (wm_fail_with) only then, so code and reason agree. */
-static void fail(WmReader* r, uint32_t reason)
+void wm_read_fail(WmReader* r, uint32_t reason)
 {
     if (!r->error && reason)
         r->error = wm_fail_with_in(READER_ENGINE(r), reason);
 }
+#define fail(r, reason) wm_read_fail(r, reason)
 
 /* The first failure of a read, made elsewhere already (a part read on its own, a build's limit). */
 static void fail_as(WmReader* r, int error)
