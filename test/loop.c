@@ -33,3 +33,4 @@ const WmPart test_mixed = &mixed_kind;
 
 const WmPart* const test_loop = &LOOP;
 __attribute__((constructor)) static void attach_loop(void) { (void)LOOP->attach(&wm_engine, &LOOP); }
+void test_set_loop(const WmPart* loop) { (void)(*loop)->attach(&wm_engine, loop); }

@@ -4,21 +4,26 @@
  * at each stop written down (a snapshot) and read into another runtime and
  * another instance, the first freed, gives the result and the fuel of the
  * call made whole; and that fuel is what the loop over the module's own bytes
- * counted, one instruction at a time, before decision 72. The host's functions call back in and yield. With files
+ * counted, one instruction at a time, before decision 72. Then the same from
+ * loop to loop: at each stop the instance it goes on in is of the other one. The host's functions call back in and yield. With files
  * given, their exports "run" instead.
  */
 #include "test.h"
+#include "loop.h"
 
 enum
 {
     FUEL = 100000000,
     ALONE = 0, /* on one runtime */
-    MOVED = 1  /* a snapshot at each stop */
+    MOVED = 1, /* a snapshot at each stop */
+    CROSSED = 2, /* the same, into the other loop: from the tape first */
+    BACK = 3     /* and from the loop in place first */
 };
 
 static uint8_t g_bytes[1 << 20], g_image[1 << 20];
 static uint32_t g_length, g_at;
-static WmModule* g_module;
+/* The module in the loop of the tests, in the tape and in place. */
+static WmModule *g_module, *g_in[2];
 static WmInstance* g_inst;
 static WmFunc *g_back, *g_hold;
 
@@ -67,10 +72,10 @@ static int get(void* context, void* data, uint32_t size)
     return 0;
 }
 
-static WmRuntime* fresh(void)
+static WmRuntime* fresh(int how, uint32_t stops)
 {
     g_inst = NULL;
-    if (wm_instance_new(&g_inst, test_store(), g_module, NULL, resolve, NULL))
+    if (wm_instance_new(&g_inst, test_store(), how < CROSSED ? g_module : g_in[(stops + (how == BACK)) & 1u], NULL, resolve, NULL))
         return NULL;
     return wm_runtime_new(test_store(), 64u * 1024u, 100u);
 }
@@ -93,7 +98,7 @@ static void done(WmRuntime* rt)
 
 static Run run(const char* name, uint32_t arg, uint32_t slice, int how)
 {
-    WmRuntime* rt = fresh();
+    WmRuntime* rt = fresh(how, 0);
     Run o = {0};
     int r;
     wm_set_fuel(rt, slice);
@@ -102,13 +107,13 @@ static Run run(const char* name, uint32_t arg, uint32_t slice, int how)
     {
         ++o.stops;
         o.fuel += r == WM_STOP_FUEL ? slice : slice - wm_get_fuel(rt);
-        if (how == MOVED)
+        if (how != ALONE)
         {
             g_length = g_at = 0;
             if ((r = wm_snapshot_write(rt, g_inst, put, NULL)))
                 break;
             done(rt);
-            rt = fresh();
+            rt = fresh(how, o.stops);
             if ((r = wm_snapshot_read(rt, g_inst, get, NULL)))
                 break;
         }
@@ -128,14 +133,14 @@ static int same(const char* name, uint32_t arg, const char* of)
     Run whole = run(name, arg, FUEL, ALONE);
     char what[200];
     for (uint32_t i = 0; i < WM_COUNT(slices); ++i)
-        for (int how = ALONE; how <= MOVED; ++how)
+        for (int how = ALONE; how <= BACK; ++how)
         {
             Run o = run(name, arg, slices[i], how);
             /* After a trap the fuel left is not defined (wm.h). */
             if (o.end == whole.end && (o.end || (o.result == whole.result && o.fuel == whole.fuel)))
                 continue;
             snprintf(what, sizeof(what), "%s %s(%u) in slices of %u%s: %s, %u, fuel %u; whole: %u, fuel %u", of, name, arg, slices[i],
-                     how == MOVED ? ", moved" : "", why(o.end), o.result, o.fuel, whole.result, whole.fuel);
+                     how == MOVED ? ", moved" : how == CROSSED ? ", from the tape on" : how == BACK ? ", from the loop in place on" : "", why(o.end), o.result, o.fuel, whole.result, whole.fuel);
             check(0, what);
             return 0;
         }
@@ -148,7 +153,22 @@ static int read_module(const char* path)
     uint32_t size = f ? (uint32_t)fread(g_bytes, 1, sizeof(g_bytes), f) : 0;
     if (f)
         fclose(f);
-    return size && !wm_module_load(&g_module, NULL, g_bytes, size);
+    if (!size || wm_module_load(&g_module, NULL, g_bytes, size))
+        return 0;
+    test_set_loop(&wm_loop_tape);
+    if (wm_module_load(&g_in[0], NULL, g_bytes, size))
+        return 0;
+    test_set_loop(&wm_loop_place);
+    size = !wm_module_load(&g_in[1], NULL, g_bytes, size);
+    test_set_loop(test_loop);
+    return (int)size;
+}
+
+static void free_modules(void)
+{
+    wm_module_free(g_module);
+    wm_module_free(g_in[0]);
+    wm_module_free(g_in[1]);
 }
 
 int main(int argc, char** argv)
@@ -168,7 +188,7 @@ int main(int argc, char** argv)
         for (int i = 1; i < argc; ++i)
         {
             ok &= read_module(argv[i]) && same("run", 0, argv[i]);
-            wm_module_free(g_module);
+            free_modules();
         }
         check(ok, "the programs given, in slices");
         return summary();
@@ -181,6 +201,6 @@ int main(int argc, char** argv)
         snprintf(what, sizeof(what), "%s: %s, %u, fuel %u, the same in every slice", calls[i].name, why(whole.end), whole.result, whole.fuel);
         check(!whole.end && whole.fuel == calls[i].fuel && same(calls[i].name, calls[i].arg, "slices.wat"), what);
     }
-    wm_module_free(g_module);
+    free_modules();
     return summary();
 }

@@ -7,6 +7,8 @@ extern const WmPart* const test_loop;
 extern const WmPart test_mixed;
 static inline int test_is_mixed(void) { return test_loop == &test_mixed; }
 static inline void test_give_loop(WmEngine* engine) { (void)(*test_loop)->attach(engine, test_loop); }
+/* What the default engine loads modules for from now on. */
+void test_set_loop(const WmPart* loop);
 static inline WmEngine* test_engine_new(void)
 {
     WmEngine* engine = wm_engine_new();

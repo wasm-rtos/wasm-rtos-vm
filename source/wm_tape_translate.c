@@ -865,7 +865,7 @@ static void body(Tr* T, U f)
             break;
         }
         case 0xD2: { U k = num(T); if (k >= T->m->func_count) FAIL(UNKNOWN_FUNCTION);
-            CHECK(T->making->look || (T->said->bits && (T->said->bits[k / 8u] & 1u << k % 8u)), UNDECLARED_FUNCTION_REFERENCE); cold(T, op, k, 0, 0, 0, 0, FUNCREF); break; }
+            CHECK(T->making->only /* it was checked as it loaded */ || (T->said->bits && (T->said->bits[k / 8u] & 1u << k % 8u)), UNDECLARED_FUNCTION_REFERENCE); cold(T, op, k, 0, 0, 0, 0, FUNCREF); break; }
 #endif
         case 0x3F: memory(T); zero(T); cold(T, op, 0, 0, 0, 0, 0, I32); break;
         case 0x40: memory(T); zero(T); cold(T, op, 0, 1, I32, 0, 0, I32); break;
