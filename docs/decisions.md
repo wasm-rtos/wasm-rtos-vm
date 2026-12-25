@@ -5040,8 +5040,11 @@ An Uno, in place, without validation, i64, reference types and snapshots
 tape, in place, and with modules in both by turns (`tools/loops.sh`).
 `test/slices.c` moves every call at every instruction from loop to loop;
 `test/group.c` a program and its library through all sixteen mixes. The
-fuzzer runs random modules in both loops and compares them.
+fuzzer runs random modules in both loops and compares them. The kernel's 93
+tests pass in each loop; nine programs that wait in every way a program can
+went 73 times from a system with the one to a system with the other.
 
 **Open.** How deep calls may go differs: a call takes one word of the stack
-in the tape and two in place. The kernel is not built on this yet. The boards
-are not measured with this engine.
+in the tape and two in place. A snapshot from the tape holds the whole frame of
+the innermost function, slots nothing is in too, so the same state is not the
+same bytes in both. The boards are not measured with this engine.
