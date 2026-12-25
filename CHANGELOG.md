@@ -15,6 +15,11 @@
   the same in both loops: 65,535 functions, and as many imports; a function
   of 1 MB, 250 slots of parameters and a frame of 4,000.
 
+- **Snapshots of paged memory**: read a frame at a time, not a byte, and a
+  frame never touched is passed over: ten times faster for a program that
+  uses little of its memory. A frame that cannot come back from the pager's
+  storage fails the snapshot; it was written as zeros.
+
 - **Paging keeps only what is in RAM; the pager places frames**
   (decision 71): a paged memory's frames in RAM are in a table of their
   own, not arrays as long as the memory. `WmPager`'s `write`, `read`,

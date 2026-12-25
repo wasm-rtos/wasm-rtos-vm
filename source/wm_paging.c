@@ -589,13 +589,6 @@ static const uint8_t* frame_to_read(WmMemory* memory, uint32_t index, int* untou
     return wm_memory_frame(memory, index, 0);
 }
 
-uint8_t wm_memory_byte(WmMemory* memory, uint32_t address)
-{
-    int untouched;
-    const uint8_t* frame = frame_to_read(memory, address >> WM_FRAME_LOG2, &untouched);
-    return frame ? frame[address & (WM_FRAME - 1u)] : 0;
-}
-
 /* A one-block memory becomes paged: its whole frames stay in the block, a partial last one is copied. */
 static int make_paged(WmMemory* memory, uint32_t frame_count)
 {
@@ -1553,7 +1546,7 @@ static int paged_fill(WmMemory* memory, uint32_t address, uint8_t value, uint32_
 static
 #endif
 const WmPaging wm_default_paging = {paged_make, paged_release, paged_grow,  paged_resident, paged_pointer, paged_read,
-                                  paged_write, paged_fill,  wm_memory_byte, paged_pin,   page_fault,     page_fill};
+                                  paged_write, paged_fill,  frame_to_read,  paged_pin,   page_fault,     page_fill};
 
 int wm_paging_add_in(WmEngine* engine)
 {

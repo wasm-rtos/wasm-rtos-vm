@@ -416,6 +416,79 @@ static int get_ref_index(const Group* g, uint8_t type, uint64_t value, uintptr_t
 /* The memory section of a state snapshot: the memory stays where it is. */
 #define KEPT_MEMORY 0xFFFFFFFFu
 
+/*
+ * A memory's bytes in their order, a piece at a time: the one block, or a frame. A frame never touched is zeros and is not made; one in
+ * the pager's storage comes to RAM.
+ */
+typedef struct Bytes
+{
+    WmMemory* memory;
+    /* Those from FROM to TO, NULL for zeros. */
+    const uint8_t* piece;
+    wm_size from;
+    wm_size to;
+    int error;
+} Bytes;
+
+static void find_piece(Bytes* b, wm_size at)
+{
+    b->piece = b->memory->data;
+    b->from = 0;
+    b->to = WM_MEMORY_SIZE(b->memory);
+#if WM_HAS_MMU
+    if (!b->memory->data)
+    {
+        WmEngine* engine = wm_engine_of_store(b->memory->owned.store);
+        int untouched;
+        b->piece = engine->paging->peek(b->memory, (uint32_t)(at >> WM_FRAME_LOG2), &untouched);
+        b->from = at >> WM_FRAME_LOG2 << WM_FRAME_LOG2;
+        if (b->to - b->from > WM_FRAME)
+            b->to = b->from + WM_FRAME;
+        if (!b->piece && !untouched)
+            b->error = engine->pager.frame_error ? engine->pager.frame_error : E_MEMORY_IN(engine);
+    }
+#endif
+    (void)at;
+}
+
+/* Where the zeros from AT on end, at END at the latest. */
+static wm_size zeros_to(Bytes* b, wm_size at, wm_size end)
+{
+    while (at < end)
+    {
+        const uint8_t *p, *last;
+        if (at < b->from || at >= b->to)
+            find_piece(b, at);
+        if (!b->piece)
+        {
+            at = b->to;
+            continue;
+        }
+        p = b->piece + (at - b->from);
+        last = b->piece + ((end < b->to ? end : b->to) - b->from);
+        while (p != last && !*p)
+            ++p;
+        at = b->from + (wm_size)(p - b->piece);
+        if (p != last)
+            return at;
+    }
+    return end;
+}
+
+/* Where the data from AT on ends: before the next MIN_ZERO_RUN zeros in a row, or before those up to SIZE. */
+static wm_size data_to(Bytes* b, wm_size at, wm_size size)
+{
+    wm_size end = at;
+    for (; at < size && at - end < MIN_ZERO_RUN; ++at)
+    {
+        if (at < b->from || at >= b->to)
+            find_piece(b, at);
+        if (b->piece && b->piece[at - b->from])
+            end = at + 1u;
+    }
+    return end;
+}
+
 static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapshotWrite write, void* context,
                                int with_memory)
 {
@@ -559,61 +632,44 @@ static int snapshot_write(const WmRuntime* rt, const WmInstance* inst, WmSnapsho
             put32(&s, KEPT_MEMORY);
             continue;
         }
-#if WM_HAS_MMU
-#define MEMORY_BYTE(AT) (data ? data[AT] : byte(memory, (uint32_t)(AT)))
-#else
-#define MEMORY_BYTE(AT) (data[AT])
-#endif
         {
-            const uint8_t* data = memory->data;
-#if WM_HAS_MMU
-            uint8_t (*byte)(WmMemory*, uint32_t) = data ? NULL : wm_engine_of_store(memory->owned.store)->paging->byte;
-#endif
-            wm_size size = WM_MEMORY_SIZE(memory);
+            const wm_size size = WM_MEMORY_SIZE(memory);
+            Bytes b = {memory, NULL, 0, 0, 0};
             wm_size at = 0;
-            while (at < size)
+            while (at < size && !s.error)
             {
-                wm_size zeros = at;
+                wm_size zeros = zeros_to(&b, at, size) - at;
                 wm_size end;
-                while (zeros < size && MEMORY_BYTE(zeros) == 0)
-                    ++zeros;
-                zeros -= at;
                 if (zeros < MIN_ZERO_RUN && at + zeros < size)
                     zeros = 0;
                 at += zeros;
-                /* Data up to the next long run of zeros. */
-                end = at;
-                while (end < size)
-                {
-                    wm_size run = end;
-                    while (run < size && MEMORY_BYTE(run) == 0 && run - end < MIN_ZERO_RUN)
-                        ++run;
-                    if (run - end >= MIN_ZERO_RUN || run == size)
-                        break;
-                    end = run + 1u;
-                }
+                end = data_to(&b, at, size);
+                if ((s.error = b.error))
+                    break;
                 put32(&s, (uint32_t)zeros);
                 put32(&s, (uint32_t)(end - at));
 #if WM_HAS_MMU
-                if (!data)
+                if (!memory->data)
                 {
-                    /* Paged: through a buffer, the same bytes as from one block. */
+                    /* Through a buffer: the host may need RAM while it writes, and take the frame. */
                     uint8_t chunk[64];
-                    for (wm_size k = at; k < end;)
+                    for (wm_size k = at; k < end && !s.error;)
                     {
-                        uint32_t n = end - k < sizeof(chunk) ? (uint32_t)(end - k) : (uint32_t)sizeof(chunk);
-                        wm_memory_read(memory, (uint32_t)k, chunk, n);
+                        const uint32_t n = end - k < sizeof(chunk) ? (uint32_t)(end - k) : (uint32_t)sizeof(chunk);
+                        const int failed = wm_memory_read(memory, (uint32_t)k, chunk, n);
                         put(&s, chunk, n);
+                        if (failed)
+                            s.error = failed;
                         k += n;
                     }
+                    b.from = b.to = 0;
                 }
                 else
 #endif
-                    put(&s, data + at, (uint32_t)(end - at));
+                    put(&s, memory->data + at, (uint32_t)(end - at));
                 at = end;
             }
         }
-#undef MEMORY_BYTE
     }
 
     for (uint32_t i = 0; i < g.global_count; ++i)

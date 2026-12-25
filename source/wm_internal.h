@@ -513,8 +513,6 @@ typedef struct WmTlb
     WmTlbEntry entries[WM_TLB_ENTRIES];
 } WmTlb;
 
-/* One byte of a memory, reading an untouched frame as zero (WmPaging.byte). */
-uint8_t wm_memory_byte(WmMemory* memory, uint32_t address);
 /*
  * Paging is there once a host lists it (wm_paging, a pager or a frame pool;
  * decision 30): the memory functions reach paged memory only through
@@ -533,7 +531,11 @@ typedef struct WmPaging
     int (*read)(WmMemory* memory, uint32_t address, uint8_t* to, uint32_t length);
     int (*write)(WmMemory* memory, uint32_t address, const uint8_t* from, uint32_t length);
     int (*fill)(WmMemory* memory, uint32_t address, uint8_t value, uint32_t length);
-    uint8_t (*byte)(WmMemory* memory, uint32_t address);
+    /*
+     * A frame to read from; NULL for one never touched (*untouched set), which reads as zeros and is not made, or for one that cannot
+     * come into RAM (the pager's frame_error). It stays where it is until another is asked for or RAM is.
+     */
+    const uint8_t* (*peek)(WmMemory* memory, uint32_t index, int* untouched);
     int (*pin)(WmMemory* memory, uint32_t address, uint32_t length, int delta);
     /*
      * The interpreter's TLB miss, only ever on a paged memory: the frame of

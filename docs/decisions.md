@@ -5088,6 +5088,13 @@ fuzzer runs random modules in both loops and compares them. The kernel's 93
 tests pass in each loop; nine programs that wait in every way a program can
 went 73 times from a system with the one to a system with the other.
 
+**A paged memory in a snapshot** was read a byte at a time, each through the
+pager's tables, and what a program had never touched too: saving and loading
+a program of 384 KB of memory 12,108 times took 46 s where one block took 3.8.
+Now it is read a frame at a time and an untouched frame is passed over: 4.2 s,
+the same bytes. That a frame could not come back from storage was not told,
+and zeros were saved for it; the snapshot fails now (`test/swap.c`).
+
 **Open.** A snapshot from the tape holds the whole frame of the innermost
 function, slots nothing is in too, so the same state is not the same bytes in
 both. In place a function has at most 65,534 branches, of a table each. On 64
