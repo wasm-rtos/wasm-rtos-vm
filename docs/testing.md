@@ -31,10 +31,10 @@ tools/spec.py build/wm-spec json/
 ```
 
 `check.sh` runs them in many builds: with AddressSanitizer and UBSan, with
-32-bit sizes and terse errors, with a `switch` loop, with one handler for
-all forms of an operation (`-DWM_UNROLL=0`), with segments of 3 and 60
-instructions, as on chips, with every memory paged, swapped with 3 frames of
-RAM (`-DWM_SPEC_PAGER=3`), and with frames of 256, 1024 and 65536 bytes.
+32-bit sizes and terse errors, with a `switch` loop, as the smallest build
+(`-DWM_UNROLL=0`), with segments of 3 and 60 instructions, as on chips, with
+every memory paged, swapped with 3 frames of RAM (`-DWM_SPEC_PAGER=3`), and
+with frames of 256, 1024 and 65536 bytes.
 
 For a build without validation, run `tools/spec.py` with `--trusted`: it
 skips the checks that invalid programs are refused.

@@ -179,8 +179,8 @@ typedef uint32_t wm_size;
 /* ---- Speed against size, and the attributes the code is built with ----------------------------------------------- */
 
 /*
- * Speed against size. WM_UNROLL 1 gives the loop a handler for each form of
- * an operation; 0 one that decodes the form, smaller and slower.
+ * Speed against size. WM_UNROLL 0 is for the smallest build: no computed
+ * goto, and in place immediates and memory are read a byte at a time.
  */
 #ifndef WM_UNROLL
 #define WM_UNROLL 1
@@ -364,7 +364,7 @@ typedef uint32_t wm_size;
 /* ---- Settings that must agree ------------------------------------------------------------------------------------ */
 
 #if WM_COMPUTED_GOTO && !WM_UNROLL
-#error "WM_COMPUTED_GOTO needs a handler for each form: set WM_UNROLL 1, or WM_COMPUTED_GOTO 0"
+#error "WM_UNROLL 0 is a build without computed goto: set WM_COMPUTED_GOTO 0, or WM_UNROLL 1"
 #endif
 
 #endif

@@ -72,14 +72,22 @@ An independent allocation made by a host callback during loading uses
 its own store, if any.
 
 
-Loading checks the whole module and translates it, once, in one pass, into
-its tape. Nothing is translated while a program runs. The module's bytes
-stay where they were loaded from, for its data, names and snapshots.
+Loading checks the whole module once, in one pass, and gives its functions
+to the loop it is loaded for (`WmLoop`, `prepare`): the tape translates each
+there and then, the loop in place makes a table of its branches. Nothing is
+translated while a program runs. Only a snapshot made in another loop can ask
+for one function once more, with a segment where the program stands
+(`wm_code_again`).
+
+The module's bytes stay where they were loaded from, for its data, names and
+snapshots. Loaded with `wm_module_load_over`, the tape lies over its
+functions; a snapshot that needs one reads it from what
+`wm_module_set_source` gave.
 Values live in 32-bit slots (i64 and f64 take two), which keeps stacks
 small on 8- and 32-bit chips.
 
-Without validation (`WM_HAS_VALIDATION=0`) the same pass still makes the
-tape, but trusts the program: type, alignment and other validity checks are
+Without validation (`WM_HAS_VALIDATION=0`) the same pass prepares the code but
+trusts the program: type, alignment and other validity checks are
 left out, so an invalid program can misbehave. Checks that keep the
 engine's own arrays in bounds stay.
 
@@ -90,22 +98,25 @@ tape, below, or in place, where the module's own bytes are the code, the
 operand stack is in memory with a stack pointer, and `WmSide` says for each
 branch where it goes and which values stay.
 
-The tape
-(`source/wm_tape.h`) is an array of 32-bit words, an operation and the
-slots of its operands and result: parameters and locals first, then the
-operand stack at slots fixed by its depth. There is no stack pointer.
+The tape is code for a register machine: an operation and the slots of its
+operands and result, parameters and locals first, then the operand stack at
+slots fixed by its depth. There is no stack pointer.
 
 It is made of **segments**: at most `WM_SEGMENT` (32) WebAssembly
-instructions in a row with one way in. A segment's first word holds its
-cost in fuel and the instruction it begins with. Between two segments the
+instructions in a row with one way in. Between two segments the
 state is exactly WebAssembly's: every local and operand in its slot, every
 caller at its place. Inside of one the translator keeps a `local.get`, a
 constant or a result as what it is until something needs it in its slot:
-`local.get a; i32.const 4; i32.add; local.set b` is one word, `b = a + 4`.
+`local.get a; i32.const 4; i32.add; local.set b` is one operation, `b = a + 4`.
 
-Beside the tape each word has a cost of 4 bits: how many instructions end
-with it. A module's tape ends with a directory, a word for each of its
-functions, where that function begins.
+A function is translated into 32-bit words first (`source/wm_tape.h`), one
+function at a time, and these are written as bytes, which is what runs
+(`source/wm_tape_code.h`): the operation, a byte for each slot, numbers and
+jumps of 8 or 16 bits, far jumps of 32. Where a segment begins stands its cost
+in fuel. Where in the function's bytes that is says a map beside the code,
+mostly a byte a segment. The code is mostly shorter than the WebAssembly it is
+made of, so it can be written over that while it is read; if it turns out
+longer, it moves to a block of its own.
 
 Memory in bulk and calls of imports begin segments of their own. Long ones
 go in pieces, what is left kept in their operands' slots.
@@ -114,8 +125,9 @@ What a module may not have is the same in every loop, so what loads on one
 board loads on another: over 65,535 functions, or as many imports; a function
 of over 1 MB, 250 slots of parameters or a frame of 4,000 slots.
 
-`WM_UNROLL=0` builds one handler for all forms of an operation in place of
-one for each: a smaller loop, about three times slower on a Cortex-M4.
+Without computed goto (`WM_COMPUTED_GOTO=0`) both loops are a `switch`, about
+3 KB smaller on a Cortex-M4: CoreMark takes 122 M cycles there on the tape where
+it takes 102, and 897 in place where it takes 422 (emulated).
 
 ## Calls
 

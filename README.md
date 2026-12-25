@@ -36,7 +36,8 @@ microcontrollers down to an 8-bit Arduino Uno, and it is the engine of
 - **Small values.** Values live in 32-bit slots, so stacks stay small on 8-
   and 32-bit chips.
 
-How these work inside: [docs/internals.md](docs/internals.md).
+How these work inside: [docs/internals.md](docs/internals.md). How it came to
+have two loops: [docs/two-loops.md](docs/two-loops.md).
 
 ## Status
 
@@ -89,8 +90,8 @@ checks build it).
 | `WM_HAS_VALIDATION` | 1 | check modules as the standard requires; 0 trusts them (smaller, faster to load) |
 | `WM_HAS_SNAPSHOTS` | 1 | snapshots and `wm_module_stack_need`; 0 leaves out what loops carry for them |
 | `WM_SMALL_PROGRAMS` | 0 | 1: programs below 64 KiB, places and counts in 16 bits |
-| `WM_COMPUTED_GOTO` | as `WM_UNROLL` where the compiler speaks GNU C | dispatch by computed goto; 0: a `switch`, smaller |
-| `WM_UNROLL` | 1 | a handler for each form of an operation; 0: one for all of them, smaller, about 3 times slower |
+| `WM_COMPUTED_GOTO` | as `WM_UNROLL` where the compiler speaks GNU C | dispatch by computed goto; 0: a `switch`, about 3 KB smaller on a Cortex-M4, the tape 1.2 times slower, in place 2.1 times |
+| `WM_UNROLL` | 1 | 0: the smallest build: no computed goto, and in place immediates and memory are read a byte at a time, 2.2 times slower on a Cortex-M4 |
 | `WM_SEGMENT` | 32 | the most instructions between two places a stop asked for from outside is seen at, up to 60; a snapshot moves between builds that agree on it |
 | `WM_HOT` | empty | an attribute for the interpreter's loop (a section in fast RAM, say) |
 | `WM_ROM`, `WM_ROM8`, `WM_ROM32`, `WM_RD8` | plain | where tables are placed and how they and a module's bytes are read (flash plain loads cannot reach) |
